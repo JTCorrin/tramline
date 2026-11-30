@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 
 export interface Secrets {
 	encrypt(plaintext: string): string;
@@ -34,3 +34,6 @@ export function createSecrets(secret: string): Secrets {
 
 /** A random, URL-safe password. */
 export const randomSecret = (bytes = 24) => randomBytes(bytes).toString('base64url');
+
+/** SHA-256 hex digest for storing bearer/join/invite tokens at rest. */
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');

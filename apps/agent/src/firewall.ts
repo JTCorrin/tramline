@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { errorMessage, writeFileAtomic } from './fs';
 import { run as defaultRun, type Run } from './mesh-daemon';
 
 /**
@@ -288,10 +288,7 @@ export async function runFirewallDaemon(file: string, options: FirewallDaemonOpt
 	const statusPath = options.statusPath ?? FIREWALL_STATUS_PATH;
 	const status = (s: Omit<FirewallStatus, 'at'>) => {
 		try {
-			mkdirSync(path.dirname(statusPath), { recursive: true });
-			const tmp = `${statusPath}.tmp`;
-			writeFileSync(tmp, JSON.stringify({ ...s, at: new Date().toISOString() }));
-			renameSync(tmp, statusPath);
+			writeFileAtomic(statusPath, JSON.stringify({ ...s, at: new Date().toISOString() }));
 		} catch {
 			// the agent asks again
 		}
@@ -349,7 +346,7 @@ export async function runFirewallDaemon(file: string, options: FirewallDaemonOpt
 				});
 			}
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
+			const message = errorMessage(error);
 			if (message !== lastError) log(`[firewall] ${message}`);
 			lastError = message;
 			applied = '';

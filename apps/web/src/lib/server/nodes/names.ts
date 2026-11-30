@@ -1,7 +1,13 @@
 /** Names shared by the desired state, the reconciler and backups. */
 
+/** Deployments serving traffic (or crashed while still routed). */
+export const LIVE_STATUSES = ['active', 'crashed'] as const;
+
+export const isLiveStatus = (status: string): status is (typeof LIVE_STATUSES)[number] =>
+	status === 'active' || status === 'crashed';
+
 /** Deployments whose containers should exist. */
-export const RUNNING_STATUSES = ['deploying', 'active', 'crashed'] as const;
+export const RUNNING_STATUSES = ['deploying', ...LIVE_STATUSES] as const;
 
 /** Local tag for an image built from source. */
 export const builtImageTag = (serviceId: string, deploymentId: string) =>

@@ -8,7 +8,11 @@ import { errorResponse } from './handler';
 export function agentEndpoint(fn: (node: NodeRow, event: RequestEvent) => unknown): RequestHandler {
 	return async (event) => {
 		try {
-			const token = event.request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? null;
+			const token =
+				event.request.headers
+					.get('authorization')
+					?.match(/^Bearer\s+(.+)$/i)?.[1]
+					?.trim() ?? null;
 			const node = authenticate(db, token);
 			if (!node) throw new AppError('unauthenticated', 'Unknown agent token');
 			const result = await fn(node, event);

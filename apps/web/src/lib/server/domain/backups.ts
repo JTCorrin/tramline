@@ -19,6 +19,7 @@ import {
 	assertSafeS3Endpoint,
 	objectUrl,
 	presign,
+	s3ErrorCode,
 	type S3Target
 } from '../backups/s3';
 import type { Secrets } from '../crypto';
@@ -160,7 +161,7 @@ export async function testStorage(ctx: Ctx, fetcher: typeof fetch = fetch) {
 
 async function s3Error(response: Response, action: string) {
 	const body = await response.text().catch(() => '');
-	const code = body.match(/<Code>([^<]+)<\/Code>/)?.[1];
+	const code = s3ErrorCode(body);
 	return `${action} a test object failed: HTTP ${response.status}${code ? ` ${code}` : ''}`;
 }
 

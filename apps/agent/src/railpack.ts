@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { extract } from 'tar-stream';
+import { writeFileAtomic } from './fs';
 import { RAILPACK, TRIVY } from './pins';
 
 /** A CLI published as a .tar.gz on a GitHub release, pinned by checksum. */
@@ -77,10 +78,7 @@ export async function releaseBinary(
 			throw new Error(`Downloading ${path.posix.basename(url)} failed: HTTP ${response.status}`);
 		}
 		tarball = verify(Buffer.from(await response.arrayBuffer()));
-		mkdirSync(path.dirname(file), { recursive: true });
-		const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-		writeFileSync(tmp, tarball, { mode: 0o644 });
-		renameSync(tmp, file);
+		writeFileAtomic(file, tarball, { mode: 0o644 });
 	}
 	return extractFile(tarball, tool.name);
 }

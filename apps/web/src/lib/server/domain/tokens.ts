@@ -6,8 +6,9 @@ import type {
 	TokenScope
 } from '@tramline/contracts';
 import { and, desc, eq, inArray, lt } from 'drizzle-orm';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
+import { hashToken } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import { apiToken, auditEvent, member, user } from '../db/schema';
 import { newId } from '../ids';
@@ -22,7 +23,7 @@ const LAST_USED_RESOLUTION_MS = 60_000;
 /** Audit events are kept this long. */
 export const AUDIT_RETENTION_MS = 90 * 24 * 3600_000;
 
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export { hashToken };
 
 /** Whether a token's scopes allow `scope`; write and deploy each include read. */
 export function allows(scopes: TokenScope[], scope: TokenScope) {

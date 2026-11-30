@@ -1,6 +1,7 @@
 import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomic } from './fs';
 
 /**
  * A self-signed ECDSA P-256 certificate for a database's TLS. The key is
@@ -109,13 +110,8 @@ export function serviceCertificate(stateDir: string, id: string, names: string[]
 	} catch {
 		const created = selfSignedCertificate(names);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		const suffix = `${process.pid}-${Date.now()}`;
-		const keyTmp = path.join(dir, `server.key.tmp-${suffix}`);
-		const crtTmp = path.join(dir, `server.crt.tmp-${suffix}`);
-		writeFileSync(keyTmp, created.key, { mode: 0o600 });
-		renameSync(keyTmp, path.join(dir, 'server.key'));
-		writeFileSync(crtTmp, created.cert, { mode: 0o644 });
-		renameSync(crtTmp, path.join(dir, 'server.crt'));
+		writeFileAtomic(path.join(dir, 'server.key'), created.key, { mode: 0o600 });
+		writeFileAtomic(path.join(dir, 'server.crt'), created.cert, { mode: 0o644 });
 		return created;
 	}
 }

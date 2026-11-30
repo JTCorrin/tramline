@@ -1,10 +1,11 @@
 import type { AgentHello, AgentJoined, AgentReportInput } from '@tramline/contracts';
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { DbOrTx } from '../db/client';
 import { AppError } from '../api/errors';
+import { hashToken } from '../crypto';
 import {
 	adapterAccount,
 	build,
@@ -26,7 +27,7 @@ import { recordJobReports } from '../domain/backups';
 /** A node counts as online if its agent reported within this window. */
 export const ONLINE_WINDOW_MS = 30_000;
 
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+export { hashToken };
 
 export type NodeRow = typeof node.$inferSelect;
 

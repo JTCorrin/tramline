@@ -101,6 +101,13 @@ export async function body<S extends z.ZodType>(
 
 export function errorResponse(error: unknown) {
 	if (error instanceof AppError) return Response.json(error.toBody(), { status: error.status });
+	const sqliteCode =
+		(error as { code?: string; cause?: { code?: string } } | null)?.code ??
+		(error as { cause?: { code?: string } } | null)?.cause?.code;
+	if (sqliteCode === 'SQLITE_CONSTRAINT_UNIQUE' || sqliteCode === 'SQLITE_CONSTRAINT_PRIMARYKEY') {
+		const conflict = new AppError('conflict', 'That resource already exists');
+		return Response.json(conflict.toBody(), { status: conflict.status });
+	}
 	console.error(error);
 	const internal = new AppError('internal', 'Something went wrong');
 	return Response.json(internal.toBody(), { status: internal.status });

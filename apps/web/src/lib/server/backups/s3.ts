@@ -210,7 +210,7 @@ export async function listObjects(
 		});
 		const body = await response.text();
 		if (!response.ok) {
-			const code = body.match(/<Code>([^<]+)<\/Code>/)?.[1];
+			const code = s3ErrorCode(body);
 			throw new Error(
 				`Listing the bucket failed: HTTP ${response.status}${code ? ` ${code}` : ''}`
 			);
@@ -223,6 +223,9 @@ export async function listObjects(
 	} while (token);
 	return keys.sort();
 }
+
+/** Extracts the XML `<Code>` from an S3 error response body, if present. */
+export const s3ErrorCode = (body: string) => body.match(/<Code>([^<]+)<\/Code>/)?.[1] ?? null;
 
 const unescapeXml = (value: string) =>
 	value
