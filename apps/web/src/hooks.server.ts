@@ -16,7 +16,7 @@ import { reachableFromInternet } from '#lib/server/settings.js';
 import { secrets } from '#lib/server/api/handler.js';
 import { pollRepositories } from '#lib/server/github/poll.js';
 import { runBackupSchedules } from '#lib/server/domain/backups.js';
-import { recheckDomains } from '#lib/server/domain/domains.js';
+import { isLocal, recheckDomains } from '#lib/server/domain/domains.js';
 import { reconcileTunnel } from '#lib/server/domain/public-access.js';
 import { autoscale } from '#lib/server/domain/pools.js';
 import { pruneAuditLog } from '#lib/server/domain/tokens.js';
@@ -86,7 +86,7 @@ export const init: ServerInit = () => {
 		scheduling = true;
 		await runBackupSchedules(db, secrets)
 			.then(() => runControlPlaneBackups(db, controlPlaneBackups))
-			.then(() => recheckDomains(db))
+			.then(() => recheckDomains(db, { localInstall: isLocal(settings.baseDomain) }))
 			.then(() => reconcileTunnel(db, secrets))
 			.then(() => pruneAuditLog(db))
 			.then(() => pruneExpiredTokens(db))
@@ -179,12 +179,20 @@ export const handle: Handle = async ({ event, resolve }) => {
 		auth,
 		building
 	});
-	for (const [name, value] of Object.entries(securityHeaders(event.url))) {
-		// streamed and immutable responses (e.g. from better-auth) may have locked headers
+	const headersToSet = Object.entries(securityHeaders(event.url));
+	for (const [name, value] of headersToSet) {
+		// streamed and immutable responses (e.g. from better-auth) may have locked headers;
+		// clone them rather than dropping security headers
 		try {
 			response.headers.set(name, value);
 		} catch {
-			return response;
+			const headers = new Headers(response.headers);
+			for (const [k, v] of headersToSet) headers.set(k, v);
+			return new Response(response.body, {
+				status: response.status,
+				statusText: response.statusText,
+				headers
+			});
 		}
 	}
 	return response;

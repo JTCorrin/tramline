@@ -17,6 +17,8 @@ import {
 import type { AgentUpdate } from '../db/schema/nodes';
 import { newId } from '../ids';
 import { notifyNodes } from './bus';
+import { runContainerName, runningRuns } from './cron';
+import { containerName } from './names';
 import { onNode, replicaNode } from './placement';
 import { recordVolumes } from './volumes';
 import { recordJobReports } from '../domain/backups';
@@ -208,10 +210,19 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 				.all()
 				.map((row) => [row.id, row])
 		);
+		const runNamesByDeployment = new Map<string, Set<string>>();
+		for (const run of runningRuns(tx, [...placed.keys()])) {
+			const set = runNamesByDeployment.get(run.deploymentId) ?? new Set<string>();
+			set.add(runContainerName(run.id));
+			runNamesByDeployment.set(run.deploymentId, set);
+		}
 		tx.delete(container).where(eq(container.nodeId, nodeId)).run();
 		for (const c of report.containers) {
 			const dep = placed.get(c.deploymentId);
 			if (!dep || replicaNode(dep, c.replica) !== nodeId) continue;
+			const expectedName = containerName(c.deploymentId, c.replica);
+			const allowedCron = runNamesByDeployment.get(c.deploymentId)?.has(c.name) ?? false;
+			if (c.name !== expectedName && !allowedCron) continue;
 			tx.insert(container)
 				.values({
 					name: c.name,

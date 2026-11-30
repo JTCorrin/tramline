@@ -13,6 +13,7 @@ import { environment, service, serviceInstance } from '../db/schema';
 import { publish } from '../events';
 import { newId } from '../ids';
 import { requireInstance, requireProject, requireService } from './access';
+import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { appliedConfig, diffConfig, effectiveConfig, getStaged, saveStaged } from './staging';
 import { DATABASE_TEMPLATES } from './templates';
@@ -156,6 +157,13 @@ export function stageConfig(
 	const applied = appliedConfig(ctx.db, serviceId, environmentId);
 	const staged = getStaged(ctx.db, environmentId, serviceId);
 	const next = effectiveConfig(applied, { config: { ...staged.config } });
+	if (patch.networking?.privateNetworks !== undefined) {
+		const before = next.networking.privateNetworks ?? [];
+		const after = patch.networking.privateNetworks;
+		if (before.length !== after.length || before.some((cidr, i) => cidr !== after[i])) {
+			requireInstallAdmin(ctx, 'open private networks past containment');
+		}
+	}
 	const target = effectiveConfig(next, { config: patch });
 
 	saveStaged(ctx.db, environmentId, serviceId, {

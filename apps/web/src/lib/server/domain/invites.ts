@@ -121,6 +121,77 @@ export function signupAllowed(
 	return !!findInvite(db, token);
 }
 
+/**
+ * Atomically reserves a single-use invite for an in-flight sign-up, closing
+ * the TOCTOU window between `user.create.before` and `user.create.after`.
+ * Returns `null` if the invite is missing, expired, or already claimed.
+ */
+export function claimForSignup(
+	db: DbOrTx,
+	token: string | null | undefined,
+	email?: string | null,
+	now = new Date()
+) {
+	if (!token) return null;
+	return db.transaction((tx) => {
+		// don't burn a valid invite if this email already has an account
+		if (email) {
+			const exists = tx
+				.select({ id: user.id })
+				.from(user)
+				.where(eq(user.email, email.trim().toLowerCase()))
+				.get();
+			if (exists) return null;
+		}
+		return (
+			tx
+				.update(orgInvite)
+				.set({ usedAt: now })
+				.where(
+					and(
+						eq(orgInvite.tokenHash, hash(token)),
+						isNull(orgInvite.usedAt),
+						gt(orgInvite.expiresAt, now)
+					)
+				)
+				.returning({
+					id: orgInvite.id,
+					organizationId: orgInvite.organizationId,
+					role: orgInvite.role
+				})
+				.get() ?? null
+		);
+	});
+}
+
+/** Joins a newly created user to the organization whose invite was reserved by `claimForSignup`. */
+export function completeClaim(
+	db: DbOrTx,
+	claimed: { id: string; organizationId: string; role: 'member' | 'admin' },
+	userId: string,
+	now = new Date()
+) {
+	db.transaction((tx) => {
+		const already = tx
+			.select({ id: member.id })
+			.from(member)
+			.where(and(eq(member.organizationId, claimed.organizationId), eq(member.userId, userId)))
+			.get();
+		if (!already) {
+			tx.insert(member)
+				.values({
+					id: randomUUID(),
+					organizationId: claimed.organizationId,
+					userId,
+					role: claimed.role,
+					createdAt: now
+				})
+				.run();
+		}
+		tx.update(orgInvite).set({ usedBy: userId }).where(eq(orgInvite.id, claimed.id)).run();
+	});
+}
+
 /** Uses an invite: the user joins its organization with its role. Returns the organization. */
 export function redeem(db: DbOrTx, token: string, userId: string, now = new Date()) {
 	return db.transaction((tx) => {

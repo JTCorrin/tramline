@@ -16,7 +16,7 @@ import type { Ctx } from './context';
 import { toDto as deploymentDto } from './deployments';
 import { builtinVariables, resolveVariables } from './resolve';
 import { describeConfigChanges, scopeOf } from './staging';
-import { pruneSeals, sealedKeys } from './variables';
+import { pruneSeals, sealedIds } from './variables';
 import { hasStaged, loadEnvironmentState } from './state';
 
 export function summary(ctx: Ctx, environmentId: string): StagedChanges {
@@ -254,16 +254,6 @@ function replaceVariables(
 
 type EnvironmentState = ReturnType<typeof loadEnvironmentState>;
 
-/** Sealed variables in the environment, as `shared.KEY` and `ServiceName.KEY`. */
-function sealedIds(ctx: Ctx, env: { id: string }, state: EnvironmentState) {
-	return new Set([
-		...[...sealedKeys(ctx.db, env.id, null)].map((key) => `shared.${key}`),
-		...state.services.flatMap((svc) =>
-			[...sealedKeys(ctx.db, env.id, svc.service.id)].map((key) => `${svc.service.name}.${key}`)
-		)
-	]);
-}
-
 /**
  * What deploying the environment would change. A service is affected when it
  * has staged changes, or when its resolved variables differ from its last
@@ -281,7 +271,7 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 					: null)
 		])
 	);
-	const sealed = sealedIds(ctx, env, state);
+	const sealed = sealedIds(ctx.db, env.id, state.services);
 	const after = resolveVariables({
 		shared: state.shared.effective,
 		sealed,

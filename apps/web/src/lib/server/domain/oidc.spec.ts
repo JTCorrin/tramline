@@ -131,12 +131,36 @@ describe('GitHub Actions OIDC', () => {
 		);
 		await refused('not.a.jwt').toThrow('Not a JWT');
 		await refused('abc').toThrow('Not a JWT');
-		// an unknown key makes it look again (GitHub rotates keys), then gives up
+		// an unknown key respects the refetch cooldown, then looks again once it passes
 		fetcher.mockClear();
 		await refused(jwt({}, { header: { alg: 'RS256', kid: 'unknown' } })).toThrow(
 			'The token was not signed by GitHub'
 		);
+		expect(fetcher).toHaveBeenCalledTimes(0);
+		await expect(
+			exchange(
+				ctx,
+				jwt({}, { header: { alg: 'RS256', kid: 'unknown' } }),
+				new Date(NOW.getTime() + 61_000)
+			)
+		).rejects.toThrow('The token was not signed by GitHub');
 		expect(fetcher).toHaveBeenCalledTimes(1);
+
+		// malformed claims are rejected by schema validation
+		await refused(jwt({ repository: 123 as unknown as string })).toThrow(
+			'The token is missing required claims'
+		);
+
+		// API tokens cannot create trust rules
+		const viaToken = { ...ctx, token: { id: 'tok_1', name: 'ci', scopes: ['deploy' as const] } };
+		expect(() =>
+			oidc.createTrust(viaToken, {
+				repository: 'acme/api',
+				refPattern: null,
+				environment: null,
+				scopes: ['read']
+			})
+		).toThrow('Sign in to Tramline to manage GitHub Actions access');
 	});
 
 	it('matches the repository, ref pattern and environment of a rule', async () => {

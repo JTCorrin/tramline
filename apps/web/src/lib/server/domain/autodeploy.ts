@@ -16,6 +16,7 @@ import type { PlatformSettings } from '../settings';
 import { toDto } from './deployments';
 import { builtinVariables, resolveVariables } from './resolve';
 import { loadEnvironmentState } from './state';
+import { sealedIds } from './variables';
 
 /** A deployed service instance whose source is a repository branch with deploy-on-push on. */
 export interface TrackedInstance {
@@ -132,8 +133,9 @@ export function deployCommit(
 ): Deployment {
 	const env = db.select().from(environment).where(eq(environment.id, target.environmentId)).get()!;
 	const state = loadEnvironmentState(db, secrets, env);
-	const { variables } = resolveVariables({
+	const { variables, sensitive } = resolveVariables({
 		shared: state.shared.applied,
+		sealed: sealedIds(db, env.id, state.services),
 		services: state.services.map((svc) => {
 			const config = svc.applied ?? DEFAULT_SERVICE_CONFIG;
 			return {
@@ -160,6 +162,7 @@ export function deployCommit(
 			status: 'queued',
 			config: svc.applied!,
 			variables: secrets.encrypt(JSON.stringify(variables.get(target.serviceId) ?? {})),
+			sensitiveKeys: [...(sensitive.get(target.serviceId) ?? [])],
 			commit,
 			createdBy
 		})

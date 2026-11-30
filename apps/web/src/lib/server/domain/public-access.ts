@@ -128,11 +128,14 @@ export async function addTunnelRecord(ctx: Ctx, hostname: string, fetcher?: type
 		);
 	}
 	const record = await cf.createCname(row.zoneId, hostname, `${row.tunnelId}.cfargotunnel.com`);
-	ctx.db
-		.update(publicTunnel)
-		.set({ appRecords: { ...row.appRecords, [hostname]: record.id }, updatedAt: new Date() })
-		.where(eq(publicTunnel.id, row.id))
-		.run();
+	ctx.db.transaction((tx) => {
+		const latest = tunnelRow(tx);
+		if (!latest || latest.id !== row.id) return;
+		tx.update(publicTunnel)
+			.set({ appRecords: { ...latest.appRecords, [hostname]: record.id }, updatedAt: new Date() })
+			.where(eq(publicTunnel.id, row.id))
+			.run();
+	});
 }
 
 /**
@@ -159,15 +162,26 @@ export async function reconcileTunnel(
 		row.tunnelId,
 		ingressRules(row.hostname, row.originUrl, published)
 	);
+	const deleted: [string, string][] = [];
 	for (const hostname of stale) {
-		await cf.deleteDnsRecord(row.zoneId, records[hostname]!);
-		delete records[hostname];
+		const recordId = records[hostname]!;
+		await cf.deleteDnsRecord(row.zoneId, recordId);
+		deleted.push([hostname, recordId]);
 	}
-	if (stale.length) {
-		db.update(publicTunnel)
-			.set({ appRecords: records, updatedAt: new Date() })
-			.where(eq(publicTunnel.id, row.id))
-			.run();
+	if (deleted.length) {
+		db.transaction((tx) => {
+			const latest = tunnelRow(tx);
+			if (!latest || latest.id !== row.id) return;
+			const merged = { ...latest.appRecords };
+			// only remove entries that still point at the record ID we deleted
+			for (const [hostname, recordId] of deleted) {
+				if (merged[hostname] === recordId) delete merged[hostname];
+			}
+			tx.update(publicTunnel)
+				.set({ appRecords: merged, updatedAt: new Date() })
+				.where(eq(publicTunnel.id, row.id))
+				.run();
+		});
 	}
 }
 

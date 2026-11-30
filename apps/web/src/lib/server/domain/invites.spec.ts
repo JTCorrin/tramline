@@ -88,4 +88,25 @@ describe('sign-up policy', () => {
 		// TRAMLINE_SIGNUP=open lets anyone in
 		expect(invites.signupAllowed(ctx.db, { signup: 'open' }, null)).toBe(true);
 	});
+
+	it('atomically claims an invite once for signup and completes membership', () => {
+		const ctx = setup();
+		const { url } = invites.create(ctx, { role: 'admin' }, 'http://x');
+		const tok = tokenOf(url);
+
+		const claimed = invites.claimForSignup(ctx.db, tok);
+		expect(claimed).toMatchObject({ organizationId: ctx.organizationId, role: 'admin' });
+		// second concurrent claim fails
+		expect(invites.claimForSignup(ctx.db, tok)).toBeNull();
+
+		const someone = newcomer(ctx);
+		invites.completeClaim(ctx.db, claimed!, someone);
+		expect(
+			ctx.db
+				.select({ role: member.role })
+				.from(member)
+				.where(and(eq(member.userId, someone), eq(member.organizationId, ctx.organizationId)))
+				.get()
+		).toEqual({ role: 'admin' });
+	});
 });

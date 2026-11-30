@@ -970,4 +970,33 @@ describe('cron services', () => {
 			"whoami's cron schedule: The minute field must be between 0 and 59"
 		);
 	});
+
+	it('ignores container reports whose name claims another deployment’s cron run', () => {
+		const { ctx, local, env, dep } = deployed();
+		const run = deployments.runNow(ctx, dep.id);
+		const other = services.create(ctx, {
+			projectId: env.projectId,
+			kind: 'image',
+			source: { type: 'image', image: 'traefik/whoami' }
+		});
+		services.stageConfig(ctx, other.id, dep.environmentId, { build: { scan: 'off' } });
+		const [otherDep] = changes.deploy(ctx, dep.environmentId);
+		reconcile(ctx.db, ctx.settings);
+
+		// A report claiming the cron run container name under another deployment must be ignored
+		recordReport(ctx.db, local.id, {
+			revision: null,
+			containers: [
+				report(otherDep!.id, {
+					name: runContainerName(run.id),
+					state: 'exited',
+					exitCode: 0
+				})
+			]
+		});
+		reconcile(ctx.db, ctx.settings);
+		expect(ctx.db.select().from(cronRun).where(eq(cronRun.id, run.id)).get()!.status).toBe(
+			'running'
+		);
+	});
 });

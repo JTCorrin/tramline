@@ -106,7 +106,12 @@ export function runCronSchedules(db: DbOrTx, dataDir: string, now = new Date()) 
 		const reported = db
 			.select()
 			.from(container)
-			.where(eq(container.name, runContainerName(run.id)))
+			.where(
+				and(
+					eq(container.name, runContainerName(run.id)),
+					eq(container.deploymentId, run.deploymentId)
+				)
+			)
 			.get();
 		const finished =
 			reported && (reported.state === 'exited' || reported.state === 'error')

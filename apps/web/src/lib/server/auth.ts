@@ -13,15 +13,30 @@ import { organization, twoFactor } from 'better-auth/plugins';
 import { passkey } from '@better-auth/passkey';
 import { APIError } from 'better-auth/api';
 import { db, schema } from './db';
-import { findInvite, INVITE_COOKIE, redeem, signupAllowed } from './domain/invites';
+import {
+	claimForSignup,
+	completeClaim,
+	findInvite,
+	INVITE_COOKIE,
+	redeem,
+	signupAllowed
+} from './domain/invites';
 import { settings } from './settings.server';
 
 /** The invite token from the cookie set by an invite link. */
 function inviteFrom(context: { headers?: Headers; request?: Request } | null) {
 	const cookie = (context?.headers ?? context?.request?.headers)?.get('cookie') ?? '';
 	const match = cookie.match(new RegExp(`(?:^|;\\s*)${INVITE_COOKIE}=([^;]+)`));
-	return match ? decodeURIComponent(match[1]!) : null;
+	if (!match) return null;
+	try {
+		return decodeURIComponent(match[1]!);
+	} catch {
+		return null;
+	}
 }
+
+type ClaimedInvite = NonNullable<ReturnType<typeof claimForSignup>>;
+const claimedByContext = new WeakMap<object, ClaimedInvite>();
 
 export const githubAuthEnabled = Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET);
 
@@ -40,9 +55,16 @@ export const auth = betterAuth({
 		user: {
 			create: {
 				// sign-up by invitation: email and GitHub alike need an invite cookie once the install
-				// has an admin (unless TRAMLINE_SIGNUP=open)
-				before: async (_user, context) => {
-					if (!signupAllowed(db, settings, inviteFrom(context))) {
+				// has an admin (unless TRAMLINE_SIGNUP=open). Claim atomically so concurrent sign-ups
+				// cannot reuse a single-use invite token.
+				before: async (pending, context) => {
+					const token = inviteFrom(context);
+					const claimed = claimForSignup(db, token, pending.email);
+					if (claimed && context) {
+						claimedByContext.set(context, claimed);
+						return;
+					}
+					if (!signupAllowed(db, settings, null)) {
 						throw new APIError('FORBIDDEN', {
 							message:
 								'Sign-up on this Tramline is by invitation. Ask an organization owner for a link.'
@@ -51,6 +73,12 @@ export const auth = betterAuth({
 				},
 				// an invited person joins the organization that invited them
 				after: async (created, context) => {
+					const claimed = context ? claimedByContext.get(context) : undefined;
+					if (claimed) {
+						claimedByContext.delete(context!);
+						completeClaim(db, claimed, created.id);
+						return;
+					}
 					const token = inviteFrom(context);
 					if (token && findInvite(db, token)) redeem(db, token, created.id);
 				}

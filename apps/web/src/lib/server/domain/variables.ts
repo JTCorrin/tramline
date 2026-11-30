@@ -132,6 +132,20 @@ export function list(
  * Stages variable edits. Setting a key back to its deployed value (or unsetting
  * a key that was only staged) cancels the pending change instead of adding one.
  */
+/** Sealed variables in an environment, as `shared.KEY` and `ServiceName.KEY`. */
+export function sealedIds(
+	db: DbOrTx,
+	environmentId: string,
+	services: { service: { id: string; name: string } }[]
+) {
+	return new Set([
+		...[...sealedKeys(db, environmentId, null)].map((key) => `shared.${key}`),
+		...services.flatMap((svc) =>
+			[...sealedKeys(db, environmentId, svc.service.id)].map((key) => `${svc.service.name}.${key}`)
+		)
+	]);
+}
+
 export function stage(
 	ctx: Ctx,
 	input: StageVariables & {
@@ -143,43 +157,49 @@ export function stage(
 ) {
 	const env = check(ctx, input.environmentId, input.serviceId);
 	const serviceId = input.serviceId ?? null;
-	const applied = appliedVariables(ctx.db, ctx.secrets, input.environmentId, serviceId);
-	const payload = getStaged(ctx.db, input.environmentId, serviceId);
-	const staged = payload.variables ?? { set: {}, unset: [] };
-	const set = { ...staged.set };
-	const unset = new Set(staged.unset);
+	let sealsUpdated = false;
 
-	for (const [key, value] of Object.entries(input.set)) {
-		unset.delete(key);
-		if (applied[key] === value) delete set[key];
-		else set[key] = ctx.secrets.encrypt(value);
-	}
-	for (const key of input.unset) {
-		delete set[key];
-		if (key in applied) unset.add(key);
-	}
-	for (const key of input.restore ?? []) unset.delete(key);
+	ctx.db.transaction((tx) => {
+		const applied = appliedVariables(tx, ctx.secrets, input.environmentId, serviceId);
+		const sealed = sealedKeys(tx, input.environmentId, serviceId);
+		const payload = getStaged(tx, input.environmentId, serviceId);
+		const staged = payload.variables ?? { set: {}, unset: [] };
+		const set = { ...staged.set };
+		const unset = new Set(staged.unset);
 
-	saveStaged(ctx.db, input.environmentId, serviceId, {
-		...payload,
-		variables: { set, unset: [...unset] }
-	});
-
-	if (input.seal?.length) {
-		const present = effectiveVariables(ctx.db, ctx.secrets, input.environmentId, serviceId);
-		const missing = input.seal.filter((key) => !(key in present));
-		if (missing.length)
-			throw new AppError('validation_failed', `Cannot seal unknown variable ${missing[0]}`);
-		for (const key of input.seal) {
-			ctx.db
-				.insert(sealedVariable)
-				.values({ environmentId: input.environmentId, serviceId, scope: scopeOf(serviceId), key })
-				.onConflictDoNothing()
-				.run();
+		for (const [key, value] of Object.entries(input.set)) {
+			unset.delete(key);
+			// never compare against an existing sealed value: doing so leaks equality via staged status
+			if (!sealed.has(key) && applied[key] === value) delete set[key];
+			else set[key] = ctx.secrets.encrypt(value);
 		}
-		sealsChanged();
-	}
-	pruneSeals(ctx.db, ctx.secrets, input.environmentId, serviceId);
+		for (const key of input.unset) {
+			delete set[key];
+			if (key in applied) unset.add(key);
+		}
+		for (const key of input.restore ?? []) unset.delete(key);
+
+		saveStaged(tx, input.environmentId, serviceId, {
+			...payload,
+			variables: { set, unset: [...unset] }
+		});
+
+		if (input.seal?.length) {
+			const present = effectiveVariables(tx, ctx.secrets, input.environmentId, serviceId);
+			const missing = input.seal.filter((key) => !(key in present));
+			if (missing.length)
+				throw new AppError('validation_failed', `Cannot seal unknown variable ${missing[0]}`);
+			for (const key of input.seal) {
+				tx.insert(sealedVariable)
+					.values({ environmentId: input.environmentId, serviceId, scope: scopeOf(serviceId), key })
+					.onConflictDoNothing()
+					.run();
+			}
+			sealsUpdated = true;
+		}
+		pruneSeals(tx, ctx.secrets, input.environmentId, serviceId);
+	});
+	if (sealsUpdated) sealsChanged();
 
 	publish({
 		type: 'variables',

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { deployment } from '../db/schema';
 import { seedCtx, testSecrets } from '../testing';
+import { deployCommit } from './autodeploy';
 import * as changes from './changes';
 import * as environments from './environments';
 import * as projects from './projects';
@@ -117,5 +119,48 @@ describe('sealed variables', () => {
 		});
 		stage({ set: { SHARED: 'per-service' } });
 		expect(vars()[0]).toMatchObject({ sealed: false, value: 'per-service' });
+	});
+
+	it('does not leak equality when staging the same value as a sealed applied variable', () => {
+		const { ctx, env, vars, stage } = setup();
+		stage({ set: { SECRET: 'hunter2' } });
+		stage({ seal: ['SECRET'] });
+		changes.deploy(ctx, env.id);
+
+		// Staging the exact same value must still appear modified, never silently no-op
+		stage({ set: { SECRET: 'hunter2' } });
+		expect(vars()).toEqual([{ key: 'SECRET', value: null, sealed: true, staged: 'modified' }]);
+	});
+
+	it('rolls back staged edits atomically when seal fails', () => {
+		const { vars, stage } = setup();
+		expect(() => stage({ set: { NEW_KEY: 'value' }, seal: ['MISSING'] })).toThrow(
+			'Cannot seal unknown variable MISSING'
+		);
+		expect(vars()).toEqual([]);
+	});
+
+	it('preserves sensitiveKeys on autodeploy commits for sealed variables and references', () => {
+		const { ctx, env, api, stage } = setup();
+		variables.stage(ctx, { environmentId: env.id, set: { SHARED_SECRET: 'topsecret' }, unset: [] });
+		variables.stage(ctx, {
+			environmentId: env.id,
+			set: {},
+			unset: [],
+			seal: ['SHARED_SECRET']
+		});
+		stage({ set: { DERIVED: 'tok=${{shared.SHARED_SECRET}}' } });
+		changes.deploy(ctx, env.id);
+
+		const created = deployCommit(
+			ctx.db,
+			ctx.secrets,
+			ctx.settings,
+			{ serviceId: api.id, environmentId: env.id, projectId: api.projectId },
+			'abc1234',
+			'Auto-deploy'
+		);
+		const row = ctx.db.select().from(deployment).where(eq(deployment.id, created.id)).get()!;
+		expect(row.sensitiveKeys).toContain('DERIVED');
 	});
 });

@@ -1,6 +1,7 @@
 import type { CreateOidcTrust, OidcExchange, OidcTrust } from '@tramline/contracts';
 import { and, desc, eq, isNotNull, lt } from 'drizzle-orm';
 import { createPublicKey, randomBytes, verify, type JsonWebKey } from 'node:crypto';
+import { z } from 'zod';
 import { AppError, notFound } from '../api/errors';
 import type { DbOrTx } from '../db/client';
 import { apiToken, oidcTrust, user } from '../db/schema';
@@ -17,6 +18,9 @@ export const EXCHANGED_TOKEN_MS = 15 * 60_000;
 /** Allowed clock difference with GitHub. */
 const SKEW_S = 60;
 const JWKS_TTL_MS = 3600_000;
+/** Minimum gap between JWKS refetches on unknown `kid`, stopping unauthenticated refetch floods. */
+const JWKS_REFETCH_COOLDOWN_MS = 60_000;
+const JWKS_TIMEOUT_MS = 10_000;
 
 type Row = typeof oidcTrust.$inferSelect;
 
@@ -44,8 +48,14 @@ function dto(row: Row, creator: { id: string; name: string }): OidcTrust {
 	};
 }
 
-export function listTrust(ctx: Ctx): OidcTrust[] {
+function requireSessionManager(ctx: Ctx) {
+	if (ctx.token)
+		throw new AppError('forbidden', 'Sign in to Tramline to manage GitHub Actions access');
 	requireManager(ctx, 'manage GitHub Actions access');
+}
+
+export function listTrust(ctx: Ctx): OidcTrust[] {
+	requireSessionManager(ctx);
 	return ctx.db
 		.select({ trust: oidcTrust, creator: { id: user.id, name: user.name } })
 		.from(oidcTrust)
@@ -57,7 +67,7 @@ export function listTrust(ctx: Ctx): OidcTrust[] {
 }
 
 export function createTrust(ctx: Ctx, input: CreateOidcTrust): OidcTrust {
-	requireManager(ctx, 'manage GitHub Actions access');
+	requireSessionManager(ctx);
 	const row = ctx.db
 		.insert(oidcTrust)
 		.values({
@@ -80,7 +90,7 @@ export function createTrust(ctx: Ctx, input: CreateOidcTrust): OidcTrust {
 }
 
 export function removeTrust(ctx: Ctx, id: string) {
-	requireManager(ctx, 'manage GitHub Actions access');
+	requireSessionManager(ctx);
 	const removed = ctx.db
 		.delete(oidcTrust)
 		.where(and(eq(oidcTrust.id, id), eq(oidcTrust.organizationId, ctx.organizationId)))
@@ -91,34 +101,43 @@ export function removeTrust(ctx: Ctx, id: string) {
 
 // ---- verifying GitHub's tokens -------------------------------------------------
 
+const GitHubClaimsSchema = z.object({
+	iss: z.string(),
+	aud: z.union([z.string(), z.array(z.string())]),
+	exp: z.number(),
+	iat: z.number(),
+	nbf: z.number().optional(),
+	repository: z.string().min(1),
+	repository_id: z.union([z.string().min(1), z.number()]).transform(String),
+	ref: z.string().min(1),
+	environment: z.string().optional(),
+	run_id: z.union([z.string(), z.number()]).transform(String).optional(),
+	workflow: z.string().optional()
+});
+
 /** The claims of a GitHub Actions OIDC token that trust rules look at. */
-export interface GitHubClaims {
-	iss: string;
-	aud: string | string[];
-	exp: number;
-	iat: number;
-	nbf?: number;
-	repository: string;
-	repository_id: string;
-	ref: string;
-	environment?: string;
-	run_id?: string;
-	workflow?: string;
-}
+export type GitHubClaims = z.infer<typeof GitHubClaimsSchema>;
 
 let jwks: { keys: (JsonWebKey & { kid?: string })[]; fetchedAt: number } | null = null;
 
 async function signingKey(kid: string, fetcher: typeof fetch, now: number) {
 	const find = () => jwks?.keys.find((k) => k.kid === kid);
-	// GitHub rotates keys: refetch when the key is unknown or the cache is old
-	if (!find() || !jwks || now - jwks.fetchedAt > JWKS_TTL_MS) {
-		const response = await fetcher(JWKS_URL);
+	const stale = !jwks || now - jwks.fetchedAt > JWKS_TTL_MS;
+	const unknownCooldownElapsed =
+		!find() && (!jwks || now - jwks.fetchedAt >= JWKS_REFETCH_COOLDOWN_MS);
+	// GitHub rotates keys: refetch when the cache is stale, or when an unknown kid arrives past cooldown
+	if (stale || unknownCooldownElapsed) {
+		const response = await fetcher(JWKS_URL, { signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
 		if (!response.ok)
 			throw new AppError(
 				'conflict',
 				`Fetching GitHub's signing keys failed: HTTP ${response.status}`
 			);
-		jwks = { ...((await response.json()) as { keys: JsonWebKey[] }), fetchedAt: now };
+		const body = (await response.json().catch(() => null)) as { keys?: JsonWebKey[] } | null;
+		if (!Array.isArray(body?.keys)) {
+			throw new AppError('conflict', "GitHub's signing keys response was malformed");
+		}
+		jwks = { keys: body.keys, fetchedAt: now };
 	}
 	const key = find();
 	if (!key) throw new AppError('unauthenticated', 'The token was not signed by GitHub');
@@ -136,15 +155,15 @@ export async function verifyGitHubToken(
 	const parts = jwt.split('.');
 	if (parts.length !== 3) throw new AppError('unauthenticated', 'Not a JWT');
 	let header: { alg?: string; kid?: string };
-	let claims: GitHubClaims;
+	let rawClaims: unknown;
 	try {
 		header = decode(parts[0]!);
-		claims = decode(parts[1]!);
+		rawClaims = decode(parts[1]!);
 	} catch {
 		throw new AppError('unauthenticated', 'Not a JWT');
 	}
 	// only RS256: never `none`, never an HMAC keyed with a public key
-	if (header.alg !== 'RS256' || !header.kid) {
+	if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
 		throw new AppError('unauthenticated', 'Unsupported token signature');
 	}
 	const key = await signingKey(header.kid, fetcher, now);
@@ -156,6 +175,11 @@ export async function verifyGitHubToken(
 	);
 	if (!valid) throw new AppError('unauthenticated', 'The token signature is invalid');
 
+	const parsedClaims = GitHubClaimsSchema.safeParse(rawClaims);
+	if (!parsedClaims.success) {
+		throw new AppError('unauthenticated', 'The token is missing required claims');
+	}
+	const claims = parsedClaims.data;
 	const seconds = Math.floor(now / 1000);
 	if (claims.iss !== GITHUB_ISSUER)
 		throw new AppError('unauthenticated', 'The token is not from GitHub Actions');
@@ -163,7 +187,7 @@ export async function verifyGitHubToken(
 	if (!audiences.includes(expectedAudience)) {
 		throw new AppError('unauthenticated', `The token's audience must be ${expectedAudience}`);
 	}
-	if (typeof claims.exp !== 'number' || claims.exp + SKEW_S < seconds) {
+	if (claims.exp + SKEW_S < seconds) {
 		throw new AppError('unauthenticated', 'The token has expired');
 	}
 	if ((claims.nbf ?? claims.iat) - SKEW_S > seconds) {

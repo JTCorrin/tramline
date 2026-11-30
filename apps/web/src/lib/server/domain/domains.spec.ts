@@ -150,9 +150,18 @@ describe('custom domains', () => {
 		expect(routes().map((r) => r.host)).not.toContain('shop.example.com');
 	});
 
-	it('verifies .localhost names straight away, for local development', async () => {
+	it('verifies .localhost names straight away on local installs, and rejects them otherwise', async () => {
 		const { ctx, env, svc, routes } = setup();
 		const resolveTxt = vi.fn<domains.ResolveTxt>();
+		await expect(
+			domains.add(
+				ctx,
+				{ serviceId: svc.id, environmentId: env.id, hostname: 'shop.localhost' },
+				resolveTxt
+			)
+		).rejects.toThrow('Localhost domains are only allowed on local installs');
+
+		ctx.settings = { ...ctx.settings, baseDomain: 'localhost' };
 		const added = await domains.add(
 			ctx,
 			{ serviceId: svc.id, environmentId: env.id, hostname: 'shop.localhost' },

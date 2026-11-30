@@ -81,6 +81,22 @@ describe('containment', () => {
 		}
 	});
 
+	it('requires install admin to open private networks past containment', () => {
+		const ctx = seedCtx();
+		const project = projects.create(ctx, { name: 'Shop' });
+		const [env] = environments.list(ctx, project.id);
+		const svc = services.create(ctx, {
+			projectId: project.id,
+			kind: 'image',
+			source: { type: 'image', image: 'traefik/whoami' }
+		});
+		expect(() =>
+			services.stageConfig(ctx, svc.id, env!.id, {
+				networking: { privateNetworks: ['10.0.5.0/24'] }
+			})
+		).toThrow("Only this install's admins can open private networks past containment");
+	});
+
 	it('never opens the cloud metadata endpoint, and takes only IPv4', () => {
 		const base = { port: null, publicDomain: false, tcpProxy: false, tcpAllowlist: [] };
 		const parse = (privateNetworks: string[]) =>
