@@ -41,7 +41,11 @@ export class LambdaClient {
 
 	async #send(url: string, init: RequestInit) {
 		try {
-			return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
+			return await this.#fetch(url, {
+				...init,
+				redirect: 'error',
+				signal: AbortSignal.timeout(60_000)
+			});
 		} catch (error) {
 			throw new AdapterError(
 				`Couldn’t reach Lambda: ${error instanceof Error ? error.message : String(error)}`

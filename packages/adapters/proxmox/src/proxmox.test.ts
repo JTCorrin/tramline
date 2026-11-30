@@ -218,7 +218,7 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 beforeEach(reset);
 
-const adapter = proxmoxAdapter({ pollMs: 1 });
+const adapter = proxmoxAdapter({ pollMs: 1, allowLoopback: true });
 const creds = (patch: Partial<ProxmoxCredentials> = {}): ProxmoxCredentials => ({
 	url,
 	tokenId: TOKEN,
@@ -370,7 +370,7 @@ describe('the Proxmox adapter', () => {
 		await expect(
 			adapter.validate(creds({ fingerprint: undefined, caCertificate: undefined }))
 		).rejects.toThrow();
-		const api = new ProxmoxClient(creds());
+		const api = new ProxmoxClient(creds(), { allowLoopback: true });
 		for (const path of [
 			'https://example.com/api2/json/version',
 			'//example.com/version',
@@ -440,12 +440,25 @@ describe('VMs and tasks', () => {
 		);
 		expect(vms.some((v) => v.vmid === 101)).toBe(false);
 		taskStatus = { status: 'running' };
-		const impatient = proxmoxAdapter({ pollMs: 1, taskTimeoutMs: 5 });
+		const impatient = proxmoxAdapter({ pollMs: 1, taskTimeoutMs: 5, allowLoopback: true });
 		await expect(impatient.createNode(creds(), spec())).rejects.toThrow('took too long');
 	});
 
+	it('blocks loopback, metadata IPs, embedded URL credentials, and unsafe seed URLs', async () => {
+		expect(() => new ProxmoxClient(creds())).toThrow('cannot point at 127.0.0.1');
+		expect(() => new ProxmoxClient(creds({ url: 'https://169.254.169.254:8006' }))).toThrow(
+			'cannot point at 169.254.169.254'
+		);
+		expect(() => new ProxmoxClient(creds({ url: 'https://user:pass@pve.lan:8006' }))).toThrow(
+			'embedded credentials'
+		);
+		await expect(
+			adapter.createNode(creds(), spec({ seedUrl: 'https://t.test/seed;extra=1' }))
+		).rejects.toThrow('Invalid cloud-init seed URL');
+	});
+
 	it("passes on Proxmox's own error details", async () => {
-		const api = new ProxmoxClient(creds());
+		const api = new ProxmoxClient(creds(), { allowLoopback: true });
 		await expect(api.get('nodes/pve1/qemu/999/config')).rejects.toThrow(
 			'Proxmox answered 500 no such VM: no such VM'
 		);

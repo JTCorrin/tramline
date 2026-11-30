@@ -15,9 +15,13 @@ const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"'
 function decode(value: string) {
 	return value.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,4});/gi, (entity, code: string) => {
 		if (code.startsWith('#x') || code.startsWith('#X')) {
-			return String.fromCodePoint(parseInt(code.slice(2), 16));
+			const cp = parseInt(code.slice(2), 16);
+			return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : entity;
 		}
-		if (code.startsWith('#')) return String.fromCodePoint(parseInt(code.slice(1), 10));
+		if (code.startsWith('#')) {
+			const cp = parseInt(code.slice(1), 10);
+			return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : entity;
+		}
 		return ENTITIES[code] ?? entity;
 	});
 }

@@ -15,9 +15,12 @@ export interface ServiceAccountKey {
 	token_uri?: string;
 }
 
+export const TOKEN_URI = 'https://oauth2.googleapis.com/token';
 export const COMPUTE = 'https://compute.googleapis.com/compute/v1/';
+const COMPUTE_ORIGIN = new URL(COMPUTE).origin;
 /** The public price catalog; reading it needs no role, only the API turned on. */
 export const BILLING = 'https://cloudbilling.googleapis.com/v1/';
+const BILLING_ORIGIN = new URL(BILLING).origin;
 export const SCOPE = [
 	'https://www.googleapis.com/auth/compute',
 	'https://www.googleapis.com/auth/cloud-billing.readonly'
@@ -74,7 +77,10 @@ export class GcpClient {
 		const cached = tokens.get(cacheKey);
 		if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
 
-		const audience = this.key.token_uri ?? 'https://oauth2.googleapis.com/token';
+		const audience = this.key.token_uri ?? TOKEN_URI;
+		if (audience !== TOKEN_URI) {
+			throw new AdapterError(`Unsupported Google OAuth token endpoint: ${audience}`);
+		}
 		const now = Math.floor(Date.now() / 1000);
 		const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
 		const claims = base64url(
@@ -122,7 +128,11 @@ export class GcpClient {
 
 	async #send(url: string, init: RequestInit) {
 		try {
-			return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
+			return await this.#fetch(url, {
+				...init,
+				redirect: 'error',
+				signal: AbortSignal.timeout(60_000)
+			});
 		} catch (error) {
 			throw new AdapterError(
 				`Couldn’t reach Google Cloud: ${error instanceof Error ? error.message : String(error)}`
@@ -132,18 +142,30 @@ export class GcpClient {
 
 	/** A Compute API call; `path` is relative to `projects/<project>/`, or a full URL. */
 	async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-		const url = path.startsWith('https://')
+		const raw = path.startsWith('https://')
 			? path
 			: `${COMPUTE}projects/${encodeURIComponent(this.project)}/${path}`;
-		if (!url.startsWith(COMPUTE)) throw new AdapterError('Only the Compute Engine API is used');
-		return this.#request<T>(method, url, body, (status, message) =>
+		let parsed: URL;
+		try {
+			parsed = new URL(raw);
+		} catch {
+			throw new AdapterError('Only the Compute Engine API is used');
+		}
+		if (parsed.origin !== COMPUTE_ORIGIN || !parsed.pathname.startsWith('/compute/v1/')) {
+			throw new AdapterError('Only the Compute Engine API is used');
+		}
+		return this.#request<T>(method, parsed.href, body, (status, message) =>
 			explain(status, message, this.project)
 		);
 	}
 
 	/** A Cloud Billing catalog read; `path` is relative to `v1/`. */
 	catalog<T>(path: string): Promise<T> {
-		return this.#request<T>('GET', `${BILLING}${path}`, undefined, (status, message) =>
+		const parsed = new URL(`${BILLING}${path}`);
+		if (parsed.origin !== BILLING_ORIGIN || !parsed.pathname.startsWith('/v1/')) {
+			throw new AdapterError('Only the Cloud Billing API is used');
+		}
+		return this.#request<T>('GET', parsed.href, undefined, (status, message) =>
 			/has not been used in project|is disabled/.test(message)
 				? `The Cloud Billing API is off in project ${this.project}, so prices are unknown. Turn it on under APIs & Services → Library.`
 				: `Google Cloud Billing: ${message}`
@@ -188,8 +210,8 @@ export class GcpClient {
 		const deadline = Date.now() + (this.options.operationTimeoutMs ?? 10 * 60_000);
 		let op = operation;
 		const path = op.zone
-			? `zones/${op.zone.split('/').pop()}/operations/${op.name}`
-			: `global/operations/${op.name}`;
+			? `zones/${encodeURIComponent(op.zone.split('/').pop()!)}/operations/${encodeURIComponent(op.name)}`
+			: `global/operations/${encodeURIComponent(op.name)}`;
 		while (op.status !== 'DONE') {
 			if (Date.now() > deadline) throw new AdapterError('A Google Cloud operation took too long');
 			await new Promise((resolve) => setTimeout(resolve, this.options.pollMs ?? 2_000));

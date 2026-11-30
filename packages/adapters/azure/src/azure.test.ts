@@ -908,6 +908,16 @@ describe('Azure adapter', () => {
 		expect(vmName(`a${'-'.repeat(100_000)}b`)).toBe('a-b');
 		expect(performance.now() - started).toBeLessThan(100);
 	});
+
+	it('rejects invalid regions and non-canonical node IDs instead of colliding via vmName', async () => {
+		await expect(adapter.listOffers(creds(), '../evil')).rejects.toThrow('Invalid Azure region');
+		await expect(adapter.getNode(creds(), 'A_B/../../x')).rejects.toThrow(
+			"isn't a valid Azure VM ID"
+		);
+		await expect(adapter.destroyNode(creds(), 'UPPER_CASE')).rejects.toThrow(
+			"isn't a valid Azure VM ID"
+		);
+	});
 });
 
 // a real subscription: TRAMLINE_AZURE_TENANT, _CLIENT, _SECRET, _SUBSCRIPTION and _REGION

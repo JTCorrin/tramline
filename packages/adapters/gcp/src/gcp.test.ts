@@ -548,7 +548,8 @@ describe('GCP adapter', () => {
 		expect(userData.key).toBe('user-data');
 		expect(userData.value).toMatch(/^#cloud-config/);
 		expect(userData.value).toContain(METADATA_ADDRESS);
-		expect(userData.value).toContain("--token 'tljoin_abc' $ENDPOINT");
+		expect(userData.value).toContain("--token 'tljoin_abc'");
+		expect(userData.value).toContain('--endpoint "${ADDRESS}:51820"');
 
 		// the mesh port is opened once, for VMs with the tag
 		expect(firewalls.get('tramline-mesh-default')).toMatchObject({
@@ -943,6 +944,15 @@ describe('GCP prices', () => {
 		vi.setSystemTime(Date.now() + 2000);
 		expect((await hourly('us-central1', a))['e2-standard-2']).toBeCloseTo(2 * 0.03 + 8 * 0.004, 9);
 		expect(catalogRequests).toHaveLength(4);
+	});
+
+	it('rejects non-Google token_uri in service account keys and path traversal', async () => {
+		const evilKey = JSON.stringify({
+			...JSON.parse(keyJson()),
+			token_uri: 'https://evil.example.com/token'
+		});
+		expect(() => gcpAdapter().credentials.parse(creds({ serviceAccountKey: evilKey }))).toThrow();
+		await expect(adapter.validate(creds({ serviceAccountKey: evilKey }))).rejects.toThrow();
 	});
 });
 

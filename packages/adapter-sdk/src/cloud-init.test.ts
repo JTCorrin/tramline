@@ -86,6 +86,20 @@ describe('mesh endpoint', () => {
 			'/run/tramline-install.sh --url https://tramline.test --token jt'
 		);
 	});
+
+	it('rejects YAML/shell injection characters in install parameters and ignores non-IP metadata output', () => {
+		expect(() => cloudInit({ url: 'https://tramline.test\nruncmd:', token: 'jt' })).toThrow(
+			'cannot contain line breaks'
+		);
+		expect(() => cloudInit({ url: 'https://tramline.test', token: 'jt\r\n- evil' })).toThrow(
+			'cannot contain line breaks'
+		);
+		expect(() => cloudInit({ url: 'javascript:alert(1)', token: 'jt' })).toThrow('http(s)');
+		// Malicious metadata output containing spaces/flags is ignored rather than word-split
+		expect(enroll('echo "1.2.3.4 --evil-flag"')).toBe(
+			'/run/tramline-install.sh --url https://tramline.test --token jt'
+		);
+	});
 });
 
 describe('enrolling', () => {

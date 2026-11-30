@@ -57,6 +57,7 @@ export class HetznerClient {
 					...(body === undefined ? {} : { 'content-type': 'application/json' })
 				},
 				body: body === undefined ? undefined : JSON.stringify(body),
+				redirect: 'error',
 				signal: AbortSignal.timeout(60_000)
 			});
 		} catch (error) {

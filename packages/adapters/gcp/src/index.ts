@@ -7,7 +7,13 @@ import {
 	type Region
 } from '@tramline/adapter-sdk';
 import { z } from 'zod';
-import { GcpClient, GoogleError, type ClientOptions, type ServiceAccountKey } from './client';
+import {
+	GcpClient,
+	GoogleError,
+	TOKEN_URI,
+	type ClientOptions,
+	type ServiceAccountKey
+} from './client';
 import { loadRates, PREMIUM_EGRESS_PER_GB, priceOf, type RateTable } from './prices';
 
 /**
@@ -49,10 +55,14 @@ export const DEFAULT_IMAGE = 'projects/ubuntu-os-cloud/global/images/family/ubun
 export const METADATA_ADDRESS =
 	'curl -fsS -H Metadata-Flavor:Google http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip';
 
+const GCP_NAME = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
+
 function parseKey(json: string): ServiceAccountKey | null {
 	try {
 		const key = JSON.parse(json) as Partial<ServiceAccountKey> & { type?: string };
 		if (key.type !== 'service_account' || !key.project_id || !key.client_email) return null;
+		if (!GCP_NAME.test(key.project_id)) return null;
+		if (key.token_uri && key.token_uri !== TOKEN_URI) return null;
 		if (!key.private_key?.includes('PRIVATE KEY')) return null;
 		return key as ServiceAccountKey;
 	} catch {
@@ -74,11 +84,15 @@ const credentials = z.object({
 			multiline: true,
 			placeholder: '{ "type": "service_account", … }'
 		}),
-	project: z.string().optional().meta({
+	project: z.string().regex(GCP_NAME, 'Use a valid Google Cloud project ID').optional().meta({
 		title: 'Project ID',
 		description: 'Defaults to the key’s own project'
 	}),
-	network: z.string().default('default').meta({ description: 'The VPC network new VMs join' }),
+	network: z
+		.string()
+		.regex(GCP_NAME, 'Use a valid VPC network name')
+		.default('default')
+		.meta({ description: 'The VPC network new VMs join' }),
 	image: z.string().default(DEFAULT_IMAGE).meta({
 		description: 'A boot image or image family with cloud-init, e.g. Ubuntu’s'
 	}),
@@ -298,7 +312,7 @@ export function gcpAdapter(options: GcpOptions = {}) {
 	) {
 		const name = rule.name.slice(0, 63);
 		try {
-			await api.get(`global/firewalls/${name}`);
+			await api.get(`global/firewalls/${encodeURIComponent(name)}`);
 			return;
 		} catch (error) {
 			if (!(error instanceof GoogleError && error.status === 404)) throw forbidden(error);
@@ -381,17 +395,21 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		async validate(creds) {
 			const api = client(creds);
 			await api.get(`zones?maxResults=1`);
-			await api.get(`global/networks/${creds.network}`).catch((error: unknown) => {
-				if (error instanceof GoogleError && error.status === 404) {
-					throw new AdapterError(`Project ${api.project} has no network called ${creds.network}`);
-				}
-				throw error;
-			});
-			if (creds.openMeshPort) {
-				await api.get(`global/firewalls/tramline-mesh-${creds.network}`).catch((error: unknown) => {
-					if (error instanceof GoogleError && error.status === 404) return;
-					throw firewallError(error);
+			await api
+				.get(`global/networks/${encodeURIComponent(creds.network)}`)
+				.catch((error: unknown) => {
+					if (error instanceof GoogleError && error.status === 404) {
+						throw new AdapterError(`Project ${api.project} has no network called ${creds.network}`);
+					}
+					throw error;
 				});
+			if (creds.openMeshPort) {
+				await api
+					.get(`global/firewalls/${encodeURIComponent(`tramline-mesh-${creds.network}`)}`)
+					.catch((error: unknown) => {
+						if (error instanceof GoogleError && error.status === 404) return;
+						throw firewallError(error);
+					});
 			}
 		},
 

@@ -142,6 +142,24 @@ describe('backup storage', () => {
 			's3.example.com: Writing a test object failed: HTTP 403 AccessDenied'
 		);
 	});
+
+	it('rejects SSRF targets (loopback, metadata, mesh, and non-admin private LAN) on S3 endpoints', () => {
+		const { ctx } = setup();
+		for (const endpoint of [
+			'http://127.0.0.1:9000',
+			'http://localhost:9000',
+			'http://169.254.169.254',
+			'http://10.231.0.1:9000',
+			'https://user:pass@s3.example.com'
+		]) {
+			expect(() => backups.saveStorage(ctx, { ...STORAGE, endpoint })).toThrow();
+		}
+		// Non-install-admin on non-local install cannot target private LAN
+		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.com' };
+		expect(() =>
+			backups.saveStorage(ctx, { ...STORAGE, endpoint: 'http://192.168.1.50:9000' })
+		).toThrow('cannot point at 192.168.1.50');
+	});
 });
 
 describe('backups', () => {

@@ -947,11 +947,18 @@ describe('XML', () => {
 		expect(doc.children.find((c) => c.name === 'a')!.text).toBe('&x;');
 	});
 
-	it('runs in linear time on hostile input', () => {
+	it('runs in linear time on hostile input and leaves out-of-range numeric entities intact', () => {
 		const started = performance.now();
 		expect(() => parseXml('<a>' + '<'.repeat(100_000))).toThrow();
 		parseXml(`<a>${'&amp;'.repeat(100_000)}</a>`);
 		expect(performance.now() - started).toBeLessThan(500);
+		expect(parseXml('<a>&#9999999;&#x110000;</a>').children[0]!.text).toBe('&#9999999;&#x110000;');
+	});
+
+	it('rejects invalid AWS regions in endpoint()', async () => {
+		const { endpoint } = await import('./client');
+		expect(() => endpoint('evil.com#')).toThrow('Invalid AWS region');
+		expect(() => endpoint('us-east-1.attacker.com')).toThrow('Invalid AWS region');
 	});
 });
 

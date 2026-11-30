@@ -72,14 +72,14 @@ export function credentialFields(schema: z.ZodType): CredentialField[] {
 	});
 }
 
-/** Saved credentials without their secrets, safe to show. */
+/** Saved credentials without their secrets, safe to show (allowlist of non-secret schema fields). */
 export function publicCredentials(schema: z.ZodType, creds: Record<string, unknown>) {
-	const secret = new Set(
+	const allowed = new Set(
 		credentialFields(schema)
-			.filter((f) => f.secret)
+			.filter((f) => !f.secret)
 			.map((f) => f.key)
 	);
-	return Object.fromEntries(Object.entries(creds).filter(([key]) => !secret.has(key)));
+	return Object.fromEntries(Object.entries(creds).filter(([key]) => allowed.has(key)));
 }
 
 /**

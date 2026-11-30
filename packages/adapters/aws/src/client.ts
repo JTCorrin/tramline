@@ -13,7 +13,13 @@ export interface AccessKey {
 }
 
 export const EC2_VERSION = '2016-11-15';
-export const endpoint = (region: string) => `https://ec2.${region}.amazonaws.com/`;
+const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+export function endpoint(region: string) {
+	if (!AWS_REGION.test(region)) {
+		throw new AdapterError(`Invalid AWS region: ${region}`);
+	}
+	return `https://ec2.${region}.amazonaws.com/`;
+}
 
 export interface ClientOptions {
 	fetch?: typeof fetch;
@@ -103,6 +109,9 @@ export class AwsClient {
 	/** One EC2 action in a region; returns the response's root element. */
 	async call(region: string, action: string, params: Record<string, string> = {}) {
 		const url = new URL(endpoint(region));
+		if (url.protocol !== 'https:' || !url.hostname.endsWith('.amazonaws.com')) {
+			throw new AdapterError(`Invalid AWS endpoint: ${url.href}`);
+		}
 		const body = Object.entries({ Action: action, Version: EC2_VERSION, ...params })
 			.map(([name, value]) => `${encode(name)}=${encode(value)}`)
 			.join('&');
@@ -112,6 +121,7 @@ export class AwsClient {
 				method: 'POST',
 				headers: this.sign(region, 'ec2', url, body),
 				body,
+				redirect: 'error',
 				signal: AbortSignal.timeout(60_000)
 			});
 		} catch (error) {
@@ -152,6 +162,9 @@ export class AwsClient {
 		timeoutMs = 60_000
 	): Promise<unknown> {
 		const address = new URL(url);
+		if (address.protocol !== 'https:' || !address.hostname.endsWith('.amazonaws.com')) {
+			throw new AdapterError(`Invalid AWS API URL: ${address.href}`);
+		}
 		const body = JSON.stringify(payload);
 		let response: Response;
 		try {
@@ -162,6 +175,7 @@ export class AwsClient {
 					'x-amz-target': target
 				}),
 				body,
+				redirect: 'error',
 				signal: AbortSignal.timeout(timeoutMs)
 			});
 		} catch (error) {

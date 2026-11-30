@@ -36,7 +36,7 @@ export const DEFAULT_IMAGE = 'ubuntu-24.04';
 const ANYWHERE = ['0.0.0.0/0', '::/0'];
 
 const credentials = z.object({
-	token: z.string().trim().min(1).meta({
+	token: z.string().trim().min(1).regex(/^\S+$/, 'API token cannot contain whitespace').meta({
 		title: 'API token',
 		description:
 			'From the project’s Security → API tokens, with Read & Write. Tramline keeps it encrypted.',

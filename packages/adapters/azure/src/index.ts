@@ -116,6 +116,23 @@ export function offeredSize(name: string) {
 	return version === '_v4' || version === '_v5' || version === '_v6';
 }
 
+const AZURE_LOCATION = /^[a-z0-9]{2,40}$/i;
+const AZURE_NODE_ID = /^[a-z][a-z0-9-]{0,62}$/;
+
+function assertLocation(location: string) {
+	if (!AZURE_LOCATION.test(location)) {
+		throw new AdapterError(`Invalid Azure region: ${location}`);
+	}
+	return location;
+}
+
+function assertNodeId(nodeId: string) {
+	if (!AZURE_NODE_ID.test(nodeId)) {
+		throw new AdapterError(`${nodeId} isn't a valid Azure VM ID`);
+	}
+	return nodeId;
+}
+
 /** Lowercase letters, digits and hyphens, starting with a letter; short enough for `-disk`. */
 export function vmName(node: string) {
 	// every run of other characters (hyphens included) becomes one hyphen, so trimming is linear
@@ -433,6 +450,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 		},
 
 		async listOffers(creds, region): Promise<Offer[]> {
+			assertLocation(region);
 			const sizes: { name: string; numberOfCores: number; memoryInMB: number }[] = [];
 			// fetched alongside the sizes; it never fails, it just has no prices
 			const table = prices.forRegion(region);
@@ -478,7 +496,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 		async createNode(creds, spec) {
 			const api = client(creds);
 			const name = vmName(spec.name);
-			const location = spec.region;
+			const location = assertLocation(spec.region);
 			const path = paths(creds, name);
 			if (await find(api, `${path.vm}?${COMPUTE_API}`)) {
 				throw new AdapterError(
@@ -589,9 +607,10 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 
 		async getNode(creds, nodeId) {
 			const api = client(creds);
+			const name = assertNodeId(nodeId);
 			const vm = await find<Vm>(
 				api,
-				`${paths(creds, vmName(nodeId)).vm}?$expand=instanceView&${COMPUTE_API}`
+				`${paths(creds, name).vm}?$expand=instanceView&${COMPUTE_API}`
 			);
 			if (!vm || !tagged(vm)) return null;
 			return toNode(vm, await addressOf(api, creds, vm.name));
@@ -627,7 +646,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 
 		async destroyNode(creds, nodeId) {
 			const api = client(creds);
-			const name = vmName(nodeId);
+			const name = assertNodeId(nodeId);
 			const vm = await find<Vm>(api, `${paths(creds, name).vm}?${COMPUTE_API}`);
 			if (vm && !tagged(vm)) {
 				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
@@ -638,7 +657,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 
 		async setEdge(creds, nodeId, open) {
 			const api = client(creds);
-			const name = vmName(nodeId);
+			const name = assertNodeId(nodeId);
 			const path = paths(creds, name);
 			const vm = await find<Vm>(api, `${path.vm}?${COMPUTE_API}`);
 			const nic = vm && (await find<Nic>(api, `${path.nic}?${NETWORK_API}`));

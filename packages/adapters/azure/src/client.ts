@@ -15,7 +15,9 @@ export interface ServicePrincipal {
 }
 
 export const ARM = 'https://management.azure.com/';
+const ARM_ORIGIN = new URL(ARM).origin;
 export const LOGIN = 'https://login.microsoftonline.com/';
+const LOGIN_ORIGIN = new URL(LOGIN).origin;
 const SCOPE = 'https://management.azure.com/.default';
 
 export interface ClientOptions {
@@ -61,7 +63,11 @@ export class AzureClient {
 		const cached = tokens.get(cacheKey);
 		if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
 
-		const response = await this.#send(`${LOGIN}${encodeURIComponent(tenantId)}/oauth2/v2.0/token`, {
+		const tokenUrl = new URL(`${LOGIN}${encodeURIComponent(tenantId)}/oauth2/v2.0/token`);
+		if (tokenUrl.origin !== LOGIN_ORIGIN) {
+			throw new AdapterError('Invalid Azure tenant ID');
+		}
+		const response = await this.#send(tokenUrl.href, {
 			method: 'POST',
 			headers: { 'content-type': 'application/x-www-form-urlencoded' },
 			body: new URLSearchParams({
@@ -89,7 +95,11 @@ export class AzureClient {
 
 	async #send(url: string, init: RequestInit) {
 		try {
-			return await this.#fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
+			return await this.#fetch(url, {
+				...init,
+				redirect: 'error',
+				signal: AbortSignal.timeout(60_000)
+			});
 		} catch (error) {
 			throw new AdapterError(
 				`Couldn’t reach Azure: ${error instanceof Error ? error.message : String(error)}`
@@ -98,11 +108,19 @@ export class AzureClient {
 	}
 
 	async #request(method: string, path: string, body?: unknown) {
-		const url = path.startsWith('https://')
+		const raw = path.startsWith('https://')
 			? path
 			: `${ARM}subscriptions/${encodeURIComponent(this.subscription)}${path.startsWith('?') ? '' : '/'}${path}`;
-		if (!url.startsWith(ARM)) throw new AdapterError('Only Azure Resource Manager is used');
-		const response = await this.#send(url, {
+		let parsedUrl: URL;
+		try {
+			parsedUrl = new URL(raw);
+		} catch {
+			throw new AdapterError('Only Azure Resource Manager is used');
+		}
+		if (parsedUrl.origin !== ARM_ORIGIN) {
+			throw new AdapterError('Only Azure Resource Manager is used');
+		}
+		const response = await this.#send(parsedUrl.href, {
 			method,
 			headers: {
 				authorization: `Bearer ${await this.#token()}`,

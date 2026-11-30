@@ -14,7 +14,13 @@ import { SaveBackupStorage as SaveSchema } from '@tramline/contracts';
 import { and, desc, eq, inArray, isNotNull, lt } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
-import { objectUrl, presign, type S3Target } from '../backups/s3';
+import {
+	assertSafeS3Destination,
+	assertSafeS3Endpoint,
+	objectUrl,
+	presign,
+	type S3Target
+} from '../backups/s3';
 import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import {
@@ -33,7 +39,9 @@ import { notifyNodes } from '../nodes/bus';
 import { containerName, RUNNING_STATUSES } from '../nodes/names';
 import { volumeName } from '../nodes/volumes';
 import { requireInstance, requireManager } from './access';
+import { isInstallAdmin } from './admins';
 import type { Ctx } from './context';
+import { isLocal } from './domains';
 
 type VolumeRow = typeof volume.$inferSelect;
 type BackupRow = typeof backup.$inferSelect;
@@ -69,6 +77,15 @@ export function getStorage(ctx: Ctx): BackupStorage | null {
 export function saveStorage(ctx: Ctx, input: SaveBackupStorage): BackupStorage {
 	requireManager(ctx, 'configure backups');
 	const parsed = SaveSchema.parse(input);
+	const allowPrivate = isInstallAdmin(ctx) || isLocal(ctx.settings.baseDomain);
+	try {
+		assertSafeS3Endpoint(parsed.endpoint, { allowPrivate });
+	} catch (error) {
+		throw new AppError(
+			'validation_failed',
+			error instanceof Error ? error.message : 'Invalid S3 endpoint'
+		);
+	}
 	const existing = ctx.db
 		.select({ secret: backupStorage.secretAccessKey })
 		.from(backupStorage)
@@ -115,14 +132,23 @@ export async function testStorage(ctx: Ctx, fetcher: typeof fetch = fetch) {
 	const target = loadTarget(ctx.db, ctx.secrets, ctx.organizationId);
 	if (!target) throw new AppError('conflict', 'Save the backup storage first');
 	const key = [target.prefix, 'tramline', '.connection-test'].filter(Boolean).join('/');
+	const allowPrivate = isInstallAdmin(ctx) || isLocal(ctx.settings.baseDomain);
 	try {
+		await assertSafeS3Destination(target.endpoint, {
+			allowPrivate,
+			resolve: fetcher === fetch
+		});
 		const put = await fetcher(presign(target, 'PUT', key, { expiresIn: 60 }), {
 			method: 'PUT',
-			body: 'tramline'
+			body: 'tramline',
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000)
 		});
 		if (!put.ok) throw new Error(await s3Error(put, 'Writing'));
 		const del = await fetcher(presign(target, 'DELETE', key, { expiresIn: 60 }), {
-			method: 'DELETE'
+			method: 'DELETE',
+			redirect: 'error',
+			signal: AbortSignal.timeout(15_000)
 		});
 		if (!del.ok && del.status !== 404) throw new Error(await s3Error(del, 'Deleting'));
 	} catch (error) {
@@ -425,8 +451,16 @@ async function deleteObject(db: DbOrTx, secrets: Secrets, row: BackupRow, fetche
 	if (row.status !== 'succeeded') return;
 	const target = loadTarget(db, secrets, row.organizationId);
 	if (!target) throw new AppError('conflict', 'Backup storage is not set up any more');
+	// Allow private LAN here since saveStorage already gated non-admin private IPs,
+	// while still enforcing loopback/metadata/mesh SSRF blocking.
+	await assertSafeS3Destination(target.endpoint, {
+		allowPrivate: true,
+		resolve: fetcher === fetch
+	});
 	const response = await fetcher(presign(target, 'DELETE', row.objectKey, { expiresIn: 60 }), {
-		method: 'DELETE'
+		method: 'DELETE',
+		redirect: 'error',
+		signal: AbortSignal.timeout(15_000)
 	});
 	if (!response.ok && response.status !== 404) {
 		throw new AppError('conflict', await s3Error(response, 'Deleting'));

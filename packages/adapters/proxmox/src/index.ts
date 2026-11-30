@@ -32,7 +32,11 @@ const credentials = z.object({
 			title: 'API token ID',
 			placeholder: 'tramline@pve!tramline'
 		}),
-	tokenSecret: z.string().min(1).meta({ title: 'API token secret', secret: true }),
+	tokenSecret: z
+		.string()
+		.min(1)
+		.regex(/^\S+$/, 'API token secret cannot contain whitespace')
+		.meta({ title: 'API token secret', secret: true }),
 	fingerprint: z
 		.string()
 		.regex(/^([0-9A-Fa-f]{2}:?){31}[0-9A-Fa-f]{2}$/, 'Use the SHA-256 fingerprint, AA:BB:…')
@@ -112,6 +116,28 @@ export interface ProxmoxOptions {
 	/** How often to poll Proxmox tasks; tests make it fast. */
 	pollMs?: number;
 	taskTimeoutMs?: number;
+	/** Allow connecting to loopback addresses (for tests only). */
+	allowLoopback?: boolean;
+}
+
+const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
+
+function assertNodeName(name: string) {
+	if (!NODE_NAME.test(name)) throw new AdapterError(`Invalid Proxmox node name: ${name}`);
+	return name;
+}
+
+function assertSeedUrl(seedUrl: string) {
+	let parsed: URL;
+	try {
+		parsed = new URL(seedUrl);
+	} catch {
+		throw new AdapterError('Invalid cloud-init seed URL');
+	}
+	if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || /[;,\s]/.test(seedUrl)) {
+		throw new AdapterError('Invalid cloud-init seed URL');
+	}
+	return seedUrl;
 }
 
 export function proxmoxAdapter(options: ProxmoxOptions = {}) {
@@ -125,15 +151,16 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 
 	/** Stops a VM if it runs, then deletes it with its disks. */
 	async function remove(api: ProxmoxClient, vm: Resource) {
-		const path = `nodes/${vm.node}/qemu/${vm.vmid}`;
+		const node = assertNodeName(vm.node);
+		const path = `nodes/${encodeURIComponent(node)}/qemu/${encodeURIComponent(String(vm.vmid))}`;
 		// cluster/resources lags a few seconds behind, so a VM started just now can still be
 		// listed as stopped; its own status is current
 		const { status } = await api.get<{ status: string }>(`${path}/status/current`);
 		if (status !== 'stopped') {
-			await api.wait(vm.node, await api.post<string>(`${path}/status/stop`));
+			await api.wait(node, await api.post<string>(`${path}/status/stop`));
 		}
 		await api.wait(
-			vm.node,
+			node,
 			await api.delete<string>(path, { purge: true, 'destroy-unreferenced-disks': true })
 		);
 	}
@@ -200,26 +227,32 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 
 		async createNode(creds, spec) {
 			const api = client(creds);
+			const targetNode = assertNodeName(spec.region);
+			const seedUrl = assertSeedUrl(spec.seedUrl);
 			const size = SIZES.find((s) => s.id === spec.offer);
 			if (!size) throw new AdapterError(`There is no ${spec.offer} size`);
 			const source = await template(api, creds);
+			const sourceNode = assertNodeName(source.node);
 			const vmid = Number(await api.get<string>('cluster/nextid'));
-			const cloning = await api.post<string>(`nodes/${source.node}/qemu/${creds.template}/clone`, {
-				newid: vmid,
-				name: spec.name,
-				full: true,
-				target: spec.region === source.node ? undefined : spec.region,
-				storage: creds.storage,
-				pool: creds.pool,
-				description: `Tramline node ${spec.name}`
-			});
+			const cloning = await api.post<string>(
+				`nodes/${encodeURIComponent(sourceNode)}/qemu/${creds.template}/clone`,
+				{
+					newid: vmid,
+					name: spec.name,
+					full: true,
+					target: targetNode === sourceNode ? undefined : targetNode,
+					storage: creds.storage,
+					pool: creds.pool,
+					description: `Tramline node ${spec.name}`
+				}
+			);
 			try {
-				await api.wait(source.node, cloning);
-				const path = `nodes/${spec.region}/qemu/${vmid}`;
+				await api.wait(sourceNode, cloning);
+				const path = `nodes/${encodeURIComponent(targetNode)}/qemu/${vmid}`;
 				const config = await api.get<{ smbios1?: string }>(`${path}/config`);
 				const uuid = config.smbios1?.match(/(?:^|,)uuid=([^,]+)/)?.[1];
 				// cloud-init reads `ds=nocloud;s=<url>` from the serial and fetches its user data there
-				const serial = Buffer.from(`ds=nocloud;s=${spec.seedUrl}`).toString('base64');
+				const serial = Buffer.from(`ds=nocloud;s=${seedUrl}`).toString('base64');
 				await api.put(`${path}/config`, {
 					cores: size.vcpus,
 					memory: size.memoryMb,
@@ -230,7 +263,7 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 					agent: 1,
 					onboot: 1
 				});
-				await api.wait(spec.region, await api.post<string>(`${path}/status/start`));
+				await api.wait(targetNode, await api.post<string>(`${path}/status/start`));
 			} catch (error) {
 				// a clone that can't be set up and started is no use to anyone. It isn't tagged
 				// yet, but it's the one just made, so it goes without the tag check
