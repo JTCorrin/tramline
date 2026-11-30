@@ -203,7 +203,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		settle();
 		return json({ data: [...instances.values()].map(view), page_token: null });
 	}
-	let m = path.match(/^instances\/([^/?]+)$/);
+	const m = path.match(/^instances\/([^/?]+)$/);
 	if (m && method === 'GET') {
 		settle();
 		const found = instances.get(decodeURIComponent(m[1]!));

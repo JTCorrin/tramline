@@ -8,7 +8,7 @@
 		"dev": "tsx watch src/main.ts",
 		"start": "tsx src/main.ts",
 		"check": "tsc --noEmit",
-		"lint": "tsc --noEmit",
+		"lint": "../web/node_modules/.bin/eslint --config ../web/eslint.workspace.config.js src",
 		"test": "vitest run",
 		"test:coverage": "vitest run --coverage",
 		"bundle": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/agent.mjs --external:cpu-features --external:*.node --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); const __dirname = import.meta.dirname; const __filename = import.meta.filename;\""

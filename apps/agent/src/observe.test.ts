@@ -5,8 +5,6 @@ import { observe } from './state';
 import { desiredContainer, desiredState, FakeRuntime } from './testing';
 import { toRunSpec } from './spec';
 
-const empty = { pulling: new Set<string>(), errors: new Map<string, string>() };
-
 describe('observe', () => {
 	it('reports every desired container, including ones not created yet', async () => {
 		const runtime = new FakeRuntime();

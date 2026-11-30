@@ -59,7 +59,9 @@ export async function enroll(options: EnrollOptions): Promise<string> {
 			return joined.token;
 		} catch (error) {
 			if (error instanceof ControlPlaneError && error.status < 500) {
-				throw new Error(`Tramline refused to enroll this machine: ${error.message}`);
+				throw new Error(`Tramline refused to enroll this machine: ${error.message}`, {
+					cause: error
+				});
 			}
 			log(
 				`[agent] can't reach ${options.url} to join yet: ${error instanceof Error ? error.message : String(error)}`

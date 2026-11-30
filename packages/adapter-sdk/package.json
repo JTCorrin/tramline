@@ -10,7 +10,7 @@
 	},
 	"scripts": {
 		"check": "tsc --noEmit",
-		"lint": "tsc --noEmit",
+		"lint": "../../apps/web/node_modules/.bin/eslint --config ../../apps/web/eslint.workspace.config.js src",
 		"test": "vitest run",
 		"test:coverage": "vitest run --coverage"
 	},

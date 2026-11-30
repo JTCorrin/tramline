@@ -1,5 +1,5 @@
 import type { AgentHello, AgentReport, DesiredState, LogLine } from '@tramline/contracts';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,6 @@ import { gzipSync } from 'node:zlib';
 import { Agent } from './agent';
 import { encrypt } from './backups';
 import { ControlPlane, ControlPlaneError } from './client';
-import { RAILPACK } from './pins';
 import { HELPER_NAME, SelfUpdater } from './self-update';
 import { desiredState, FakeRuntime, fakeTools, stateDirWithTools } from './testing';
 
@@ -361,7 +360,7 @@ describe('Agent builds', () => {
 		const runtime = new FakeRuntime();
 		const { client, calls } = fakeClient([withJobs, { ...desiredState([]), revision: 'j2' }]);
 		const chunks: Buffer[] = [];
-		await pipeline(Readable.from([gzipSync('tar')]), encrypt(key), async function* (source) {
+		await pipeline(Readable.from([gzipSync('tar')]), encrypt(key), async (source) => {
 			for await (const chunk of source) chunks.push(chunk as Buffer);
 		});
 		const fetcher = vi.fn<typeof fetch>(async (_url, init) =>

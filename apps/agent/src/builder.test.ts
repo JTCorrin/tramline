@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DesiredBuild } from '@tramline/contracts';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';

@@ -29,7 +29,7 @@ const KEY = randomBytes(32).toString('base64');
 
 async function encrypted(plaintext: Buffer, key = KEY) {
 	const chunks: Buffer[] = [];
-	await pipeline(Readable.from([plaintext]), encrypt(key), async function* (source) {
+	await pipeline(Readable.from([plaintext]), encrypt(key), async (source) => {
 		for await (const chunk of source) chunks.push(chunk as Buffer);
 	});
 	return Buffer.concat(chunks);

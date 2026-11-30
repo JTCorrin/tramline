@@ -1,8 +1,7 @@
 import type { DesiredContainer, DesiredState } from '@tramline/contracts';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { RAILPACK, TRIVY } from './pins';
 import type {
 	ContainerRuntime,
 	ContainerStats,
