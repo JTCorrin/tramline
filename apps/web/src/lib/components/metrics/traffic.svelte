@@ -4,6 +4,7 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { formatBytes, timeAgo } from '#lib/format.js';
 	import { reportError } from '#lib/forms.js';
+	import { startPolling } from '#lib/poll.js';
 	import { cn } from '#lib/utils.js';
 	import type { Alert, Traffic, TrafficQuery } from '@tramline/contracts';
 	import AlertList from './alert-list.svelte';
@@ -63,10 +64,8 @@
 	});
 
 	$effect(() => {
-		void [range, status, clientFilter, asn, path];
-		void load();
-		const timer = setInterval(load, 30_000);
-		return () => clearInterval(timer);
+		void [serviceId, environmentId, range, status, clientFilter, asn, path];
+		return startPolling(load, 30_000, { immediate: true });
 	});
 
 	const OUTCOMES: Record<string, string> = {

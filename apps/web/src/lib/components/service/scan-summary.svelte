@@ -34,8 +34,8 @@
 
 	const link = (id: string) =>
 		id.startsWith('GHSA-')
-			? `https://github.com/advisories/${id}`
-			: `https://avd.aquasec.com/nvd/${id.toLowerCase()}`;
+			? `https://github.com/advisories/${encodeURIComponent(id)}`
+			: `https://avd.aquasec.com/nvd/${encodeURIComponent(id.toLowerCase())}`;
 </script>
 
 {#if !details}

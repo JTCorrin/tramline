@@ -5,7 +5,8 @@
 	let { deploymentId }: { deploymentId: string } = $props();
 
 	const MAX_LINES = 2000;
-	let lines = $state<LogLine[]>([]);
+	type KeyedLine = LogLine & { id: number };
+	let lines = $state<KeyedLine[]>([]);
 	let ready = $state(false);
 	let viewport = $state<HTMLElement>();
 	let follow = $state(true);
@@ -13,13 +14,35 @@
 	$effect(() => {
 		lines = [];
 		ready = false;
-		const source = new EventSource(`/api/v1/deployments/${deploymentId}/logs`);
-		source.onmessage = (event) => {
-			const next = [...lines, JSON.parse(event.data) as LogLine];
-			lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+		let nextId = 0;
+		let pending: KeyedLine[] = [];
+		let frame: number | null = null;
+
+		const flush = () => {
+			frame = null;
+			if (!pending.length) return;
+			const batch = pending;
+			pending = [];
+			const combined = [...lines, ...batch];
+			lines = combined.length > MAX_LINES ? combined.slice(-MAX_LINES) : combined;
 		};
-		source.addEventListener('ready', () => (ready = true));
-		return () => source.close();
+
+		const source = new EventSource(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/logs`);
+		source.onmessage = (event) => {
+			pending.push({ ...(JSON.parse(event.data) as LogLine), id: nextId++ });
+			if (frame === null) frame = requestAnimationFrame(flush);
+		};
+		source.addEventListener('ready', () => {
+			if (frame !== null) {
+				cancelAnimationFrame(frame);
+				flush();
+			}
+			ready = true;
+		});
+		return () => {
+			if (frame !== null) cancelAnimationFrame(frame);
+			source.close();
+		};
 	});
 
 	// stick to the bottom unless the user scrolled up to read
@@ -40,7 +63,7 @@
 	class="max-h-80 overflow-auto rounded-md border bg-black/40 p-2 font-mono text-[11px] leading-relaxed"
 	data-testid="deployment-logs"
 >
-	{#each lines as line, i (i)}
+	{#each lines as line (line.id)}
 		<div
 			class={cn(
 				'flex gap-2 whitespace-pre-wrap',

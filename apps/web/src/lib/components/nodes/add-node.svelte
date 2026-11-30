@@ -9,9 +9,11 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
 	import { defaultOffer, formatMemory, tooSmall } from '#lib/offers.js';
+	import { startPolling } from '#lib/poll.js';
 	import type {
 		AdapterAccount,
 		AdapterOffer,
@@ -70,8 +72,7 @@
 	$effect(() => {
 		// poll while machines boot and enroll
 		if (!provisioning.length) return;
-		const timer = setInterval(refresh, 5_000);
-		return () => clearInterval(timer);
+		return startPolling(refresh, 5_000);
 	});
 
 	async function refresh() {
@@ -110,18 +111,20 @@
 
 	/** GPU machines, and anything dear, cost real money while they run: say how much first. */
 	const DEAR_HOURLY = 0.25;
-	function confirmCost() {
+	async function confirmCost() {
 		const chosen = offers.find((o) => o.id === offer);
 		if (!chosen?.hourly || (!chosen.gpu && chosen.hourly < DEAR_HOURLY)) return true;
 		const monthly = Math.round(chosen.hourly * 730);
-		return confirm(
-			`${chosen.name} costs $${chosen.hourly.toFixed(2)} an hour (about $${monthly.toLocaleString()} a month) for as long as it runs, whether or not anything uses it. Create it?`
-		);
+		return confirmAction({
+			title: `Create ${chosen.name}?`,
+			description: `${chosen.name} costs $${chosen.hourly.toFixed(2)} an hour (about $${monthly.toLocaleString()} a month) for as long as it runs, whether or not anything uses it.`,
+			confirmLabel: 'Create machine'
+		});
 	}
 
 	async function add(event: SubmitEvent) {
 		event.preventDefault();
-		if (source !== MANUAL && !confirmCost()) return;
+		if (source !== MANUAL && !(await confirmCost())) return;
 		busy = true;
 		try {
 			if (source === MANUAL) {
@@ -146,7 +149,15 @@
 	}
 
 	async function cancel(pending: ProvisioningNode) {
-		if (!confirm(`Destroy ${pending.name}'s machine on ${pending.account.name}?`)) return;
+		if (
+			!(await confirmAction({
+				title: `Destroy ${pending.name}?`,
+				description: `Its machine on ${pending.account.name} will be destroyed.`,
+				confirmLabel: 'Destroy',
+				destructive: true
+			}))
+		)
+			return;
 		try {
 			await api().adapters.cancel(pending.id);
 			provisioning = provisioning.filter((p) => p.id !== pending.id);

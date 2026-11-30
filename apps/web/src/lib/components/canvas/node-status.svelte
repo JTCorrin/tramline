@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { api } from '#lib/api.js';
 	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
+	import { startPolling } from '#lib/poll.js';
 	import { cn } from '#lib/utils.js';
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import type { NodeSummary } from '@tramline/contracts';
@@ -20,10 +21,8 @@
 					(list) => (nodes = list),
 					() => {}
 				);
-		load();
 		// node health changes without project events, so poll gently
-		const timer = setInterval(load, 10_000);
-		return () => clearInterval(timer);
+		return startPolling(load, 10_000, { immediate: true });
 	});
 
 	const online = $derived(nodes.filter((n) => n.status === 'online').length);

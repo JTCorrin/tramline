@@ -11,8 +11,7 @@
 
 	let { invites: initial }: { invites: Invite[] } = $props();
 
-	// svelte-ignore state_referenced_locally
-	let invites = $state(initial);
+	let invites = $derived(initial);
 	let role = $state<'member' | 'admin'>('member');
 	let created = $state<string | null>(null);
 

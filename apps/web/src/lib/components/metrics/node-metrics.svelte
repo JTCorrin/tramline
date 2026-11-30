@@ -2,9 +2,11 @@
 	import { api } from '#lib/api.js';
 	import { formatMb, formatPercent } from '#lib/format.js';
 	import { reportError } from '#lib/forms.js';
+	import { startPolling } from '#lib/poll.js';
 	import type { MetricRange, NodeMetrics } from '@tramline/contracts';
 	import MetricPanel from './metric-panel.svelte';
 	import RangePicker from './range-picker.svelte';
+	import { METRIC_RANGE_MS } from './ranges.js';
 
 	let { nodeId }: { nodeId: string } = $props();
 
@@ -23,20 +25,11 @@
 			.catch(reportError);
 
 	$effect(() => {
-		void range;
-		void load();
-		const timer = setInterval(load, 30_000);
-		return () => clearInterval(timer);
+		void [nodeId, range];
+		return startPolling(load, 30_000, { immediate: true });
 	});
 
-	const RANGE_MS: Record<MetricRange, number> = {
-		'1h': 3600_000,
-		'6h': 6 * 3600_000,
-		'24h': 86_400_000,
-		'7d': 7 * 86_400_000,
-		'30d': 30 * 86_400_000
-	};
-	const from = $derived(now - RANGE_MS[range]);
+	const from = $derived(now - METRIC_RANGE_MS[range]);
 	const points = $derived(data?.points ?? []);
 	const latest = $derived(points.at(-1));
 	const at = (iso: string) => Date.parse(iso);

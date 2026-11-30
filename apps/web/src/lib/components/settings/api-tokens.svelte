@@ -14,8 +14,7 @@
 
 	let { tokens: initial }: { tokens: ApiToken[] } = $props();
 
-	// svelte-ignore state_referenced_locally
-	let tokens = $state(initial);
+	let tokens = $derived(initial);
 	let name = $state('');
 	let scopes = $state<Record<TokenScope, boolean>>({ read: true, write: false, deploy: false });
 	let expiry = $state('90');

@@ -12,8 +12,7 @@
 
 	let { rules: initial, audience }: { rules: OidcTrust[]; audience: string | null } = $props();
 
-	// svelte-ignore state_referenced_locally
-	let rules = $state(initial);
+	let rules = $derived(initial);
 	let repository = $state('');
 	let refPattern = $state('refs/heads/main');
 	let environment = $state('');

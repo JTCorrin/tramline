@@ -2,6 +2,7 @@
 	import { api } from '#lib/api.js';
 	import { timeAgo } from '#lib/format.js';
 	import { reportError } from '#lib/forms.js';
+	import { startPolling } from '#lib/poll.js';
 	import type { NodeSummary, SshFailures } from '@tramline/contracts';
 
 	/** Failed SSH logins on a node over the last day, from its auth log. Install admins only. */
@@ -13,14 +14,13 @@
 
 	$effect(() => {
 		if (!open) return;
+		const nodeId = node.id;
 		const load = () =>
 			client.metrics
-				.ssh(node.id)
+				.ssh(nodeId)
 				.then((result) => (data = result))
 				.catch(reportError);
-		void load();
-		const timer = setInterval(load, 30_000);
-		return () => clearInterval(timer);
+		return startPolling(load, 30_000, { immediate: true });
 	});
 </script>
 

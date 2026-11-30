@@ -15,8 +15,10 @@
 	import NodeMetrics from '#lib/components/metrics/node-metrics.svelte';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { money, timeAgo } from '#lib/format.js';
+	import { startPolling } from '#lib/poll.js';
 	import { cn } from '#lib/utils.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import ServerIcon from '@lucide/svelte/icons/server';
@@ -26,16 +28,11 @@
 
 	let { data }: PageProps = $props();
 
-	// svelte-ignore state_referenced_locally
-	let nodes = $state<NodeSummary[]>(data.nodes);
-	// svelte-ignore state_referenced_locally
-	let computeAccounts = $state(data.accounts);
-	// svelte-ignore state_referenced_locally
-	let provisioning = $state(data.provisioning);
-	// svelte-ignore state_referenced_locally
-	let publicAccess = $state(data.access);
-	// svelte-ignore state_referenced_locally
-	let nodePools = $state(data.pools);
+	let nodes = $derived<NodeSummary[]>(data.nodes);
+	let computeAccounts = $derived(data.accounts);
+	let provisioning = $derived(data.provisioning);
+	let publicAccess = $derived(data.access);
+	let nodePools = $derived(data.pools);
 	let alerts = $state<Alert[]>([]);
 	/** Nodes whose charts are open. */
 	let charted = $state<Record<string, boolean>>({});
@@ -43,8 +40,7 @@
 	$effect(() => {
 		// health and placement change without page events, so poll gently
 		void loadAlerts();
-		const timer = setInterval(refresh, 5_000);
-		return () => clearInterval(timer);
+		return startPolling(refresh, 5_000);
 	});
 
 	async function refresh() {
@@ -77,7 +73,14 @@
 				);
 			} else if (action === 'remove') {
 				const machine = node.account ? ` Its machine on ${node.account.name} is destroyed.` : '';
-				if (!confirm(`Remove ${node.name}? Its agent stops being able to connect.${machine}`))
+				if (
+					!(await confirmAction({
+						title: `Remove ${node.name}?`,
+						description: `Its agent stops being able to connect.${machine}`,
+						confirmLabel: 'Remove',
+						destructive: true
+					}))
+				)
 					return;
 				await api().nodes.remove(node.id);
 				toast.success(`Removed ${node.name}`);
@@ -131,9 +134,12 @@
 			return;
 		}
 		if (
-			!confirm(
-				`Update ${node.name}'s agent to the latest image? If there's a newer one, the agent restarts on it. Its deployments keep running; the mesh and TCP proxies on it restart, which takes a few seconds.`
-			)
+			!(await confirmAction({
+				title: `Update ${node.name}'s agent?`,
+				description:
+					"If there's a newer image, the agent restarts on it. Its deployments keep running; the mesh and TCP proxies on it restart, which takes a few seconds.",
+				confirmLabel: 'Update agent'
+			}))
 		)
 			return;
 		try {
@@ -153,12 +159,18 @@
 				? `Opens TCP 80 and 443 on ${node.name} to the internet. Only services with a public domain are reachable through them; everything else on the node stays private.`
 				: `Serving public domains needs TCP 80 and 443 to reach ${node.name}; open them on your router or firewall.`;
 		// turning it off needs no asking; on a managed node it closes the ports
-		const done = (!edge || confirm(message)) && (await configure(node, { edge }));
+		const accepted =
+			!edge ||
+			(await confirmAction({
+				title: `Enable edge on ${node.name}?`,
+				description: message,
+				confirmLabel: 'Enable edge'
+			}));
+		const done = accepted && (await configure(node, { edge }));
 		if (!done) edgeSwitch[node.id] = (edgeSwitch[node.id] ?? 0) + 1;
 	}
 
-	// svelte-ignore state_referenced_locally
-	let admins = $state(data.admins);
+	let admins = $derived(data.admins);
 	let setupToken = $state('');
 	let adminEmail = $state('');
 
@@ -247,7 +259,7 @@
 		<NodePools accounts={computeAccounts} bind:pools={nodePools} />
 		<ComputeAccounts adapters={data.adapters} bind:accounts={computeAccounts} />
 		{#if publicAccess}
-			<PublicAccess bind:access={publicAccess} nodes={data.nodes} />
+			<PublicAccess bind:access={publicAccess} {nodes} />
 		{/if}
 	{/if}
 

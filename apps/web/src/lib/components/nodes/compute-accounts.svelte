@@ -5,6 +5,7 @@
 	import * as Field from '#lib/components/ui/field/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import type { AdapterAccount, AdapterInfo, LeftoverMachine } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -86,7 +87,15 @@
 	}
 
 	async function destroyLeftover(account: AdapterAccount, machine: LeftoverMachine) {
-		if (!confirm(`Destroy ${machine.name} on ${account.name}? No node uses it.`)) return;
+		if (
+			!(await confirmAction({
+				title: `Destroy ${machine.name}?`,
+				description: `This machine on ${account.name} will be destroyed. No node uses it.`,
+				confirmLabel: 'Destroy',
+				destructive: true
+			}))
+		)
+			return;
 		try {
 			await api().adapters.destroyLeftover(account.id, machine.id);
 			leftovers[account.id] = leftovers[account.id]!.filter((m) => m.id !== machine.id);
@@ -96,7 +105,15 @@
 	}
 
 	async function remove(account: AdapterAccount) {
-		if (!confirm(`Remove ${account.name}? Its credentials are deleted.`)) return;
+		if (
+			!(await confirmAction({
+				title: `Remove ${account.name}?`,
+				description: 'Its credentials are deleted.',
+				confirmLabel: 'Remove',
+				destructive: true
+			}))
+		)
+			return;
 		try {
 			await api().adapters.removeAccount(account.id);
 			accounts = accounts.filter((a) => a.id !== account.id);

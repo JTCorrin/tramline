@@ -7,6 +7,7 @@
 	import * as Field from '#lib/components/ui/field/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import type { CloudflareZone, NodeSummary, PublicAccess } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -111,9 +112,12 @@
 	async function remove() {
 		const host = access.tunnel?.hostname;
 		if (
-			!confirm(
-				`Remove the tunnel? ${host} stops working, nodes that joined through it lose their connection, and services published through it are unpublished.`
-			)
+			!(await confirmAction({
+				title: 'Remove the tunnel?',
+				description: `${host} stops working, nodes that joined through it lose their connection, and services published through it are unpublished.`,
+				confirmLabel: 'Remove tunnel',
+				destructive: true
+			}))
 		)
 			return;
 		busy = true;
@@ -123,9 +127,13 @@
 			} catch (error) {
 				reportError(error);
 				if (
-					!confirm(
-						'Cloudflare couldn’t remove it. Forget the tunnel anyway? You’d delete it and its DNS record in Cloudflare yourself.'
-					)
+					!(await confirmAction({
+						title: 'Forget the tunnel anyway?',
+						description:
+							'Cloudflare couldn’t remove it. You’d delete it and its DNS record in Cloudflare yourself.',
+						confirmLabel: 'Forget tunnel',
+						destructive: true
+					}))
 				)
 					return;
 				await api().publicAccess.removeTunnel({ force: true });

@@ -8,6 +8,7 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { money, timeAgo } from '#lib/format.js';
 	import { formatMemory, tooSmall } from '#lib/offers.js';
@@ -117,7 +118,13 @@
 			o.monthly === null
 				? `${o.account.name} doesn't say what ${o.offer.name} costs.`
 				: `${o.offer.name} costs about ${money(o.monthly - (o.egress ?? 0))} a month${o.spot ? ' at today’s spot price, and the provider may take it back' : ''}, for as long as it runs, whether or not anything uses it.${o.egress ? ` Traffic out is extra: about ${money(o.egress)} for ${egressGb} GB.` : ''}`;
-		if (!confirm(`${cost} Create ${name.trim()} on ${o.account.name} in ${o.offer.region}?`))
+		if (
+			!(await confirmAction({
+				title: `Create ${name.trim()} on ${o.account.name}?`,
+				description: `${cost} Region: ${o.offer.region}.`,
+				confirmLabel: 'Create node'
+			}))
+		)
 			return;
 		try {
 			const started = await api().adapters.provision({

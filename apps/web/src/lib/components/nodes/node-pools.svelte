@@ -7,9 +7,11 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
 	import { defaultOffer, formatMemory, tooSmall } from '#lib/offers.js';
+	import { startPolling } from '#lib/poll.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import type {
 		AdapterAccount,
@@ -64,8 +66,7 @@
 	$effect(() => {
 		// pools change by themselves; keep up while one is busy
 		if (!pools.some((p) => p.provisioning || p.removing || p.nodes.length)) return;
-		const timer = setInterval(refresh, 10_000);
-		return () => clearInterval(timer);
+		return startPolling(refresh, 10_000);
 	});
 
 	async function refresh() {
@@ -135,9 +136,11 @@
 		const cap = Number(monthlyCap) || null;
 		if (
 			maxNodes > 0 &&
-			!confirm(
-				`Tramline will create and destroy ${useSpot ? 'spot machines' : 'machines'} on ${accounts.find((a) => a.id === account)?.name} by itself: ${costLine(maxNodes, hourly, cap)}${useSpot ? ' at today’s spot price' : ''}. Continue?`
-			)
+			!(await confirmAction({
+				title: `Create pool ${name.trim()}?`,
+				description: `Tramline will create and destroy ${useSpot ? 'spot machines' : 'machines'} on ${accounts.find((a) => a.id === account)?.name} by itself: ${costLine(maxNodes, hourly, cap)}${useSpot ? ' at today’s spot price' : ''}.`,
+				confirmLabel: 'Create pool'
+			}))
 		)
 			return;
 		busy = true;
@@ -174,7 +177,11 @@
 			(cap ?? 0) > (pool.monthlyCap ?? Infinity);
 		if (
 			costlier &&
-			!confirm(`${pool.name} can now grow to ${costLine(max, pool.offer.hourly, cap)}. Continue?`)
+			!(await confirmAction({
+				title: `Raise limit for ${pool.name}?`,
+				description: `${pool.name} can now grow to ${costLine(max, pool.offer.hourly, cap)}.`,
+				confirmLabel: 'Update limit'
+			}))
 		) {
 			await refresh();
 			return;
@@ -191,11 +198,14 @@
 	async function remove(pool: NodePool) {
 		const machines = pool.nodes.length + pool.provisioning;
 		if (
-			!confirm(
-				machines
-					? `Remove ${pool.name}? Its ${machines} machine${machines === 1 ? ' is' : 's are'} drained and destroyed; deployments on them move to other nodes.`
-					: `Remove ${pool.name}?`
-			)
+			!(await confirmAction({
+				title: `Remove ${pool.name}?`,
+				description: machines
+					? `Its ${machines} machine${machines === 1 ? ' is' : 's are'} drained and destroyed; deployments on them move to other nodes.`
+					: `This pool will be deleted.`,
+				confirmLabel: 'Remove',
+				destructive: true
+			}))
 		)
 			return;
 		try {

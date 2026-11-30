@@ -3,6 +3,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
+	import { startPolling } from '#lib/poll.js';
 	import { cn } from '#lib/utils.js';
 	import type { CronRun, Deployment } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -33,8 +34,7 @@
 	// runs finish on the node; check back while one is going
 	$effect(() => {
 		if (!runs.some((run) => run.status === 'running')) return;
-		const timer = setInterval(load, 3000);
-		return () => clearInterval(timer);
+		return startPolling(load, 3_000);
 	});
 
 	async function runNow() {

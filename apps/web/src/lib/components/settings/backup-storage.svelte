@@ -20,29 +20,30 @@
 		controlPlane: ControlPlaneBackupStatus | null;
 	} = $props();
 
-	let saved = $state<BackupStorage | null>(null);
-	const current = $derived(saved ?? storage);
-	// svelte-ignore state_referenced_locally
-	let values = $state({
-		endpoint: storage?.endpoint ?? '',
-		region: storage?.region ?? 'us-east-1',
-		bucket: storage?.bucket ?? '',
-		prefix: storage?.prefix ?? '',
-		accessKeyId: storage?.accessKeyId ?? '',
-		secretAccessKey: '',
-		pathStyle: storage?.pathStyle ?? true
-	});
+	let current = $derived(storage);
+	let endpoint = $derived(current?.endpoint ?? '');
+	let region = $derived(current?.region ?? 'us-east-1');
+	let bucket = $derived(current?.bucket ?? '');
+	let prefix = $derived(current?.prefix ?? '');
+	let accessKeyId = $derived(current?.accessKeyId ?? '');
+	let secretAccessKey = $state('');
+	let pathStyle = $derived(current?.pathStyle ?? true);
 	let busy = $state(false);
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		busy = true;
 		try {
-			saved = await api().backups.saveStorage({
-				...values,
-				secretAccessKey: values.secretAccessKey || undefined
+			current = await api().backups.saveStorage({
+				endpoint,
+				region,
+				bucket,
+				prefix,
+				accessKeyId,
+				secretAccessKey: secretAccessKey || undefined,
+				pathStyle
 			});
-			values.secretAccessKey = '';
+			secretAccessKey = '';
 			toast.success('Backup storage saved');
 		} catch (error) {
 			reportError(error);
@@ -82,21 +83,21 @@
 						<Input
 							id="bk-endpoint"
 							placeholder="https://s3.eu-west-1.amazonaws.com"
-							bind:value={values.endpoint}
+							bind:value={endpoint}
 							required
 						/>
 					</Field.Field>
 					<Field.Field>
 						<Field.Label for="bk-bucket">Bucket</Field.Label>
-						<Input id="bk-bucket" bind:value={values.bucket} required />
+						<Input id="bk-bucket" bind:value={bucket} required />
 					</Field.Field>
 					<Field.Field>
 						<Field.Label for="bk-region">Region</Field.Label>
-						<Input id="bk-region" bind:value={values.region} />
+						<Input id="bk-region" bind:value={region} />
 					</Field.Field>
 					<Field.Field>
 						<Field.Label for="bk-key">Access key ID</Field.Label>
-						<Input id="bk-key" bind:value={values.accessKeyId} autocomplete="off" required />
+						<Input id="bk-key" bind:value={accessKeyId} autocomplete="off" required />
 					</Field.Field>
 					<Field.Field>
 						<Field.Label for="bk-secret">Secret access key</Field.Label>
@@ -105,18 +106,18 @@
 							type="password"
 							autocomplete="new-password"
 							placeholder={current ? 'Saved; leave empty to keep' : ''}
-							bind:value={values.secretAccessKey}
+							bind:value={secretAccessKey}
 							required={!current}
 						/>
 					</Field.Field>
 					<Field.Field>
 						<Field.Label for="bk-prefix">Folder (optional)</Field.Label>
-						<Input id="bk-prefix" placeholder="tramline" bind:value={values.prefix} />
+						<Input id="bk-prefix" placeholder="tramline" bind:value={prefix} />
 					</Field.Field>
 					<div class="flex items-center gap-3 self-end pb-2">
 						<Switch
 							id="bk-path-style"
-							bind:checked={values.pathStyle}
+							bind:checked={pathStyle}
 							aria-label="Path-style addressing"
 						/>
 						<label for="bk-path-style" class="text-sm"

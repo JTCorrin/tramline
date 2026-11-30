@@ -70,9 +70,15 @@ export class Workspace {
 
 	/** Subscribes to project events; returns the unsubscribe function. */
 	connect() {
-		const source = new EventSource(`/api/v1/events?projectId=${this.project.id}`);
+		const source = new EventSource(
+			`/api/v1/events?projectId=${encodeURIComponent(this.project.id)}`
+		);
 		source.onmessage = (message) => this.#onEvent(JSON.parse(message.data) as ProjectEvent);
-		return () => source.close();
+		return () => {
+			clearTimeout(this.#refreshTimer);
+			this.#refreshTimer = undefined;
+			source.close();
+		};
 	}
 
 	#onEvent(event: ProjectEvent) {
@@ -102,8 +108,8 @@ export class Workspace {
 
 	async refreshEnvironments() {
 		this.environments = await this.#client.environments.getAll({ projectId: this.project.id });
-		if (!this.environments.some((env) => env.id === this.environmentId)) {
-			await this.selectEnvironment(this.environments[0]!.id);
+		if (!this.environments.some((env) => env.id === this.environmentId) && this.environments[0]) {
+			await this.selectEnvironment(this.environments[0].id);
 		}
 	}
 
@@ -159,13 +165,15 @@ export class Workspace {
 			this.#client.variables.getAll({ environmentId }),
 			...services.map((svc) => this.#client.variables.getAll({ environmentId, serviceId: svc.id }))
 		]);
-		const suggestions: string[] = [];
+		// throwaway deduplication set, never rendered directly
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity
+		const suggestions = new Set<string>();
 		services.forEach((svc, i) => {
 			const keys = [...perService[i]!.map((v) => v.key), ...BUILTINS];
-			for (const key of keys) suggestions.push(svc.id === serviceId ? key : `${svc.name}.${key}`);
+			for (const key of keys) suggestions.add(svc.id === serviceId ? key : `${svc.name}.${key}`);
 		});
-		for (const variable of shared) suggestions.push(`shared.${variable.key}`);
-		return suggestions.filter((value, i) => suggestions.indexOf(value) === i);
+		for (const variable of shared) suggestions.add(`shared.${variable.key}`);
+		return [...suggestions];
 	}
 
 	/** Shallow URL update; does not rerun load functions. */

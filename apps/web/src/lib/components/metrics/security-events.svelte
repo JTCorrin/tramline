@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { timeAgo } from '#lib/format.js';
 	import { reportError } from '#lib/forms.js';
+	import { startPolling } from '#lib/poll.js';
 	import type { SecurityEvent } from '@tramline/contracts';
 	import ShieldAlertIcon from '@lucide/svelte/icons/shield-alert';
 	import { toast } from 'svelte-sonner';
@@ -24,9 +26,8 @@
 			.catch(reportError);
 
 	$effect(() => {
-		void load();
-		const timer = setInterval(load, 30_000);
-		return () => clearInterval(timer);
+		void [serviceId, environmentId];
+		return startPolling(load, 30_000, { immediate: true });
 	});
 
 	const WHAT: Record<SecurityEvent['kind'], string> = {
@@ -48,7 +49,14 @@
 	);
 
 	async function stop(deploymentId: string) {
-		if (!confirm('Stop this deployment? Its containers are removed, and nothing replaces them.'))
+		if (
+			!(await confirmAction({
+				title: 'Stop this deployment?',
+				description: 'Its containers are removed, and nothing replaces them.',
+				confirmLabel: 'Stop deployment',
+				destructive: true
+			}))
+		)
 			return;
 		stopping = deploymentId;
 		try {

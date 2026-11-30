@@ -6,6 +6,7 @@
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { reportError } from '#lib/forms.js';
 	import { formatBytes, timeAgo } from '#lib/format.js';
+	import { startPolling } from '#lib/poll.js';
 	import { cn } from '#lib/utils.js';
 	import { BACKUP_SCHEDULES, type Backup, type Volume } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -43,10 +44,13 @@
 	};
 
 	async function load() {
-		const [found] = await client.backups.volumes({ serviceId, environmentId });
+		const [[found], { storage }] = await Promise.all([
+			client.backups.volumes({ serviceId, environmentId }),
+			client.backups.storage()
+		]);
 		volume = found ?? null;
+		storageReady = storage !== null;
 		backups = found ? await client.backups.getAll({ volumeId: found.id }) : [];
-		storageReady = (await client.backups.storage()).storage !== null;
 	}
 
 	$effect(() => {
@@ -63,8 +67,7 @@
 				['pending', 'running'].includes(b.drill?.status ?? '')
 		);
 		if (!busy) return;
-		const timer = setInterval(() => load().catch(reportError), 3000);
-		return () => clearInterval(timer);
+		return startPolling(() => load().catch(reportError), 3_000);
 	});
 
 	async function update(patch: Parameters<typeof client.backups.updateVolume>[1]) {
