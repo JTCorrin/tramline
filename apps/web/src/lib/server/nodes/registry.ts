@@ -1,5 +1,5 @@
 import type { AgentHello, AgentJoined, AgentReportInput } from '@tramline/contracts';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -196,19 +196,28 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 	db.transaction((tx) => {
 		// a node speaks only for the replicas placed on it: a report about another node's
 		// deployment (a stolen node token, or a stale one) is ignored
+		const reportedIds = [
+			...new Set([
+				...report.containers.map((c) => c.deploymentId),
+				...(report.builds ?? []).map((b) => b.deploymentId),
+				...(report.security ?? []).map((s) => s.deploymentId)
+			])
+		];
 		const placed = new Map(
-			tx
-				.select({
-					id: deployment.id,
-					nodeId: deployment.nodeId,
-					replicaNodes: deployment.replicaNodes,
-					serviceId: deployment.serviceId,
-					environmentId: deployment.environmentId
-				})
-				.from(deployment)
-				.where(onNode(nodeId))
-				.all()
-				.map((row) => [row.id, row])
+			reportedIds.length
+				? tx
+						.select({
+							id: deployment.id,
+							nodeId: deployment.nodeId,
+							replicaNodes: deployment.replicaNodes,
+							serviceId: deployment.serviceId,
+							environmentId: deployment.environmentId
+						})
+						.from(deployment)
+						.where(and(onNode(nodeId), inArray(deployment.id, reportedIds)))
+						.all()
+						.map((row) => [row.id, row])
+				: []
 		);
 		const runNamesByDeployment = new Map<string, Set<string>>();
 		for (const run of runningRuns(tx, [...placed.keys()])) {

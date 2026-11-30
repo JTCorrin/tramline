@@ -71,24 +71,32 @@ export function sealedKeys(db: DbOrTx, environmentId: string, serviceId: string 
 	);
 }
 
-/** Drops seals for keys that no longer exist, deployed or staged. */
+/** Drops seals for keys that no longer exist, deployed or staged (no decryption needed). */
 export function pruneSeals(
 	db: DbOrTx,
-	secrets: Secrets,
+	_secrets: Secrets,
 	environmentId: string,
 	serviceId: string | null
 ) {
-	const present = {
-		...appliedVariables(db, secrets, environmentId, serviceId),
-		...effectiveVariables(db, secrets, environmentId, serviceId)
-	};
+	const scope = scopeOf(serviceId);
+	const present = new Set(
+		db
+			.select({ key: variable.key })
+			.from(variable)
+			.where(and(eq(variable.environmentId, environmentId), eq(variable.scope, scope)))
+			.all()
+			.map((row) => row.key)
+	);
+	const staged = getStaged(db, environmentId, serviceId).variables;
+	if (staged) for (const key of Object.keys(staged.set)) present.add(key);
+
 	for (const key of sealedKeys(db, environmentId, serviceId)) {
-		if (key in present) continue;
+		if (present.has(key)) continue;
 		db.delete(sealedVariable)
 			.where(
 				and(
 					eq(sealedVariable.environmentId, environmentId),
-					eq(sealedVariable.scope, scopeOf(serviceId)),
+					eq(sealedVariable.scope, scope),
 					eq(sealedVariable.key, key)
 				)
 			)

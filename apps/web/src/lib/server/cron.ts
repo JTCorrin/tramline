@@ -31,15 +31,30 @@ const FIELDS = [
 	{ name: 'day of week', min: 0, max: 7 }
 ] as const;
 
+const DIGITS = /^\d+$/;
+
 function field(text: string, { name, min, max }: (typeof FIELDS)[number]) {
 	const values = new Set<number>();
 	for (const part of text.split(',')) {
-		const [range, stepText] = part.split('/');
+		if (!part) throw new Error(`Invalid value in the ${name} field`);
+		const slashParts = part.split('/');
+		if (slashParts.length > 2) throw new Error(`Invalid step in the ${name} field`);
+		const [range, stepText] = slashParts;
+		if (!range) throw new Error(`Invalid range in the ${name} field`);
+		if (stepText !== undefined && !DIGITS.test(stepText)) {
+			throw new Error(`Invalid step in the ${name} field`);
+		}
 		const step = stepText === undefined ? 1 : Number(stepText);
 		if (!Number.isInteger(step) || step < 1) throw new Error(`Invalid step in the ${name} field`);
 		let [from, to] = [min, max] as number[];
 		if (range !== '*') {
-			const [a, b] = range!.split('-');
+			const dashParts = range.split('-');
+			if (dashParts.length > 2)
+				throw new Error(`The ${name} field must be between ${min} and ${max}`);
+			const [a, b] = dashParts;
+			if (!a || !DIGITS.test(a) || (b !== undefined && (!b || !DIGITS.test(b)))) {
+				throw new Error(`The ${name} field must be between ${min} and ${max}`);
+			}
 			from = Number(a);
 			to = b === undefined ? (stepText === undefined ? from : max) : Number(b);
 		}
@@ -81,9 +96,31 @@ export function matches(cron: Cron, at: Date) {
 export function nextRun(cron: Cron, after: Date): Date | null {
 	const at = new Date(after);
 	at.setUTCSeconds(0, 0);
-	for (let i = 0; i < 366 * 24 * 60; i++) {
-		at.setUTCMinutes(at.getUTCMinutes() + 1);
-		if (matches(cron, at)) return new Date(at);
+	at.setUTCMinutes(at.getUTCMinutes() + 1);
+	const limit = at.getTime() + 366 * 24 * 60 * 60_000;
+
+	while (at.getTime() < limit) {
+		if (!cron.months.has(at.getUTCMonth() + 1)) {
+			at.setUTCMonth(at.getUTCMonth() + 1, 1);
+			at.setUTCHours(0, 0, 0, 0);
+			continue;
+		}
+		const day = cron.days.has(at.getUTCDate());
+		const weekday = cron.weekdays.has(at.getUTCDay());
+		if (!(cron.eitherDay ? day || weekday : day && weekday)) {
+			at.setUTCDate(at.getUTCDate() + 1);
+			at.setUTCHours(0, 0, 0, 0);
+			continue;
+		}
+		if (!cron.hours.has(at.getUTCHours())) {
+			at.setUTCHours(at.getUTCHours() + 1, 0, 0, 0);
+			continue;
+		}
+		if (!cron.minutes.has(at.getUTCMinutes())) {
+			at.setUTCMinutes(at.getUTCMinutes() + 1, 0, 0);
+			continue;
+		}
+		return new Date(at);
 	}
 	return null;
 }

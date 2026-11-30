@@ -32,103 +32,105 @@ const bucketOf = (at: number, step: number) => Math.floor(at / (step * 1000)) * 
  * lines up. A node only records metrics for deployments placed on it.
  */
 export function recordMetrics(db: DbOrTx, nodeId: string, batch: MetricsBatch, now = Date.now()) {
-	const bucket = bucketOf(now, MINUTE);
-	if (batch.node) {
-		const s = batch.node;
-		db.insert(nodeMetric)
-			.values({
-				step: MINUTE,
-				bucket,
-				nodeId,
-				samples: 1,
-				cpuSum: s.cpuPercent,
-				cpuMax: s.cpuPercent,
-				memoryUsedSum: s.memoryUsedMb,
-				memoryUsedMax: s.memoryUsedMb,
-				memoryTotal: s.memoryTotalMb,
-				diskUsed: s.diskUsedMb,
-				diskTotal: s.diskTotalMb
-			})
-			.onConflictDoUpdate({
-				target: [nodeMetric.step, nodeMetric.nodeId, nodeMetric.bucket],
-				set: {
-					samples: sql`${nodeMetric.samples} + 1`,
-					cpuSum: sql`${nodeMetric.cpuSum} + excluded.cpu_sum`,
-					cpuMax: sql`max(${nodeMetric.cpuMax}, excluded.cpu_max)`,
-					memoryUsedSum: sql`${nodeMetric.memoryUsedSum} + excluded.memory_used_sum`,
-					memoryUsedMax: sql`max(${nodeMetric.memoryUsedMax}, excluded.memory_used_max)`,
-					memoryTotal: sql`excluded.memory_total`,
-					diskUsed: sql`coalesce(excluded.disk_used, ${nodeMetric.diskUsed})`,
-					diskTotal: sql`coalesce(excluded.disk_total, ${nodeMetric.diskTotal})`
-				}
-			})
-			.run();
-	}
+	db.transaction((tx) => {
+		const bucket = bucketOf(now, MINUTE);
+		if (batch.node) {
+			const s = batch.node;
+			tx.insert(nodeMetric)
+				.values({
+					step: MINUTE,
+					bucket,
+					nodeId,
+					samples: 1,
+					cpuSum: s.cpuPercent,
+					cpuMax: s.cpuPercent,
+					memoryUsedSum: s.memoryUsedMb,
+					memoryUsedMax: s.memoryUsedMb,
+					memoryTotal: s.memoryTotalMb,
+					diskUsed: s.diskUsedMb,
+					diskTotal: s.diskTotalMb
+				})
+				.onConflictDoUpdate({
+					target: [nodeMetric.step, nodeMetric.nodeId, nodeMetric.bucket],
+					set: {
+						samples: sql`${nodeMetric.samples} + 1`,
+						cpuSum: sql`${nodeMetric.cpuSum} + excluded.cpu_sum`,
+						cpuMax: sql`max(${nodeMetric.cpuMax}, excluded.cpu_max)`,
+						memoryUsedSum: sql`${nodeMetric.memoryUsedSum} + excluded.memory_used_sum`,
+						memoryUsedMax: sql`max(${nodeMetric.memoryUsedMax}, excluded.memory_used_max)`,
+						memoryTotal: sql`excluded.memory_total`,
+						diskUsed: sql`coalesce(excluded.disk_used, ${nodeMetric.diskUsed})`,
+						diskTotal: sql`coalesce(excluded.disk_total, ${nodeMetric.diskTotal})`
+					}
+				})
+				.run();
+		}
 
-	const ids = [...new Set(batch.containers.map((c) => c.deploymentId))];
-	if (!ids.length) return;
-	const placed = new Map(
-		db
-			.select({
-				id: deployment.id,
-				nodeId: deployment.nodeId,
-				replicaNodes: deployment.replicaNodes,
-				serviceId: deployment.serviceId,
-				environmentId: deployment.environmentId,
-				config: deployment.config,
-				status: deployment.status
-			})
-			.from(deployment)
-			.where(inArray(deployment.id, ids))
-			.all()
-			.filter((d) => nodesOf(d).includes(nodeId))
-			.map((d) => [d.id, d])
-	);
-	for (const s of batch.containers) {
-		const owner = placed.get(s.deploymentId);
-		if (!owner || !['deploying', 'active', 'crashed'].includes(owner.status)) continue;
-		// The agent may only create series for replicas the control plane assigned.
-		const replicas = owner.config.deploy.cronSchedule ? 1 : owner.config.deploy.replicas;
-		if (!Number.isInteger(s.replica) || s.replica < 0 || s.replica >= replicas) continue;
-		// and only for its own replicas when they are spread
-		if (replicaNode(owner, s.replica) !== nodeId) continue;
-		db.insert(containerMetric)
-			.values({
-				step: MINUTE,
-				bucket,
-				deploymentId: s.deploymentId,
-				replica: s.replica,
-				serviceId: owner.serviceId,
-				environmentId: owner.environmentId,
-				samples: 1,
-				cpuSum: s.cpuPercent,
-				cpuMax: s.cpuPercent,
-				memorySum: s.memoryMb,
-				memoryMax: s.memoryMb,
-				memoryLimit: s.memoryLimitMb,
-				rxBytes: s.rxBytes,
-				txBytes: s.txBytes
-			})
-			.onConflictDoUpdate({
-				target: [
-					containerMetric.step,
-					containerMetric.deploymentId,
-					containerMetric.replica,
-					containerMetric.bucket
-				],
-				set: {
-					samples: sql`${containerMetric.samples} + 1`,
-					cpuSum: sql`${containerMetric.cpuSum} + excluded.cpu_sum`,
-					cpuMax: sql`max(${containerMetric.cpuMax}, excluded.cpu_max)`,
-					memorySum: sql`${containerMetric.memorySum} + excluded.memory_sum`,
-					memoryMax: sql`max(${containerMetric.memoryMax}, excluded.memory_max)`,
-					memoryLimit: sql`excluded.memory_limit`,
-					rxBytes: sql`${containerMetric.rxBytes} + excluded.rx_bytes`,
-					txBytes: sql`${containerMetric.txBytes} + excluded.tx_bytes`
-				}
-			})
-			.run();
-	}
+		const ids = [...new Set(batch.containers.map((c) => c.deploymentId))];
+		if (!ids.length) return;
+		const placed = new Map(
+			tx
+				.select({
+					id: deployment.id,
+					nodeId: deployment.nodeId,
+					replicaNodes: deployment.replicaNodes,
+					serviceId: deployment.serviceId,
+					environmentId: deployment.environmentId,
+					config: deployment.config,
+					status: deployment.status
+				})
+				.from(deployment)
+				.where(inArray(deployment.id, ids))
+				.all()
+				.filter((d) => nodesOf(d).includes(nodeId))
+				.map((d) => [d.id, d])
+		);
+		for (const s of batch.containers) {
+			const owner = placed.get(s.deploymentId);
+			if (!owner || !['deploying', 'active', 'crashed'].includes(owner.status)) continue;
+			// The agent may only create series for replicas the control plane assigned.
+			const replicas = owner.config.deploy.cronSchedule ? 1 : owner.config.deploy.replicas;
+			if (!Number.isInteger(s.replica) || s.replica < 0 || s.replica >= replicas) continue;
+			// and only for its own replicas when they are spread
+			if (replicaNode(owner, s.replica) !== nodeId) continue;
+			tx.insert(containerMetric)
+				.values({
+					step: MINUTE,
+					bucket,
+					deploymentId: s.deploymentId,
+					replica: s.replica,
+					serviceId: owner.serviceId,
+					environmentId: owner.environmentId,
+					samples: 1,
+					cpuSum: s.cpuPercent,
+					cpuMax: s.cpuPercent,
+					memorySum: s.memoryMb,
+					memoryMax: s.memoryMb,
+					memoryLimit: s.memoryLimitMb,
+					rxBytes: s.rxBytes,
+					txBytes: s.txBytes
+				})
+				.onConflictDoUpdate({
+					target: [
+						containerMetric.step,
+						containerMetric.deploymentId,
+						containerMetric.replica,
+						containerMetric.bucket
+					],
+					set: {
+						samples: sql`${containerMetric.samples} + 1`,
+						cpuSum: sql`${containerMetric.cpuSum} + excluded.cpu_sum`,
+						cpuMax: sql`max(${containerMetric.cpuMax}, excluded.cpu_max)`,
+						memorySum: sql`${containerMetric.memorySum} + excluded.memory_sum`,
+						memoryMax: sql`max(${containerMetric.memoryMax}, excluded.memory_max)`,
+						memoryLimit: sql`excluded.memory_limit`,
+						rxBytes: sql`${containerMetric.rxBytes} + excluded.rx_bytes`,
+						txBytes: sql`${containerMetric.txBytes} + excluded.tx_bytes`
+					}
+				})
+				.run();
+		}
+	});
 }
 
 /**

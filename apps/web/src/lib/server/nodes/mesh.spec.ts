@@ -300,7 +300,7 @@ describe('mesh in the desired state', () => {
 		});
 		deploy(ctx, env.id);
 
-		const exports = meshExports(ctx.db, testSecrets);
+		const exports = meshExports(ctx.db);
 		expect(exports.map((e) => [e.serviceId, e.nodeIds]).sort()).toEqual(
 			[
 				[pg.id, [remote]],
@@ -353,8 +353,7 @@ describe('mesh in the desired state', () => {
 		services.stageConfig(ctx, app.id, env.id, { deploy: { startCommand: 'again' } });
 		const [second] = changes.deploy(ctx, env.id);
 		reconcile(ctx.db, ctx.settings);
-		const target = () =>
-			meshExports(ctx.db, testSecrets).find((e) => e.serviceId === app.id)!.target;
+		const target = () => meshExports(ctx.db).find((e) => e.serviceId === app.id)!.target;
 		expect(target()).toBe(`${first!.id}.tramline.internal`);
 
 		ctx.db.update(deployment).set({ status: 'active' }).where(eq(deployment.id, second!.id)).run();

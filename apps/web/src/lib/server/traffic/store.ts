@@ -82,16 +82,24 @@ function targets(db: DbOrTx, entries: ServiceEntry[]) {
  * once it is past SAMPLE_AFTER in a minute. Errors and TCP connections are
  * always kept: they're what the Traffic tab is for.
  */
+const MAX_SAMPLER_KEYS = 10_000;
+
 export class Sampler {
 	#minute = 0;
 	#counts = new Map<string, number>();
 
 	/** The entry's weight, or 0 to drop it. */
-	weigh(target: Target, entry: AccessEntry) {
+	weigh(target: Target, entry: AccessEntry, maxAt?: number) {
 		if (entry.kind !== 'http' || entry.status >= 400) return 1;
-		const minute = Math.floor(Date.parse(entry.ts) / 60_000);
+		const parsed = Date.parse(entry.ts);
+		if (!Number.isFinite(parsed)) return 1;
+		// Clamp timestamps when called from recordAccess so a skewed clock cannot pin #minute in the future
+		const clamped = maxAt !== undefined ? Math.min(parsed, maxAt) : parsed;
+		const minute = Math.floor(clamped / 60_000);
 		if (minute > this.#minute) {
 			this.#minute = minute;
+			this.#counts.clear();
+		} else if (this.#counts.size >= MAX_SAMPLER_KEYS) {
 			this.#counts.clear();
 		}
 		const key = `${target.serviceId}:${target.environmentId}:${minute}`;
@@ -125,46 +133,48 @@ export function recordAccess(
 	};
 	const ssh = entries.filter((e): e is SshEntry => e.kind === 'ssh' && fresh(e.ts));
 	const traffic = entries.filter((e): e is ServiceEntry => e.kind !== 'ssh');
-	recordSshFailures(db, nodeId, ssh, settings, lookup);
-	if (!traffic.length) return 0;
-	const targetOf = targets(db, traffic);
-	const rows: (typeof accessLog.$inferInsert)[] = [];
-	for (const entry of traffic) {
-		const target = targetOf(entry);
-		if (!target || !fresh(entry.ts)) continue;
-		const at = Date.parse(entry.ts);
-		const weight = sampler.weigh(target, entry);
-		if (!weight) continue;
-		const network = lookup(entry.client);
-		rows.push({
-			at: new Date(at),
-			serviceId: target.serviceId,
-			environmentId: target.environmentId,
-			nodeId,
-			kind: entry.kind,
-			durationMs: entry.durationMs,
-			client: settings.anonymize ? anonymize(entry.client) : entry.client,
-			asn: network?.asn ?? null,
-			network: network?.name ?? null,
-			weight,
-			...(entry.kind === 'http'
-				? {
-						host: entry.host,
-						method: entry.method,
-						path: entry.path,
-						status: entry.status,
-						bytes: entry.bytes,
-						userAgent: entry.userAgent
-					}
-				: { outcome: entry.outcome, bytes: entry.bytesIn + entry.bytesOut })
-		});
-	}
-	for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
-		db.insert(accessLog)
-			.values(rows.slice(i, i + INSERT_CHUNK))
-			.run();
-	}
-	return rows.length;
+	return db.transaction((tx) => {
+		recordSshFailures(tx, nodeId, ssh, settings, lookup);
+		if (!traffic.length) return 0;
+		const targetOf = targets(tx, traffic);
+		const rows: (typeof accessLog.$inferInsert)[] = [];
+		for (const entry of traffic) {
+			const target = targetOf(entry);
+			if (!target || !fresh(entry.ts)) continue;
+			const at = Date.parse(entry.ts);
+			const weight = sampler.weigh(target, entry, now + 60_000);
+			if (!weight) continue;
+			const network = lookup(entry.client);
+			rows.push({
+				at: new Date(at),
+				serviceId: target.serviceId,
+				environmentId: target.environmentId,
+				nodeId,
+				kind: entry.kind,
+				durationMs: entry.durationMs,
+				client: settings.anonymize ? anonymize(entry.client) : entry.client,
+				asn: network?.asn ?? null,
+				network: network?.name ?? null,
+				weight,
+				...(entry.kind === 'http'
+					? {
+							host: entry.host,
+							method: entry.method,
+							path: entry.path,
+							status: entry.status,
+							bytes: entry.bytes,
+							userAgent: entry.userAgent
+						}
+					: { outcome: entry.outcome, bytes: entry.bytesIn + entry.bytesOut })
+			});
+		}
+		for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+			tx.insert(accessLog)
+				.values(rows.slice(i, i + INSERT_CHUNK))
+				.run();
+		}
+		return rows.length;
+	});
 }
 
 /** Failed SSH logins, counted per node, address and minute. */
@@ -240,14 +250,21 @@ export function sshFailures(db: DbOrTx, nodeId: string, now = Date.now()): SshFa
 	};
 }
 
-/** Drops entries past their retention, then the oldest beyond the install's row cap. */
+const PRUNE_CHUNK = 10_000;
+
+/** Drops entries past their retention, then the oldest beyond the install's row cap, in bounded chunks. */
 export function pruneAccessLogs(
 	db: DbOrTx,
 	settings: Pick<TrafficSettings, 'retentionDays' | 'maxRows'>,
 	now = Date.now()
 ) {
 	const oldest = new Date(now - settings.retentionDays * 86_400_000);
-	db.delete(accessLog).where(lt(accessLog.at, oldest)).run();
+	for (;;) {
+		const res = db.run(
+			sql`delete from access_log where id in (select id from access_log where at < ${oldest.getTime()} limit ${PRUNE_CHUNK})`
+		);
+		if (res.changes < PRUNE_CHUNK) break;
+	}
 	db.delete(sshFailure).where(lt(sshFailure.bucket, oldest)).run();
 	// ids only grow, so keeping those above the newest minus the cap keeps at most the cap,
 	// without counting the table
@@ -256,9 +273,13 @@ export function pruneAccessLogs(
 		.from(accessLog)
 		.get()?.id;
 	if (newest && newest > settings.maxRows) {
-		db.delete(accessLog)
-			.where(lt(accessLog.id, newest - settings.maxRows + 1))
-			.run();
+		const cutoff = newest - settings.maxRows + 1;
+		for (;;) {
+			const res = db.run(
+				sql`delete from access_log where id in (select id from access_log where id < ${cutoff} limit ${PRUNE_CHUNK})`
+			);
+			if (res.changes < PRUNE_CHUNK) break;
+		}
 	}
 }
 

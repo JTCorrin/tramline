@@ -43,7 +43,8 @@ export const containerMetric = sqliteTable(
 			table.environmentId,
 			table.step,
 			table.bucket
-		)
+		),
+		index('container_metric_step_bucket_idx').on(table.step, table.bucket)
 	]
 );
 
@@ -66,7 +67,10 @@ export const nodeMetric = sqliteTable(
 		diskUsed: real('disk_used'),
 		diskTotal: real('disk_total')
 	},
-	(table) => [primaryKey({ columns: [table.step, table.nodeId, table.bucket] })]
+	(table) => [
+		primaryKey({ columns: [table.step, table.nodeId, table.bucket] }),
+		index('node_metric_step_bucket_idx').on(table.step, table.bucket)
+	]
 );
 
 /**
@@ -89,7 +93,10 @@ export const alert = sqliteTable(
 		openedAt: integer('opened_at', { mode: 'timestamp_ms' }).notNull(),
 		resolvedAt: integer('resolved_at', { mode: 'timestamp_ms' })
 	},
-	(table) => [index('alert_open').on(table.resolvedAt, table.kind)]
+	(table) => [
+		index('alert_open').on(table.resolvedAt, table.kind),
+		index('alert_node_open_idx').on(table.nodeId, table.resolvedAt)
+	]
 );
 
 /**
@@ -117,7 +124,8 @@ export const securityEvent = sqliteTable(
 	},
 	(table) => [
 		primaryKey({ columns: [table.deploymentId, table.kind, table.bucket] }),
-		index('security_event_service').on(table.serviceId, table.environmentId, table.bucket)
+		index('security_event_service').on(table.serviceId, table.environmentId, table.bucket),
+		index('security_event_bucket_idx').on(table.bucket)
 	]
 );
 

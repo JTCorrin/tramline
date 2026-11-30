@@ -134,8 +134,14 @@ export async function parseAsnTable(text: string): Promise<AsnTable> {
 	};
 }
 
+const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+
 const decode = async (data: Buffer, name: string) =>
-	(name.endsWith('.gz') ? await promisify(gunzip)(data) : data).toString('utf8');
+	(name.endsWith('.gz')
+		? await promisify(gunzip)(data, { maxOutputLength: MAX_DECOMPRESSED_BYTES })
+		: data
+	).toString('utf8');
 
 /**
  * Keeps the table loaded and fresh: downloads it when the copy in the data
@@ -210,7 +216,14 @@ export class AsnData {
 		}
 		const response = await this.fetcher(url, { signal: AbortSignal.timeout(120_000) });
 		if (!response.ok) throw new Error(`downloading ${url} failed: HTTP ${response.status}`);
+		const contentLength = Number(response.headers.get('content-length'));
+		if (Number.isFinite(contentLength) && contentLength > MAX_DOWNLOAD_BYTES) {
+			throw new Error(`${url} exceeds maximum size of ${MAX_DOWNLOAD_BYTES} bytes`);
+		}
 		const data = Buffer.from(await response.arrayBuffer());
+		if (data.length > MAX_DOWNLOAD_BYTES) {
+			throw new Error(`${url} exceeds maximum size of ${MAX_DOWNLOAD_BYTES} bytes`);
+		}
 		// check it reads before replacing the copy we have
 		const table = await parseAsnTable(await decode(data, file));
 		if (!table.size) throw new Error(`${url} has no address ranges`);

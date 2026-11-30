@@ -79,7 +79,8 @@ export const variable = sqliteTable(
 		...timestamps
 	},
 	(table) => [
-		uniqueIndex('variable_scope_key_uidx').on(table.environmentId, table.scope, table.key)
+		uniqueIndex('variable_scope_key_uidx').on(table.environmentId, table.scope, table.key),
+		index('variable_service_idx').on(table.serviceId)
 	]
 );
 
@@ -99,7 +100,10 @@ export const sealedVariable = sqliteTable(
 		key: text('key').notNull(),
 		createdAt: timestamps.createdAt
 	},
-	(table) => [primaryKey({ columns: [table.environmentId, table.scope, table.key] })]
+	(table) => [
+		primaryKey({ columns: [table.environmentId, table.scope, table.key] }),
+		index('sealed_variable_service_idx').on(table.serviceId)
+	]
 );
 
 export interface StagedPayload {
@@ -127,7 +131,10 @@ export const stagedChange = sqliteTable(
 		payload: text('payload', { mode: 'json' }).$type<StagedPayload>().notNull(),
 		...timestamps
 	},
-	(table) => [uniqueIndex('staged_change_scope_uidx').on(table.environmentId, table.scope)]
+	(table) => [
+		uniqueIndex('staged_change_scope_uidx').on(table.environmentId, table.scope),
+		index('staged_change_service_idx').on(table.serviceId)
+	]
 );
 
 export const deployment = sqliteTable(
@@ -182,7 +189,11 @@ export const deployment = sqliteTable(
 		scan: text('scan', { mode: 'json' }).$type<ScanResult>(),
 		...timestamps
 	},
-	(table) => [index('deployment_instance_idx').on(table.serviceId, table.environmentId)]
+	(table) => [
+		index('deployment_instance_idx').on(table.serviceId, table.environmentId),
+		index('deployment_status_idx').on(table.status),
+		index('deployment_node_idx').on(table.nodeId)
+	]
 );
 
 /**
@@ -208,7 +219,10 @@ export const volume = sqliteTable(
 		backupRetention: integer('backup_retention').notNull().default(7),
 		...timestamps
 	},
-	(table) => [uniqueIndex('volume_instance_idx').on(table.serviceId, table.environmentId)]
+	(table) => [
+		uniqueIndex('volume_instance_idx').on(table.serviceId, table.environmentId),
+		index('volume_node_idx').on(table.nodeId)
+	]
 );
 
 /**
@@ -216,31 +230,35 @@ export const volume = sqliteTable(
  * across the install, and traffic is only routed once a TXT record proves
  * ownership, so nobody can claim a domain they don't control.
  */
-export const customDomain = sqliteTable('custom_domain', {
-	id: text('id').primaryKey(),
-	serviceId: text('service_id')
-		.notNull()
-		.references(() => service.id, { onDelete: 'cascade' }),
-	environmentId: text('environment_id')
-		.notNull()
-		.references(() => environment.id, { onDelete: 'cascade' }),
-	hostname: text('hostname').notNull().unique(),
-	/** Expected in the `_tramline.<hostname>` TXT record. */
-	token: text('token').notNull(),
-	status: text('status', { enum: ['pending', 'verified'] }).notNull(),
-	/**
-	 * `direct`: the user points DNS at the edge nodes and proves ownership with
-	 * a TXT record. `tunnel`: it's served through the install's Cloudflare
-	 * tunnel, and Tramline created its DNS record.
-	 */
-	route: text('route', { enum: ['direct', 'tunnel'] })
-		.notNull()
-		.default('direct'),
-	error: text('error'),
-	checkedAt: integer('checked_at', { mode: 'timestamp_ms' }),
-	verifiedAt: integer('verified_at', { mode: 'timestamp_ms' }),
-	...timestamps
-});
+export const customDomain = sqliteTable(
+	'custom_domain',
+	{
+		id: text('id').primaryKey(),
+		serviceId: text('service_id')
+			.notNull()
+			.references(() => service.id, { onDelete: 'cascade' }),
+		environmentId: text('environment_id')
+			.notNull()
+			.references(() => environment.id, { onDelete: 'cascade' }),
+		hostname: text('hostname').notNull().unique(),
+		/** Expected in the `_tramline.<hostname>` TXT record. */
+		token: text('token').notNull(),
+		status: text('status', { enum: ['pending', 'verified'] }).notNull(),
+		/**
+		 * `direct`: the user points DNS at the edge nodes and proves ownership with
+		 * a TXT record. `tunnel`: it's served through the install's Cloudflare
+		 * tunnel, and Tramline created its DNS record.
+		 */
+		route: text('route', { enum: ['direct', 'tunnel'] })
+			.notNull()
+			.default('direct'),
+		error: text('error'),
+		checkedAt: integer('checked_at', { mode: 'timestamp_ms' }),
+		verifiedAt: integer('verified_at', { mode: 'timestamp_ms' }),
+		...timestamps
+	},
+	(table) => [index('custom_domain_instance_idx').on(table.serviceId, table.environmentId)]
+);
 
 /** One run of a cron service's deployment: a container started on schedule that runs to completion. */
 export const cronRun = sqliteTable(

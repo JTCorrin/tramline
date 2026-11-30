@@ -1,11 +1,11 @@
 import { ulid } from 'ulid';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
-import { node } from '../db/schema';
+import { backup, deployment, drill, node, restore, volume } from '../db/schema';
 import type { PlatformSettings } from '../settings';
 import { notifyNodes } from './bus';
-import { buildDesiredState } from './desired';
+import { pendingQueries } from './queries';
 import { agentUpdateState, nodeStatus } from './registry';
 
 /**
@@ -16,18 +16,44 @@ export const ROLLOUT_WATCH_MS = 60 * 60_000;
 
 type NodeRow = typeof node.$inferSelect;
 
+const ACTIVE_JOBS = ['pending', 'running'] as const;
+
 /** Work an agent restart would cut short: builds, scans, backups, restores, drills, queries. */
-function busy(db: DbOrTx, secrets: Secrets, settings: PlatformSettings, row: NodeRow) {
-	const desired = buildDesiredState(db, secrets, settings, row.id);
-	return (
-		desired.builds.length +
-			desired.scans.length +
-			desired.backups.length +
-			desired.restores.length +
-			desired.drills.length +
-			desired.queries.length >
-		0
-	);
+function busy(db: DbOrTx, row: NodeRow) {
+	if (pendingQueries(row.id).length > 0) return true;
+	const building = db
+		.select({ id: deployment.id })
+		.from(deployment)
+		.where(and(eq(deployment.nodeId, row.id), eq(deployment.status, 'building')))
+		.limit(1)
+		.get();
+	if (building) return true;
+	const activeBackup = db
+		.select({ id: backup.id })
+		.from(backup)
+		.innerJoin(volume, eq(backup.volumeId, volume.id))
+		.where(and(eq(volume.nodeId, row.id), inArray(backup.status, [...ACTIVE_JOBS])))
+		.limit(1)
+		.get();
+	if (activeBackup) return true;
+	const activeRestore = db
+		.select({ id: restore.id })
+		.from(restore)
+		.innerJoin(backup, eq(restore.backupId, backup.id))
+		.innerJoin(volume, eq(backup.volumeId, volume.id))
+		.where(and(eq(volume.nodeId, row.id), inArray(restore.status, [...ACTIVE_JOBS])))
+		.limit(1)
+		.get();
+	if (activeRestore) return true;
+	const activeDrill = db
+		.select({ id: drill.id })
+		.from(drill)
+		.innerJoin(backup, eq(drill.backupId, backup.id))
+		.innerJoin(volume, eq(backup.volumeId, volume.id))
+		.where(and(eq(volume.nodeId, row.id), inArray(drill.status, [...ACTIVE_JOBS])))
+		.limit(1)
+		.get();
+	return Boolean(activeDrill);
 }
 
 /**
@@ -77,7 +103,7 @@ export function autoUpdateAgents(
 		.sort((a, b) => since(a) - since(b));
 
 	for (const row of due) {
-		if (busy(db, secrets, settings, row)) continue;
+		if (busy(db, row)) continue;
 		db.update(node)
 			.set({
 				agentUpdate: {

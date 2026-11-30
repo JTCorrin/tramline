@@ -107,6 +107,12 @@ export function referencedServices(variables: Record<string, string>, self: stri
 	return names;
 }
 
+const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+
+/** Internal DNS name for a service in an environment. */
+export const privateDomain = (serviceName: string, environmentName: string) =>
+	`${slug(serviceName)}.${slug(environmentName)}.tramline.internal`;
+
 /** Variables Tramline injects into every service. */
 export function builtinVariables(
 	service: { id: string; name: string },
@@ -115,13 +121,12 @@ export function builtinVariables(
 	publicDomain: string | null = null,
 	mountPath: string | null = null
 ): Record<string, string> {
-	const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9-]/g, '-');
 	return {
 		TRAMLINE_SERVICE_ID: service.id,
 		TRAMLINE_SERVICE_NAME: service.name,
 		TRAMLINE_ENVIRONMENT_ID: environment.id,
 		TRAMLINE_ENVIRONMENT_NAME: environment.name,
-		TRAMLINE_PRIVATE_DOMAIN: `${slug(service.name)}.${slug(environment.name)}.tramline.internal`,
+		TRAMLINE_PRIVATE_DOMAIN: privateDomain(service.name, environment.name),
 		...(port ? { PORT: String(port) } : {}),
 		...(publicDomain ? { TRAMLINE_PUBLIC_DOMAIN: publicDomain } : {}),
 		...(mountPath ? { TRAMLINE_VOLUME_MOUNT_PATH: mountPath } : {})

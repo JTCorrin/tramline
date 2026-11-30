@@ -1,4 +1,4 @@
-import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { organization } from './auth';
 import { timestamps } from './projects';
 
@@ -20,13 +20,17 @@ export const githubApp = sqliteTable('github_app', {
 });
 
 /** An installation of the app on a GitHub account, connected to one Tramline organization. */
-export const githubInstallation = sqliteTable('github_installation', {
-	id: text('id').primaryKey(),
-	organizationId: text('organization_id')
-		.notNull()
-		.references(() => organization.id, { onDelete: 'cascade' }),
-	account: text('account').notNull(),
-	accountType: text('account_type').notNull(),
-	htmlUrl: text('html_url').notNull(),
-	createdAt: timestamps.createdAt
-});
+export const githubInstallation = sqliteTable(
+	'github_installation',
+	{
+		id: text('id').primaryKey(),
+		organizationId: text('organization_id')
+			.notNull()
+			.references(() => organization.id, { onDelete: 'cascade' }),
+		account: text('account').notNull(),
+		accountType: text('account_type').notNull(),
+		htmlUrl: text('html_url').notNull(),
+		createdAt: timestamps.createdAt
+	},
+	(table) => [index('github_installation_org_idx').on(table.organizationId)]
+);

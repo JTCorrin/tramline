@@ -9,10 +9,10 @@ import {
 } from '@tramline/contracts';
 import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
-import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
-import { deployment, node, serviceInstance } from '../db/schema';
+import { deployment, environment, node, service, serviceInstance } from '../db/schema';
 import { verifiedHostnames } from '../domain/domains';
+import { privateDomain } from '../domain/resolve';
 import { deploymentAlias, networkName, RUNNING_STATUSES } from './names';
 import { nodesOf } from './placement';
 import { isOnline, MESH_CIDR, type NodeRow } from './registry';
@@ -138,10 +138,16 @@ export function meshMembers(db: DbOrTx, now = Date.now()): Member[] {
  * between nodes its live deployment's nodes win, so traffic only switches
  * once the new one is healthy.
  */
-export function meshExports(db: DbOrTx, secrets: Secrets): MeshExport[] {
+export function meshExports(db: DbOrTx): MeshExport[] {
 	const hostnames = verifiedHostnames(db);
 	const rows = db
-		.select({ deployment, domain: serviceInstance.domain, tcpPort: serviceInstance.tcpPort })
+		.select({
+			deployment,
+			domain: serviceInstance.domain,
+			tcpPort: serviceInstance.tcpPort,
+			serviceName: service.name,
+			environmentName: environment.name
+		})
 		.from(deployment)
 		.innerJoin(
 			serviceInstance,
@@ -150,6 +156,8 @@ export function meshExports(db: DbOrTx, secrets: Secrets): MeshExport[] {
 				eq(serviceInstance.environmentId, deployment.environmentId)
 			)
 		)
+		.innerJoin(service, eq(service.id, deployment.serviceId))
+		.innerJoin(environment, eq(environment.id, deployment.environmentId))
 		.where(and(isNotNull(deployment.nodeId), inArray(deployment.status, [...RUNNING_STATUSES])))
 		.orderBy(asc(deployment.createdAt), asc(deployment.id))
 		.all();
@@ -163,39 +171,40 @@ export function meshExports(db: DbOrTx, secrets: Secrets): MeshExport[] {
 			chosen.set(key, row);
 		}
 	}
-	return [...chosen.values()].flatMap(({ deployment: dep, domain, tcpPort }) => {
-		const config = mergeConfig(DEFAULT_SERVICE_CONFIG, dep.config);
-		if (!config.networking.port || config.deploy.cronSchedule) return [];
-		const env = JSON.parse(secrets.decrypt(dep.variables)) as Record<string, string>;
-		if (!env.TRAMLINE_PRIVATE_DOMAIN) return [];
-		// as on one node, public traffic only goes to a live deployment
-		const live = dep.status === 'active' || dep.status === 'crashed';
-		const hosts = live
-			? [
-					...(domain && config.networking.publicDomain ? [{ host: domain, custom: false }] : []),
-					...(hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []).map((d) => ({
-						host: d.hostname,
-						custom: true,
-						...(d.route === 'tunnel' ? { tunnel: true } : {})
-					}))
-				]
-			: [];
-		return [
-			{
-				serviceId: dep.serviceId,
-				environmentId: dep.environmentId,
-				nodeIds: nodesOf(dep),
-				port: config.networking.port,
-				alias: env.TRAMLINE_PRIVATE_DOMAIN,
-				target: deploymentAlias(dep.id),
-				tcp:
-					live && tcpPort && config.networking.tcpProxy && config.networking.tcpAllowlist.length
-						? { port: tcpPort, allow: config.networking.tcpAllowlist }
-						: null,
-				hosts
-			}
-		];
-	});
+	return [...chosen.values()].flatMap(
+		({ deployment: dep, domain, tcpPort, serviceName, environmentName }) => {
+			const config = mergeConfig(DEFAULT_SERVICE_CONFIG, dep.config);
+			if (!config.networking.port || config.deploy.cronSchedule) return [];
+			const alias = privateDomain(serviceName, environmentName);
+			// as on one node, public traffic only goes to a live deployment
+			const live = dep.status === 'active' || dep.status === 'crashed';
+			const hosts = live
+				? [
+						...(domain && config.networking.publicDomain ? [{ host: domain, custom: false }] : []),
+						...(hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []).map((d) => ({
+							host: d.hostname,
+							custom: true,
+							...(d.route === 'tunnel' ? { tunnel: true } : {})
+						}))
+					]
+				: [];
+			return [
+				{
+					serviceId: dep.serviceId,
+					environmentId: dep.environmentId,
+					nodeIds: nodesOf(dep),
+					port: config.networking.port,
+					alias,
+					target: deploymentAlias(dep.id),
+					tcp:
+						live && tcpPort && config.networking.tcpProxy && config.networking.tcpAllowlist.length
+							? { port: tcpPort, allow: config.networking.tcpAllowlist }
+							: null,
+					hosts
+				}
+			];
+		}
+	);
 }
 
 /**

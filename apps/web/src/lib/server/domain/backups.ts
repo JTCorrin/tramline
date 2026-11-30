@@ -580,53 +580,47 @@ export function attachBackupUrls(
 		return desired;
 	}
 	const drillOf = new Map(
-		db
-			.select({ id: drill.id, backupId: drill.backupId })
-			.from(drill)
-			.where(
-				inArray(
-					drill.id,
-					desired.drills.map((d) => d.id)
-				)
-			)
-			.all()
-			.map((d) => [d.id, d.backupId])
-	);
-	const backupIds = [
-		...desired.backups.map((b) => b.id),
-		...db
-			.select({ backupId: restore.backupId })
-			.from(restore)
-			.where(
-				inArray(
-					restore.id,
-					desired.restores.map((r) => r.id)
-				)
-			)
-			.all()
-			.map((r) => r.backupId),
-		...drillOf.values()
-	];
-	const rows = new Map(
-		db
-			.select()
-			.from(backup)
-			.where(inArray(backup.id, backupIds))
-			.all()
-			.map((row) => [row.id, row])
+		desired.drills.length
+			? db
+					.select({ id: drill.id, backupId: drill.backupId })
+					.from(drill)
+					.where(
+						inArray(
+							drill.id,
+							desired.drills.map((d) => d.id)
+						)
+					)
+					.all()
+					.map((d) => [d.id, d.backupId])
+			: []
 	);
 	const restoreOf = new Map(
-		db
-			.select({ id: restore.id, backupId: restore.backupId })
-			.from(restore)
-			.where(
-				inArray(
-					restore.id,
-					desired.restores.map((r) => r.id)
-				)
-			)
-			.all()
-			.map((r) => [r.id, r.backupId])
+		desired.restores.length
+			? db
+					.select({ id: restore.id, backupId: restore.backupId })
+					.from(restore)
+					.where(
+						inArray(
+							restore.id,
+							desired.restores.map((r) => r.id)
+						)
+					)
+					.all()
+					.map((r) => [r.id, r.backupId])
+			: []
+	);
+	const backupIds = [
+		...new Set([...desired.backups.map((b) => b.id), ...restoreOf.values(), ...drillOf.values()])
+	];
+	const rows = new Map(
+		backupIds.length
+			? db
+					.select()
+					.from(backup)
+					.where(inArray(backup.id, backupIds))
+					.all()
+					.map((row) => [row.id, row])
+			: []
 	);
 	const targets = new Map<string, ReturnType<typeof loadTarget>>();
 	const target = (organizationId: string) => {

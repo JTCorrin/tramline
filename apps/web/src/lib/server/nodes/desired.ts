@@ -12,7 +12,15 @@ import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
-import { container, deployment, node, project, service, serviceInstance } from '../db/schema';
+import {
+	container,
+	deployment,
+	node,
+	project,
+	service,
+	serviceInstance,
+	volume
+} from '../db/schema';
 import { tcpProxyHost, usesTls, type PlatformSettings } from '../settings';
 import { runContainerName, runningRuns } from './cron';
 import {
@@ -26,7 +34,7 @@ import {
 } from './mesh';
 import { onNode, replicaNode } from './placement';
 import { pendingQueries } from './queries';
-import { deletedVolumes, recreatePlan, volumeFor, volumeName } from './volumes';
+import { deletedVolumes, recreatePlan, volumeName } from './volumes';
 
 export {
 	builtImageTag,
@@ -100,6 +108,23 @@ export function buildDesiredState(
 	);
 
 	const hostnames = verifiedHostnames(db);
+	const serviceIds = [...new Set(rows.map((row) => row.deployment.serviceId))];
+	const volumesByInstance = new Map(
+		(serviceIds.length
+			? db
+					.select({
+						id: volume.id,
+						serviceId: volume.serviceId,
+						environmentId: volume.environmentId
+					})
+					.from(volume)
+					.where(inArray(volume.serviceId, serviceIds))
+					.all()
+			: []
+		)
+			.filter((v) => v.serviceId !== null && v.environmentId !== null)
+			.map((v) => [`${v.serviceId}:${v.environmentId}`, v])
+	);
 	const runs = Map.groupBy(
 		runningRuns(
 			db,
@@ -158,7 +183,9 @@ export function buildDesiredState(
 		// volume services (and GPU ones short of GPUs): the old deployment stops before the new one starts
 		if (recreate.stopped.has(dep.id) || recreate.waiting.has(dep.id)) continue;
 		const mountPath = config.volume.mountPath;
-		const vol = mountPath ? volumeFor(db, dep.serviceId, dep.environmentId) : undefined;
+		const vol = mountPath
+			? volumesByInstance.get(`${dep.serviceId}:${dep.environmentId}`)
+			: undefined;
 		const volumes = vol && mountPath ? [{ name: volumeName(vol.id), target: mountPath }] : [];
 		const network = networkName(dep.environmentId);
 		networks.add(network);
@@ -268,7 +295,7 @@ export function buildDesiredState(
 		.where(isNotNull(serviceInstance.tcpPort))
 		.limit(1)
 		.get();
-	const exports = members.length >= 2 || proxied ? meshExports(db, secrets) : [];
+	const exports = members.length >= 2 || proxied ? meshExports(db) : [];
 	// the connector's node relays tunnel traffic to services elsewhere, as an edge does
 	const relays = (self?.edge ?? false) || servesTunnel;
 	const mesh = planMesh(members, exports, {

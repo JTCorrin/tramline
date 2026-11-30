@@ -76,7 +76,7 @@ export async function rows(
 	if (!known.some((t) => t.schema === query.schema && t.name === query.table)) {
 		throw new AppError('not_found', 'Table not found');
 	}
-	const offset = Math.max(0, Math.floor(query.offset) || 0);
+	const offset = Math.max(0, Number.isFinite(query.offset) ? Math.floor(query.offset) : 0);
 	const qualified = `${ident(query.schema)}.${ident(query.table)}`;
 	const json = await ask(
 		nodeId,

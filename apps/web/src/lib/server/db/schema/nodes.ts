@@ -172,18 +172,22 @@ export const nodePool = sqliteTable('node_pool', {
 });
 
 /** Builds as last reported by a node's agent. Replaced wholesale on every report. */
-export const build = sqliteTable('build', {
-	deploymentId: text('deployment_id').primaryKey(),
-	nodeId: text('node_id')
-		.notNull()
-		.references(() => node.id, { onDelete: 'cascade' }),
-	state: text('state', { enum: ['running', 'succeeded', 'failed'] }).notNull(),
-	image: text('image'),
-	commit: text('commit'),
-	error: text('error'),
-	scan: text('scan', { mode: 'json' }).$type<ScanResult>(),
-	updatedAt: timestamps.updatedAt
-});
+export const build = sqliteTable(
+	'build',
+	{
+		deploymentId: text('deployment_id').primaryKey(),
+		nodeId: text('node_id')
+			.notNull()
+			.references(() => node.id, { onDelete: 'cascade' }),
+		state: text('state', { enum: ['running', 'succeeded', 'failed'] }).notNull(),
+		image: text('image'),
+		commit: text('commit'),
+		error: text('error'),
+		scan: text('scan', { mode: 'json' }).$type<ScanResult>(),
+		updatedAt: timestamps.updatedAt
+	},
+	(table) => [index('build_node_idx').on(table.nodeId)]
+);
 
 /** Containers as last reported by a node's agent. Replaced wholesale on every report. */
 export const container = sqliteTable(
@@ -206,7 +210,10 @@ export const container = sqliteTable(
 		imageDigest: text('image_digest'),
 		updatedAt: timestamps.updatedAt
 	},
-	(table) => [index('container_deployment_idx').on(table.deploymentId)]
+	(table) => [
+		index('container_deployment_idx').on(table.deploymentId),
+		index('container_node_idx').on(table.nodeId)
+	]
 );
 
 /**

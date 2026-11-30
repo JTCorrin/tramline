@@ -1,10 +1,16 @@
-import type { ServiceConfig } from '@tramline/contracts';
+import { DEFAULT_SERVICE_CONFIG, mergeConfig, type ServiceConfig } from '@tramline/contracts';
 import type { DbOrTx } from '../db/client';
 import type { Secrets } from '../crypto';
-import { and, asc, eq } from 'drizzle-orm';
-import { environment, service, serviceInstance, type StagedPayload } from '../db/schema';
-import { appliedConfig, effectiveConfig, getStaged } from './staging';
-import { appliedVariables, effectiveVariables } from './variables';
+import { asc, eq } from 'drizzle-orm';
+import {
+	environment,
+	service,
+	serviceInstance,
+	stagedChange,
+	variable,
+	type StagedPayload
+} from '../db/schema';
+import { effectiveConfig, scopeOf } from './staging';
 
 export interface ServiceState {
 	service: typeof service.$inferSelect;
@@ -29,7 +35,20 @@ export interface EnvironmentState {
 	services: ServiceState[];
 }
 
-/** Applied and staged state of every service in one environment. */
+function deriveEffective(
+	applied: Record<string, string>,
+	staged: StagedPayload,
+	secrets: Secrets
+): Record<string, string> {
+	const result = { ...applied };
+	const edits = staged.variables;
+	if (!edits) return result;
+	for (const key of edits.unset) delete result[key];
+	for (const [key, value] of Object.entries(edits.set)) result[key] = secrets.decrypt(value);
+	return result;
+}
+
+/** Applied and staged state of every service in one environment, bulk-loaded in 4 queries. */
 export function loadEnvironmentState(
 	db: DbOrTx,
 	secrets: Secrets,
@@ -42,30 +61,64 @@ export function loadEnvironmentState(
 		.orderBy(asc(service.createdAt), asc(service.id))
 		.all();
 
+	const instancesByService = new Map(
+		db
+			.select()
+			.from(serviceInstance)
+			.where(eq(serviceInstance.environmentId, env.id))
+			.all()
+			.map((row) => [row.serviceId, row])
+	);
+
+	const stagedByScope = new Map(
+		db
+			.select({ scope: stagedChange.scope, payload: stagedChange.payload })
+			.from(stagedChange)
+			.where(eq(stagedChange.environmentId, env.id))
+			.all()
+			.map((row) => [row.scope, row.payload])
+	);
+
+	const appliedByScope = new Map<string, Record<string, string>>();
+	for (const row of db
+		.select({ scope: variable.scope, key: variable.key, value: variable.value })
+		.from(variable)
+		.where(eq(variable.environmentId, env.id))
+		.all()) {
+		let bucket = appliedByScope.get(row.scope);
+		if (!bucket) {
+			bucket = {};
+			appliedByScope.set(row.scope, bucket);
+		}
+		bucket[row.key] = secrets.decrypt(row.value);
+	}
+
+	const sharedScope = scopeOf(null);
+	const sharedStaged = stagedByScope.get(sharedScope) ?? {};
+	const sharedApplied = appliedByScope.get(sharedScope) ?? {};
+
 	return {
 		environment: env,
 		shared: {
-			staged: getStaged(db, env.id, null),
-			applied: appliedVariables(db, secrets, env.id, null),
-			effective: effectiveVariables(db, secrets, env.id, null)
+			staged: sharedStaged,
+			applied: sharedApplied,
+			effective: deriveEffective(sharedApplied, sharedStaged, secrets)
 		},
 		services: services.map((svc) => {
-			const applied = appliedConfig(db, svc.id, env.id);
-			const staged = getStaged(db, env.id, svc.id);
-			const instance = db
-				.select({ domain: serviceInstance.domain, tcpPort: serviceInstance.tcpPort })
-				.from(serviceInstance)
-				.where(
-					and(eq(serviceInstance.serviceId, svc.id), eq(serviceInstance.environmentId, env.id))
-				)
-				.get();
+			const instance = instancesByService.get(svc.id);
+			const applied = instance?.config
+				? mergeConfig(DEFAULT_SERVICE_CONFIG, instance.config)
+				: null;
+			const scope = scopeOf(svc.id);
+			const staged = stagedByScope.get(scope) ?? {};
+			const appliedVars = appliedByScope.get(scope) ?? {};
 			return {
 				service: svc,
 				applied,
 				staged,
 				effective: effectiveConfig(applied, staged),
-				appliedVariables: appliedVariables(db, secrets, env.id, svc.id),
-				effectiveVariables: effectiveVariables(db, secrets, env.id, svc.id),
+				appliedVariables: appliedVars,
+				effectiveVariables: deriveEffective(appliedVars, staged, secrets),
 				domain: instance?.domain ?? null,
 				tcpPort: instance?.tcpPort ?? null
 			};

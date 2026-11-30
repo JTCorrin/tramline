@@ -49,7 +49,11 @@ export const backup = sqliteTable(
 		finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
-	(table) => [index('backup_volume_idx').on(table.volumeId)]
+	(table) => [
+		index('backup_volume_idx').on(table.volumeId),
+		index('backup_org_created_idx').on(table.organizationId, table.createdAt),
+		index('backup_status_idx').on(table.status)
+	]
 );
 
 /** Restoring a backup into its volume. */
@@ -66,7 +70,10 @@ export const restore = sqliteTable(
 		finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
-	(table) => [index('restore_backup_idx').on(table.backupId)]
+	(table) => [
+		index('restore_backup_idx').on(table.backupId),
+		index('restore_status_idx').on(table.status)
+	]
 );
 
 /** A restore drill: proof that a backup can be restored, without touching the service. */
@@ -84,7 +91,10 @@ export const drill = sqliteTable(
 		finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
-	(table) => [index('drill_backup_idx').on(table.backupId)]
+	(table) => [
+		index('drill_backup_idx').on(table.backupId),
+		index('drill_status_idx').on(table.status)
+	]
 );
 
 /** Snapshots of this install's own database, and the restore drills run against them. */
