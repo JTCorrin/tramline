@@ -117,15 +117,23 @@ describe('firewall rules', () => {
 		});
 	});
 
-	it('only ever writes plain addresses into a rule', () => {
+	it('only ever writes valid IPv4 addresses and generates IPv6 containment rules', async () => {
+		const { ipv6FirewallRules } = await import('./firewall');
 		const rules = firewallRules({
-			workloads: ['172.18.0.0/16 -j ACCEPT', '172.19.0.0/16'],
+			workloads: ['172.18.0.0/16 -j ACCEPT', '999.1.1.1/16', '172.19.0.0/33', '172.19.0.0/16'],
 			metadataOnly: [],
 			exempt: ['0.0.0.0/0 -j ACCEPT'],
 			allow: [{ source: '172.19.0.4', destinations: ['10.0.0.0/8\n-A INPUT -j ACCEPT'] }]
 		});
 		expect(rules).not.toContain('ACCEPT');
+		expect(rules).not.toContain('999.1.1.1');
+		expect(rules).not.toContain('172.19.0.0/33');
 		expect(rules).toContain('-s 172.19.0.0/16 -d 10.0.0.0/8 -j TL-PRIVATE');
+
+		const v6 = ipv6FirewallRules(config);
+		expect(v6).toContain('-d fd00:ec2::254/128 -j DROP');
+		expect(v6).toContain('-d fe80::/10 -j DROP');
+		expect(v6).toContain('-d fc00::/7 -j DROP');
 	});
 });
 

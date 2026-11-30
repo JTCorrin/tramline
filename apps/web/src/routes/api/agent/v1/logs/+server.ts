@@ -8,6 +8,9 @@ import { nodesOf } from '#lib/server/nodes/placement.js';
 import { redactorFor } from '#lib/server/nodes/redact.js';
 import { settings } from '#lib/server/settings.server.js';
 
+const DROP_NOTICE =
+	/^\d+ log lines? (?:was|were) dropped: the service logged faster than they could be sent$/;
+
 export const POST = agentEndpoint(async (node, event) => {
 	const { lines } = await body(event, LogBatch);
 	// agents may only write logs for deployments with a replica (or a build) on them
@@ -28,7 +31,9 @@ export const POST = agentEndpoint(async (node, event) => {
 	appendLogs(
 		settings.dataDir,
 		lines
-			.filter((l) => owned.has(l.deploymentId) && l.stream !== 'system')
+			.filter(
+				(l) => owned.has(l.deploymentId) && (l.stream !== 'system' || DROP_NOTICE.test(l.line))
+			)
 			// known secret values are masked before they reach disk or the browser; this stops
 			// accidental disclosure, not code that deliberately encodes a secret it was given
 			.map((l) => ({ ...l, line: redactorFor(db, secrets, l.deploymentId)(l.line) }))

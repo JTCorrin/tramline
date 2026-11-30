@@ -42,5 +42,8 @@ describe('serviceCertificate', () => {
 		expect(statSync(path.join(stateDir, 'tls', 'env_1-svc_1', 'server.key')).mode & 0o777).toBe(
 			0o600
 		);
+		expect(() => serviceCertificate(stateDir, '../escape', ['pg.internal'])).toThrow(
+			'Invalid TLS certificate id'
+		);
 	});
 });

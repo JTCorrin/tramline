@@ -62,6 +62,8 @@ export function parseAuthLine(line: string, now = () => new Date()): SshFailure 
 
 /** Process IDs are remembered this long, so one connection's lines count once. */
 const PID_MEMORY_MS = 10 * 60_000;
+const PID_SWEEP_MS = 60_000;
+const MAX_PIDS = 50_000;
 const MAX_READ = 1024 * 1024;
 
 /**
@@ -76,6 +78,7 @@ export class AuthLogFollower {
 	#mtime = 0;
 	#partial = '';
 	#pids = new Map<string, number>();
+	#lastSweep = 0;
 
 	constructor(
 		private dir: string,
@@ -156,8 +159,18 @@ export class AuthLogFollower {
 		const failure = parseAuthLine(line, () => new Date(this.now()));
 		if (!failure) return;
 		const now = this.now();
-		for (const [pid, seen] of this.#pids) if (now - seen > PID_MEMORY_MS) this.#pids.delete(pid);
-		if (this.#pids.has(failure.pid)) return;
+		if (now - this.#lastSweep >= PID_SWEEP_MS || this.#pids.size >= MAX_PIDS) {
+			this.#lastSweep = now;
+			for (const [pid, seen] of this.#pids) {
+				if (now - seen > PID_MEMORY_MS) this.#pids.delete(pid);
+			}
+		}
+		const seen = this.#pids.get(failure.pid);
+		if (seen !== undefined && now - seen <= PID_MEMORY_MS) return;
+		if (this.#pids.size >= MAX_PIDS) {
+			const oldest = this.#pids.keys().next().value;
+			if (oldest !== undefined) this.#pids.delete(oldest);
+		}
 		this.#pids.set(failure.pid, now);
 		this.emit(
 			JSON.stringify({ ssh: 'failed', ts: failure.ts, client: failure.client, user: failure.user })

@@ -47,6 +47,9 @@ export const WG = 'wg0';
  * private key goes to `wg` on standard input, so it is never written to disk.
  */
 export async function applyTunnel(config: MeshConfig, exec: Run = run) {
+	if (!Number.isInteger(config.listenPort) || config.listenPort < 1 || config.listenPort > 65535) {
+		throw new Error(`Invalid WireGuard listen port: ${config.listenPort}`);
+	}
 	const links = await exec('ip', ['link', 'show']);
 	if (!links.includes(`${WG}:`)) await exec('ip', ['link', 'add', WG, 'type', 'wireguard']);
 	// Node hands a child its stdin as a socket, which wg can't open as /dev/stdin; cat puts

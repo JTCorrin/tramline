@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
@@ -72,13 +72,15 @@ export async function releaseBinary(
 	try {
 		tarball = verify(readFileSync(file));
 	} catch {
-		const response = await fetcher(url);
+		const response = await fetcher(url, { signal: AbortSignal.timeout(120_000) });
 		if (!response.ok) {
 			throw new Error(`Downloading ${path.posix.basename(url)} failed: HTTP ${response.status}`);
 		}
 		tarball = verify(Buffer.from(await response.arrayBuffer()));
 		mkdirSync(path.dirname(file), { recursive: true });
-		writeFileSync(file, tarball, { mode: 0o644 });
+		const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+		writeFileSync(tmp, tarball, { mode: 0o644 });
+		renameSync(tmp, file);
 	}
 	return extractFile(tarball, tool.name);
 }

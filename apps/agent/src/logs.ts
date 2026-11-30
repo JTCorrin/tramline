@@ -17,6 +17,7 @@ export class LogShipper {
 	/** Exited containers whose logs have been read to the end. */
 	#read = new Set<string>();
 	#buffer: LogLine[] = [];
+	#head = 0;
 	#bytes = 0;
 	/** Lines dropped per deployment since the last report of it. */
 	#dropped = new Map<string, number>();
@@ -28,6 +29,17 @@ export class LogShipper {
 		private maxQueueBytes = MAX_QUEUE_BYTES
 	) {}
 
+	#compact() {
+		if (this.#head === 0) return;
+		if (this.#head >= this.#buffer.length) {
+			this.#buffer = [];
+			this.#head = 0;
+		} else if (this.#head > 512) {
+			this.#buffer = this.#buffer.slice(this.#head);
+			this.#head = 0;
+		}
+	}
+
 	/** Queues a line within the byte budget, dropping the oldest lines when it's full. */
 	#enqueue(line: LogLine, front = false) {
 		if (Buffer.byteLength(line.line) > MAX_LINE_BYTES) {
@@ -36,14 +48,19 @@ export class LogShipper {
 				line: Buffer.from(line.line).subarray(0, MAX_LINE_BYTES).toString() + ' …[truncated]'
 			};
 		}
-		if (front) this.#buffer.unshift(line);
-		else this.#buffer.push(line);
+		if (front) {
+			if (this.#head > 0) this.#buffer[--this.#head] = line;
+			else this.#buffer.unshift(line);
+		} else {
+			this.#buffer.push(line);
+		}
 		this.#bytes += Buffer.byteLength(line.line);
-		while (this.#bytes > this.maxQueueBytes && this.#buffer.length) {
-			const old = this.#buffer.shift()!;
+		while (this.#bytes > this.maxQueueBytes && this.#head < this.#buffer.length) {
+			const old = this.#buffer[this.#head++]!;
 			this.#bytes -= Buffer.byteLength(old.line);
 			this.#dropped.set(old.deploymentId, (this.#dropped.get(old.deploymentId) ?? 0) + 1);
 		}
+		this.#compact();
 	}
 
 	/**
@@ -96,7 +113,7 @@ export class LogShipper {
 
 	/** How many lines are waiting, and their size; for tests and diagnostics. */
 	get queued() {
-		return { lines: this.#buffer.length, bytes: this.#bytes };
+		return { lines: this.#buffer.length - this.#head, bytes: this.#bytes };
 	}
 
 	/**
@@ -111,16 +128,19 @@ export class LogShipper {
 			line: `${count} log ${count === 1 ? 'line was' : 'lines were'} dropped: the service logged faster than they could be sent`
 		}));
 		this.#dropped.clear();
-		if (!this.#buffer.length && !notes.length) return;
-		const batch = [...notes, ...this.#buffer.splice(0, this.maxBatch)];
-		for (const line of batch) {
-			if (!notes.includes(line)) this.#bytes -= Buffer.byteLength(line.line);
-		}
+		const queuedCount = this.#buffer.length - this.#head;
+		if (!queuedCount && !notes.length) return;
+		const end = Math.min(this.#buffer.length, this.#head + this.maxBatch);
+		const lines = this.#buffer.slice(this.#head, end);
+		this.#head = end;
+		this.#compact();
+		for (const line of lines) this.#bytes -= Buffer.byteLength(line.line);
+		const batch = [...notes, ...lines];
 		try {
 			await this.send(batch);
 		} catch (error) {
-			for (const line of batch.filter((l) => !notes.includes(l)).reverse()) {
-				this.#enqueue(line, true);
+			for (let i = lines.length - 1; i >= 0; i--) {
+				this.#enqueue(lines[i]!, true);
 			}
 			for (const note of notes) {
 				const count = Number(note.line.split(' ')[0]);

@@ -30,7 +30,10 @@ export async function runQuery(
 			env: { TRAMLINE_SQL: query.sql },
 			stdout,
 			onLine: (stream, line) => {
-				if (stream === 'stderr') errors.push(line);
+				if (stream === 'stderr') {
+					errors.push(line);
+					if (errors.length > 50) errors.shift();
+				}
 			}
 		});
 		if (code !== 0)

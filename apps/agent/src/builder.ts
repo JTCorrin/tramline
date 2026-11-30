@@ -48,6 +48,10 @@ const SCAN_SCOPE = 'scans';
 /** Memory a build may use (TRAMLINE_BUILD_MEMORY_MB), and how many processes. */
 export const BUILD_MEMORY_MB = 4096;
 const BUILD_PIDS = 4096;
+/** Maximum Trivy JSON report buffered in memory. */
+const MAX_SCAN_JSON_BYTES = 50 * 1024 * 1024;
+const MAX_DB_UPDATE_LINES = 100;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface BuilderOptions {
 	stateDir: string;
@@ -144,7 +148,11 @@ export class Builder {
 			if (commit) say(`Checked out ${commit.slice(0, 7)}`);
 
 			const context = path.posix.join(work, 'src', safeSubdirectory(job.rootDirectory));
-			const dockerfile = path.posix.join(context, job.dockerfilePath ?? 'Dockerfile');
+			const safeDockerfile = safeSubdirectory(job.dockerfilePath ?? 'Dockerfile');
+			if (!safeDockerfile || safeDockerfile.endsWith('/')) {
+				return report('failed', { commit, error: 'Invalid Dockerfile path' });
+			}
+			const dockerfile = path.posix.join(context, safeDockerfile);
 			const useDockerfile =
 				job.builder === 'dockerfile' || (await run(['test', '-f', dockerfile])) === 0;
 
@@ -181,8 +189,13 @@ export class Builder {
 				];
 			} else {
 				say(`Building with Railpack ${RAILPACK.version}`);
-				const prepare = [
-					RAILPACK_PATH,
+				const envKeys: string[] = [];
+				const literalEnvFlags: string[] = [];
+				for (const [key, value] of Object.entries(job.secrets)) {
+					if (ENV_KEY.test(key)) envKeys.push(key);
+					else literalEnvFlags.push('--env', `${key}=${value}`);
+				}
+				const prepareArgs = [
 					'prepare',
 					context,
 					'--plan-out',
@@ -191,10 +204,21 @@ export class Builder {
 					`${work}/plan/railpack-info.json`,
 					...(job.buildCommand ? ['--build-cmd', job.buildCommand] : []),
 					...(job.startCommand ? ['--start-cmd', job.startCommand] : []),
-					...Object.entries(job.secrets).flatMap(([key, value]) => ['--env', `${key}=${value}`])
+					...literalEnvFlags
 				];
-				let planned = await run(prepare);
-				if (planned === 75) planned = await run(prepare); // transient, e.g. a download failed
+				// Keep secret values out of docker exec's command line: pass them in env and
+				// expand valid identifiers into `--env KEY=VALUE` inside the builder container.
+				const prepare = [
+					'sh',
+					'-c',
+					RAILPACK_PREPARE_SCRIPT,
+					'railpack-prepare',
+					RAILPACK_PATH,
+					envKeys.join(' '),
+					...prepareArgs
+				];
+				let planned = await run(prepare, job.secrets);
+				if (planned === 75) planned = await run(prepare, job.secrets); // transient, e.g. a download failed
 				if (planned !== 0)
 					return report('failed', { commit, error: 'Railpack could not plan this app' });
 				buildctl = [
@@ -341,12 +365,22 @@ export class Builder {
 		} else {
 			const json = new PassThrough();
 			const chunks: Buffer[] = [];
-			json.on('data', (chunk: Buffer) => chunks.push(chunk));
+			let totalBytes = 0;
+			let truncated = false;
+			json.on('data', (chunk: Buffer) => {
+				totalBytes += chunk.length;
+				if (totalBytes <= MAX_SCAN_JSON_BYTES) chunks.push(chunk);
+				else truncated = true;
+			});
 			await this.runtime.execStream(name, ['cat', output], { onLine: () => {}, stdout: json });
-			try {
-				scan = summarise(JSON.parse(Buffer.concat(chunks).toString()) as TrivyReport, mode);
-			} catch {
-				scan = scanError('Trivy wrote an unreadable report');
+			if (truncated) {
+				scan = scanError('Trivy report exceeded the maximum size limit');
+			} else {
+				try {
+					scan = summarise(JSON.parse(Buffer.concat(chunks).toString()) as TrivyReport, mode);
+				} catch {
+					scan = scanError('Trivy wrote an unreadable report');
+				}
 			}
 		}
 		say(describe(scan));
@@ -476,7 +510,13 @@ export class Builder {
 				TRIVY_CACHE,
 				'--skip-version-check'
 			],
-			{ env: { TRIVY_NO_PROGRESS: 'true' }, onLine: (_, line) => output.push(line) }
+			{
+				env: { TRIVY_NO_PROGRESS: 'true' },
+				onLine: (_, line) => {
+					output.push(line);
+					if (output.length > MAX_DB_UPDATE_LINES) output.shift();
+				}
+			}
 		);
 		if (code !== 0) {
 			const reason = output.at(-1) ?? `exit ${code}`;
@@ -523,12 +563,27 @@ const refusal = (scan: ScanResult) =>
 /** Clones one ref shallowly into $DIR and prints the commit. Inputs arrive as env vars, never interpolated. */
 export const CLONE_SCRIPT = [
 	'set -e',
-	'git init -q "$DIR"',
-	'cd "$DIR"',
-	'git remote add origin "$REPO"',
-	'git fetch -q --depth 1 origin "$REF"',
+	'git init -q -- "$DIR"',
+	'cd -- "$DIR"',
+	'git remote add origin -- "$REPO"',
+	'git fetch -q --depth 1 origin -- "$REF"',
 	'git checkout -q FETCH_HEAD',
 	'git rev-parse HEAD'
+].join('\n');
+
+/**
+ * Invokes `railpack prepare` reading secret values from the container environment so
+ * Docker's exec command line never carries secret values.
+ */
+export const RAILPACK_PREPARE_SCRIPT = [
+	'set -e',
+	'bin="$1"; shift',
+	'keys="$1"; shift',
+	'for k in $keys; do',
+	'  eval "v=\\${$k}"',
+	'  set -- "$@" --env "$k=$v"',
+	'done',
+	'exec "$bin" "$@"'
 ].join('\n');
 
 /** Git config for a token, passed through the environment so it never appears in a URL or argument. */

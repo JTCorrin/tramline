@@ -1,5 +1,5 @@
 import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -94,7 +94,12 @@ export function selfSignedCertificate(names: string[], now = new Date()): Certif
  * The certificate for one service, created on first use and kept in the
  * agent's state directory (the key with mode 600), so it survives deploys.
  */
+const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
+
 export function serviceCertificate(stateDir: string, id: string, names: string[]): Certificate {
+	if (!SAFE_ID.test(id) || id === '.' || id === '..') {
+		throw new Error(`Invalid TLS certificate id: ${id}`);
+	}
 	const dir = path.join(stateDir, 'tls', id);
 	try {
 		const cert = readFileSync(path.join(dir, 'server.crt'), 'utf8');
@@ -104,8 +109,13 @@ export function serviceCertificate(stateDir: string, id: string, names: string[]
 	} catch {
 		const created = selfSignedCertificate(names);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		writeFileSync(path.join(dir, 'server.key'), created.key, { mode: 0o600 });
-		writeFileSync(path.join(dir, 'server.crt'), created.cert, { mode: 0o644 });
+		const suffix = `${process.pid}-${Date.now()}`;
+		const keyTmp = path.join(dir, `server.key.tmp-${suffix}`);
+		const crtTmp = path.join(dir, `server.crt.tmp-${suffix}`);
+		writeFileSync(keyTmp, created.key, { mode: 0o600 });
+		renameSync(keyTmp, path.join(dir, 'server.key'));
+		writeFileSync(crtTmp, created.cert, { mode: 0o644 });
+		renameSync(crtTmp, path.join(dir, 'server.crt'));
 		return created;
 	}
 }

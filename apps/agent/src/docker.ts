@@ -286,6 +286,10 @@ export class DockerRuntime implements ContainerRuntime {
 		if (!this.#digests.has(imageId)) {
 			try {
 				const image = await this.docker.getImage(imageId).inspect();
+				if (this.#digests.size >= 1_000) {
+					const oldest = this.#digests.keys().next().value;
+					if (oldest !== undefined) this.#digests.delete(oldest);
+				}
 				this.#digests.set(imageId, image.RepoDigests?.[0] ?? null);
 			} catch {
 				return null;

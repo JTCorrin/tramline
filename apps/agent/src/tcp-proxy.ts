@@ -22,6 +22,9 @@ export interface ProxyConfig {
 const SSL_REQUEST = 80877103;
 const GSSENC_REQUEST = 80877104;
 const CANCEL_REQUEST = 80877102;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const MAX_GSSENC_REQUESTS = 2;
+const MAX_PROXY_CONNECTIONS = 1024;
 
 /** Builds the allowlist; `0.0.0.0/0` and `::/0` let everyone in. */
 export function allowlist(entries: string[]) {
@@ -57,9 +60,14 @@ export function postgresError(message: string) {
 	return Buffer.concat([header, fields]);
 }
 
-const readExactly = (socket: net.Socket, length: number) =>
+const readExactly = (socket: net.Socket, length: number, timeoutMs = HANDSHAKE_TIMEOUT_MS) =>
 	new Promise<Buffer | null>((resolve) => {
 		let buffered = Buffer.alloc(0);
+		const timer = setTimeout(() => {
+			cleanup();
+			resolve(null);
+		}, timeoutMs);
+		timer.unref();
 		const onData = (chunk: Buffer) => {
 			buffered = Buffer.concat([buffered, chunk]);
 			if (buffered.length < length) return;
@@ -72,6 +80,7 @@ const readExactly = (socket: net.Socket, length: number) =>
 			resolve(null);
 		};
 		const cleanup = () => {
+			clearTimeout(timer);
 			socket.off('data', onData);
 			socket.off('end', onEnd);
 			socket.off('error', onEnd);
@@ -94,12 +103,14 @@ async function postgresHandshake(
 	connect: () => net.Socket,
 	outcome: (o: Outcome) => void
 ) {
+	let gssAttempts = 0;
 	for (;;) {
 		const head = await readExactly(client, 8);
 		if (!head) return client.destroy();
 		const length = head.readInt32BE(0);
 		const code = head.readInt32BE(4);
 		if (length === 8 && code === GSSENC_REQUEST) {
+			if (++gssAttempts > MAX_GSSENC_REQUESTS) return client.destroy();
 			client.write('N');
 			continue;
 		}
@@ -107,6 +118,7 @@ async function postgresHandshake(
 			const rest = await readExactly(client, 8);
 			if (!rest) return client.destroy();
 			const upstream = connect();
+			upstream.setTimeout(HANDSHAKE_TIMEOUT_MS, () => upstream.destroy());
 			upstream.on('error', () => client.destroy());
 			upstream.end(Buffer.concat([head, rest]));
 			return client.end();
@@ -121,6 +133,7 @@ async function postgresHandshake(
 			return;
 		}
 		const upstream = connect();
+		upstream.setTimeout(HANDSHAKE_TIMEOUT_MS, () => upstream.destroy());
 		upstream.on('error', () => client.destroy());
 		upstream.write(head);
 		const answer = await readExactly(upstream, 1);
@@ -129,6 +142,7 @@ async function postgresHandshake(
 			upstream.destroy();
 			return client.end(postgresError('The database did not offer TLS'));
 		}
+		upstream.setTimeout(0);
 		outcome('proxied');
 		client.write(answer);
 		client.pipe(upstream).pipe(client);
@@ -160,7 +174,7 @@ export function createTcpProxy(config: ProxyConfig, log: (line: string) => void 
 	const separator = config.target.lastIndexOf(':');
 	const host = config.target.slice(0, separator);
 	const port = Number(config.target.slice(separator + 1));
-	return net.createServer({ pauseOnConnect: true }, (client) => {
+	const server = net.createServer({ pauseOnConnect: true }, (client) => {
 		const address = client.remoteAddress ?? '';
 		const started = Date.now();
 		const record = (outcome: Outcome, bytes = { bytesIn: 0, bytesOut: 0 }) =>
@@ -195,6 +209,8 @@ export function createTcpProxy(config: ProxyConfig, log: (line: string) => void 
 			(o) => (outcome = o)
 		);
 	});
+	server.maxConnections = MAX_PROXY_CONNECTIONS;
+	return server;
 }
 
 export async function runTcpProxy(config: ProxyConfig, log: (line: string) => void = console.log) {

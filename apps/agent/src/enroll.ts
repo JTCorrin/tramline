@@ -38,6 +38,8 @@ export async function enroll(options: EnrollOptions): Promise<string> {
 		try {
 			const response = await fetcher(`${options.url.replace(/\/$/, '')}/api/agent/v1/join`, {
 				method: 'POST',
+				redirect: 'error',
+				signal: AbortSignal.timeout(30_000),
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ token: options.joinToken, hello: await options.describe() })
 			});

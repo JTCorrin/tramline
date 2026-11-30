@@ -60,6 +60,10 @@ function setup(options: { dockerfile?: boolean; fail?: string; prepareExit?: num
 	const prepareExits = [...(options.prepareExit ?? [0])];
 	runtime.onExec = (cmd, { onLine }) => {
 		const program = cmd[0]!;
+		if (program === 'sh' && cmd[3] === 'railpack-prepare') {
+			onLine('stdout', '↳ Detected Node');
+			return prepareExits.shift() ?? 0;
+		}
 		if (program === 'sh') {
 			if (options.fail === 'clone') return 128;
 			onLine('stdout', COMMIT);
@@ -91,7 +95,11 @@ function setup(options: { dockerfile?: boolean; fail?: string; prepareExit?: num
 }
 
 const execOf = (runtime: FakeRuntime, program: string, sub?: string) =>
-	runtime.execs.find((e) => isTool(e.cmd[0]!, program) && (!sub || e.cmd[1] === sub));
+	runtime.execs.find((e) => {
+		if (program === 'railpack') return e.cmd[0] === 'sh' && e.cmd[3] === 'railpack-prepare';
+		if (program === 'sh') return e.cmd[0] === 'sh' && e.cmd[3] !== 'railpack-prepare';
+		return isTool(e.cmd[0]!, program) && (!sub || e.cmd[1] === sub);
+	});
 
 describe('Builder', () => {
 	it('clones, plans with Railpack and builds with secrets kept out of the command line', async () => {
@@ -117,13 +125,11 @@ describe('Builder', () => {
 
 		const prepare = execOf(runtime, 'railpack')!;
 		expect(prepare.cmd).toEqual(
-			expect.arrayContaining([
-				'prepare',
-				'/home/user/work/src',
-				'--env',
-				'NPM_TOKEN=npm_secret_value'
-			])
+			expect.arrayContaining(['railpack-prepare', 'prepare', '/home/user/work/src'])
 		);
+		// secret values never appear in the docker exec command line
+		expect(prepare.cmd.join(' ')).not.toContain('npm_secret_value');
+		expect(prepare.env).toEqual(job().secrets);
 
 		const build = execOf(runtime, 'buildctl', 'build')!;
 		expect(build.cmd).toEqual(
@@ -174,6 +180,15 @@ describe('Builder', () => {
 		expect(execOf(explicit.runtime, 'buildctl', 'build')!.cmd).toEqual(
 			expect.arrayContaining(['dockerfile=/home/user/work/src/docker', 'filename=prod.Dockerfile'])
 		);
+
+		// path traversal in dockerfilePath stays confined inside context
+		const traversal = setup();
+		await traversal.builder.build(
+			job({ builder: 'dockerfile', dockerfilePath: '../../../etc/passwd' })
+		);
+		expect(execOf(traversal.runtime, 'buildctl', 'build')!.cmd).toEqual(
+			expect.arrayContaining(['dockerfile=/home/user/work/src/etc', 'filename=passwd'])
+		);
 	});
 
 	it('authenticates private clones through git config in the environment', async () => {
@@ -208,7 +223,9 @@ describe('Builder', () => {
 	it('retries a transient Railpack failure once', async () => {
 		const { runtime, builder } = setup({ prepareExit: [75, 0] });
 		expect((await builder.build(job())).state).toBe('succeeded');
-		expect(runtime.execs.filter((e) => isTool(e.cmd[0]!, 'railpack'))).toHaveLength(2);
+		expect(
+			runtime.execs.filter((e) => e.cmd[0] === 'sh' && e.cmd[3] === 'railpack-prepare')
+		).toHaveLength(2);
 	});
 
 	it('keeps only the newest built images of a service', async () => {

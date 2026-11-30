@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { run as defaultRun, type Run } from './mesh-daemon';
@@ -78,9 +78,33 @@ const BLOCKS = { metadata: 'TL-METADATA', private: 'TL-PRIVATE', host: 'TL-HOST'
 /** Docker container names; a name ends up inside a rule's comment. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
-const IPV4 = /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/;
-/** Only plain IPv4 addresses and blocks reach the rules: nothing in a config can add an option. */
-const valid = (cidr: string) => IPV4.test(cidr);
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/;
+/** Only valid IPv4 addresses and CIDR blocks (0-255 octets, /0-/32 prefix) reach the rules. */
+const valid = (cidr: string) => {
+	const match = IPV4.exec(cidr);
+	if (!match) return false;
+	for (let i = 1; i <= 4; i++) if (Number(match[i]) > 255) return false;
+	if (match[5] !== undefined && Number(match[5]) > 32) return false;
+	return true;
+};
+
+/** IPv6 metadata, link-local, and unique-local ranges blocked for workload traffic. */
+export const IPV6_BLOCKED = ['fd00:ec2::254/128', 'fe80::/10', 'fc00::/7'];
+
+/** Best-effort IPv6 containment rules for `ip6tables-restore --noflush`. */
+export function ipv6FirewallRules(config: FirewallConfig) {
+	const tag = `-m comment --comment "tramline ${fingerprint(config)}"`;
+	const lines = [
+		'*filter',
+		`:${EGRESS} - [0:0]`,
+		`-A ${EGRESS} -m conntrack --ctstate RELATED,ESTABLISHED ${tag} -j RETURN`,
+		`-A ${EGRESS} -m conntrack --ctstate DNAT -j RETURN`,
+		...IPV6_BLOCKED.map((range) => `-A ${EGRESS} -d ${range} -j DROP`),
+		'COMMIT',
+		''
+	];
+	return lines.join('\n');
+}
 
 /** A short fingerprint of the rules, kept as a comment so a check can tell they're current. */
 export const fingerprint = (config: FirewallConfig) =>
@@ -212,6 +236,27 @@ export async function applyFirewall(
 		await exec(iptables, ['-I', 'DOCKER-USER', '1', '-j', EGRESS]);
 	}
 	if (!(await jumped('INPUT', INPUT))) await exec(iptables, ['-I', 'INPUT', '1', '-j', INPUT]);
+	// Best-effort IPv6 containment: block IPv6 metadata, link-local, and ULA when ip6tables is active
+	await applyIpv6Firewall(config, backend, exec).catch(() => {});
+	return true;
+}
+
+/** Applies IPv6 containment rules when `ip6tables-<backend>` and `DOCKER-USER` exist on the host. */
+export async function applyIpv6Firewall(
+	config: FirewallConfig,
+	backend: string,
+	exec: Run = defaultRun
+) {
+	const ip6tables = `ip6tables-${backend}`;
+	await exec(ip6tables, ['-S', 'DOCKER-USER']);
+	const current = await exec(ip6tables, ['-S', EGRESS]).catch(() => '');
+	const jumped = await exec(ip6tables, ['-C', 'DOCKER-USER', '-j', EGRESS]).then(
+		() => true,
+		() => false
+	);
+	if (current.includes(`tramline ${fingerprint(config)}`) && jumped) return false;
+	await exec(`${ip6tables}-restore`, ['--noflush'], ipv6FirewallRules(config));
+	if (!jumped) await exec(ip6tables, ['-I', 'DOCKER-USER', '1', '-j', EGRESS]);
 	return true;
 }
 
@@ -244,7 +289,9 @@ export async function runFirewallDaemon(file: string, options: FirewallDaemonOpt
 	const status = (s: Omit<FirewallStatus, 'at'>) => {
 		try {
 			mkdirSync(path.dirname(statusPath), { recursive: true });
-			writeFileSync(statusPath, JSON.stringify({ ...s, at: new Date().toISOString() }));
+			const tmp = `${statusPath}.tmp`;
+			writeFileSync(tmp, JSON.stringify({ ...s, at: new Date().toISOString() }));
+			renameSync(tmp, statusPath);
 		} catch {
 			// the agent asks again
 		}

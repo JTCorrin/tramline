@@ -71,6 +71,13 @@ export const LOAD: Record<'postgres' | 'mysql' | 'mongo', string> = {
 };
 
 const RESTORE_DIR = '/tmp';
+const TRANSFER_TIMEOUT_MS = 6 * 3600_000;
+const MAX_ERROR_LINES = 50;
+
+function pushError(errors: string[], line: string) {
+	errors.push(line);
+	if (errors.length > MAX_ERROR_LINES) errors.shift();
+}
 
 export interface BackupOptions {
 	stateDir: string;
@@ -118,7 +125,7 @@ export class Backups {
 		try {
 			const errors: string[] = [];
 			const onLine = (stream: string, line: string) => {
-				if (stream === 'stderr') errors.push(line);
+				if (stream === 'stderr') pushError(errors, line);
 			};
 			const raw = new PassThrough();
 			let produced: Promise<number>;
@@ -148,6 +155,8 @@ export class Backups {
 			const size = statSync(file).size;
 			const response = await (this.options.fetcher ?? fetch)(job.url, {
 				method: 'PUT',
+				redirect: 'error',
+				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
 				headers: { 'content-length': String(size), 'content-type': 'application/octet-stream' },
 				body: Readable.toWeb(createReadStream(file)) as ReadableStream,
 				duplex: 'half'
@@ -179,7 +188,10 @@ export class Backups {
 		const helper = `tl-helper-${job.id}`;
 		const held = job.kind === 'volume' ? job.stop : [];
 		try {
-			const response = await (this.options.fetcher ?? fetch)(job.url);
+			const response = await (this.options.fetcher ?? fetch)(job.url, {
+				redirect: 'error',
+				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
+			});
 			if (!response.ok || !response.body) {
 				throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
 			}
@@ -216,7 +228,7 @@ export class Backups {
 				const code = await this.runtime.execStream(job.container, ['sh', '-c', LOAD[job.kind]], {
 					env: { FILE: file },
 					onLine: (stream, line) => {
-						if (stream === 'stderr') errors.push(line);
+						if (stream === 'stderr') pushError(errors, line);
 					}
 				});
 				await this.runtime
@@ -255,7 +267,10 @@ export class Backups {
 		const plain = path.join(this.#dir, `${job.id}.out`);
 		const scratch = `tl-drill-${job.id}`;
 		try {
-			const response = await (this.options.fetcher ?? fetch)(job.url);
+			const response = await (this.options.fetcher ?? fetch)(job.url, {
+				redirect: 'error',
+				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
+			});
 			if (!response.ok || !response.body) {
 				throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
 			}
@@ -325,7 +340,8 @@ export class Backups {
 			let out = '';
 			const errors: string[] = [];
 			const code = await this.runtime.execStream(name, ['sh', '-c', command], {
-				onLine: (stream, line) => (stream === 'stdout' ? (out += `${line}\n`) : errors.push(line))
+				onLine: (stream, line) =>
+					stream === 'stdout' ? (out += `${line}\n`) : pushError(errors, line)
 			});
 			return { code, out: out.trim(), errors };
 		};

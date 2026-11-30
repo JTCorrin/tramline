@@ -18,6 +18,9 @@ export class ControlPlaneError extends Error {
 }
 
 /** The agent's HTTP client for `/api/agent/v1`. */
+const REQUEST_TIMEOUT_MS = 30_000;
+const POLL_TIMEOUT_MS = 120_000;
+
 export class ControlPlane {
 	readonly #base: string;
 
@@ -29,9 +32,13 @@ export class ControlPlane {
 		this.#base = `${url.replace(/\/$/, '')}/api/agent/v1`;
 	}
 
-	async #request(path: string, init: RequestInit = {}) {
+	async #request(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+		const timeout = AbortSignal.timeout(timeoutMs);
+		const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
 		const response = await this.fetcher(this.#base + path, {
 			...init,
+			redirect: 'error',
+			signal,
 			headers: {
 				authorization: `Bearer ${this.token}`,
 				...(init.body ? { 'content-type': 'application/json' } : {})
@@ -57,7 +64,7 @@ export class ControlPlane {
 	/** Long-polls for a desired state newer than `revision`; null when nothing changed. */
 	async desired(revision: string | null, signal?: AbortSignal): Promise<DesiredState | null> {
 		const query = revision ? `?revision=${encodeURIComponent(revision)}` : '';
-		const response = await this.#request(`/desired${query}`, { signal });
+		const response = await this.#request(`/desired${query}`, { signal }, POLL_TIMEOUT_MS);
 		// parsed, so fields a slightly older control plane leaves out get their defaults
 		return response.status === 204 ? null : DesiredState.parse(await response.json());
 	}
