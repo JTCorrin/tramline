@@ -2,12 +2,13 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	sanitizeMachineName,
 	type Arch,
 	type Offer,
 	type ProviderNode,
 	type Region
 } from '@tramline/adapter-sdk';
-import { generateKeyPairSync } from 'node:crypto';
+import { throwawaySshKey as createThrowawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
 import { HetznerClient, HetznerError, type Action, type ClientOptions } from './client';
 import { dollars } from './currency';
@@ -134,13 +135,7 @@ const ours = (labels: Labels | undefined, kind: string) => labels?.[LABEL] === k
 
 /** Hostnames: lowercase letters, digits and hyphens, starting with a letter, at most 63. */
 export function serverName(node: string) {
-	// every run of other characters (hyphens included) becomes one hyphen, so trimming is linear
-	const trim = (value: string) => {
-		const start = value.startsWith('-') ? 1 : 0;
-		return value.slice(start, value.endsWith('-') ? -1 : undefined);
-	};
-	const name = trim(node.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-	return trim((/^[a-z]/.test(name) ? name : `tl-${name}`).slice(0, 63));
+	return sanitizeMachineName(node, { maxLength: 63, fallback: 'tl', requireLetterStart: true });
 }
 
 /**
@@ -148,17 +143,7 @@ export function serverName(node: string) {
  * key. This key's private half is never kept, so nobody can sign in, and
  * there is no password: Tramline needs no SSH.
  */
-function throwawaySshKey() {
-	const { publicKey } = generateKeyPairSync('ed25519');
-	const raw = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url');
-	const field = (bytes: Buffer) => {
-		const length = Buffer.alloc(4);
-		length.writeUInt32BE(bytes.length);
-		return Buffer.concat([length, bytes]);
-	};
-	const blob = Buffer.concat([field(Buffer.from('ssh-ed25519')), field(raw)]);
-	return `ssh-ed25519 ${blob.toString('base64')} ${SSH_KEY}`;
-}
+const throwawaySshKey = () => createThrowawaySshKey({ type: 'ed25519', comment: SSH_KEY });
 
 function status(server: Server): ProviderNode['status'] {
 	if (server.status === 'running') return 'running';

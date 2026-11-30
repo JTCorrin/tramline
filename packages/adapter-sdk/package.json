@@ -5,7 +5,8 @@
 	"type": "module",
 	"description": "The compute adapter contract, a fake adapter for tests, and the conformance suite every adapter passes",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./ssh": "./src/ssh.ts"
 	},
 	"scripts": {
 		"check": "tsc --noEmit",

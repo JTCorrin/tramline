@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, pollUntil, ProviderError } from '@tramline/adapter-sdk';
 import { createHash } from 'node:crypto';
 
 /**
@@ -28,15 +28,7 @@ export interface ClientOptions {
 }
 
 /** An Azure error, with the code Azure gives (`ResourceNotFound`, `AuthorizationFailed`, …). */
-export class AzureError extends AdapterError {
-	constructor(
-		message: string,
-		readonly status: number,
-		readonly code: string | null
-	) {
-		super(message);
-	}
-}
+export class AzureError extends ProviderError {}
 
 /** Access tokens by service principal, shared by every client for it. */
 const tokens = new Map<string, { token: string; expiresAt: number }>();
@@ -162,26 +154,29 @@ export class AzureClient {
 	}
 
 	async #poll(url: string, byLocation = false) {
-		const deadline = Date.now() + (this.options.operationTimeoutMs ?? 10 * 60_000);
-		for (;;) {
-			if (Date.now() > deadline) throw new AdapterError('An Azure operation took too long');
-			await new Promise((resolve) => setTimeout(resolve, this.options.pollMs ?? 2_000));
-			const { response, body } = await this.#request('GET', url);
-			if (byLocation) {
-				if (response.status !== 202) return;
-				continue;
+		await pollUntil<true>(
+			async () => {
+				const { response, body } = await this.#request('GET', url);
+				if (byLocation) return response.status !== 202 ? true : null;
+				const op = body as { status?: string; error?: { code?: string; message?: string } };
+				if (op.status === 'Succeeded') return true;
+				if (op.status === 'Failed' || op.status === 'Canceled') {
+					const code = op.error?.code ?? null;
+					throw new AzureError(
+						explain(400, code, op.error?.message ?? `The operation was ${op.status.toLowerCase()}`),
+						400,
+						code
+					);
+				}
+				return null;
+			},
+			{
+				pollMs: this.options.pollMs ?? 2_000,
+				timeoutMs: this.options.operationTimeoutMs ?? 10 * 60_000,
+				timeoutMessage: 'An Azure operation took too long',
+				isTransient: (error) => error instanceof AzureError && error.status >= 500
 			}
-			const op = body as { status?: string; error?: { code?: string; message?: string } };
-			if (op.status === 'Succeeded') return;
-			if (op.status === 'Failed' || op.status === 'Canceled') {
-				const code = op.error?.code ?? null;
-				throw new AzureError(
-					explain(400, code, op.error?.message ?? `The operation was ${op.status.toLowerCase()}`),
-					400,
-					code
-				);
-			}
-		}
+		);
 	}
 }
 

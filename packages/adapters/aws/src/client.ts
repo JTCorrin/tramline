@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
 import { createHash, createHmac } from 'node:crypto';
 import { at, items, parseXml, text, type XmlNode } from './xml';
 
@@ -28,15 +28,7 @@ export interface ClientOptions {
 }
 
 /** An EC2 error, with the code AWS gives (`AuthFailure`, `InvalidInstanceID.NotFound`, …). */
-export class AwsError extends AdapterError {
-	constructor(
-		message: string,
-		readonly status: number,
-		readonly code: string | null
-	) {
-		super(message);
-	}
-}
+export class AwsError extends ProviderError {}
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const hmac = (key: string | Buffer, value: string) =>
@@ -212,7 +204,9 @@ export class AwsClient {
 	async all(region: string, action: string, set: string, params: Record<string, string> = {}) {
 		const found: XmlNode[] = [];
 		let token: string | null = null;
+		let pages = 0;
 		do {
+			if (++pages > 200) throw new AdapterError(`AWS ${action} exceeded 200 pages`);
 			const page = await this.call(region, action, {
 				...params,
 				...(token ? { NextToken: token } : {})

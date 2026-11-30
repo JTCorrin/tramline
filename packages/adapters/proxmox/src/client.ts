@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, pollUntil } from '@tramline/adapter-sdk';
 import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from 'node:dns';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
@@ -110,20 +110,23 @@ export class ProxmoxClient {
 
 	/** Waits for a task (a clone, a start, a delete) to finish, and fails if it did. */
 	async wait(node: string, upid: string) {
-		const deadline = Date.now() + (this.options.taskTimeoutMs ?? 10 * 60_000);
-		for (;;) {
-			const task = await this.get<{ status: string; exitstatus?: string }>(
-				`nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`
-			);
-			if (task.status === 'stopped') {
+		await pollUntil<true>(
+			async () => {
+				const task = await this.get<{ status: string; exitstatus?: string }>(
+					`nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`
+				);
+				if (task.status !== 'stopped') return null;
 				if (task.exitstatus !== 'OK') {
 					throw new AdapterError(`A Proxmox task failed: ${task.exitstatus ?? 'unknown error'}`);
 				}
-				return;
+				return true;
+			},
+			{
+				pollMs: this.options.pollMs ?? 2_000,
+				timeoutMs: this.options.taskTimeoutMs ?? 10 * 60_000,
+				timeoutMessage: 'A Proxmox task took too long'
 			}
-			if (Date.now() > deadline) throw new AdapterError('A Proxmox task took too long');
-			await new Promise((resolve) => setTimeout(resolve, this.options.pollMs ?? 2_000));
-		}
+		);
 	}
 
 	async #call<T>(method: string, path: string, params: Params = {}): Promise<T> {

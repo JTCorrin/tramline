@@ -2,11 +2,12 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	sanitizeMachineName,
 	type Offer,
 	type ProviderNode,
 	type Region
 } from '@tramline/adapter-sdk';
-import { generateKeyPairSync } from 'node:crypto';
+import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
 import { AzureClient, AzureError, type ClientOptions } from './client';
 import { AzurePrices, EGRESS_PER_GB, type PriceOptions } from './prices';
@@ -135,33 +136,7 @@ function assertNodeId(nodeId: string) {
 
 /** Lowercase letters, digits and hyphens, starting with a letter; short enough for `-disk`. */
 export function vmName(node: string) {
-	// every run of other characters (hyphens included) becomes one hyphen, so trimming is linear
-	const trim = (value: string) => {
-		const start = value.startsWith('-') ? 1 : 0;
-		return value.slice(start, value.endsWith('-') ? -1 : undefined);
-	};
-	const name = trim(node.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-	return trim((/^[a-z]/.test(name) ? name : `tl-${name}`).slice(0, 50));
-}
-
-/**
- * Azure needs an SSH key for a Linux VM without a password. This one's
- * private half is never kept, so nobody can sign in: Tramline needs no SSH.
- */
-function throwawaySshKey() {
-	const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-	const jwk = publicKey.export({ format: 'jwk' });
-	const field = (bytes: Buffer) => {
-		const length = Buffer.alloc(4);
-		length.writeUInt32BE(bytes.length);
-		return Buffer.concat([length, bytes]);
-	};
-	const mpint = (value: string) => {
-		const bytes = Buffer.from(value, 'base64url');
-		return field(bytes[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
-	};
-	const blob = Buffer.concat([field(Buffer.from('ssh-rsa')), mpint(jwk.e!), mpint(jwk.n!)]);
-	return `ssh-rsa ${blob.toString('base64')} tramline-no-login`;
+	return sanitizeMachineName(node, { maxLength: 50, fallback: 'tl', requireLetterStart: true });
 }
 
 interface Resource {
@@ -386,7 +361,9 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 
 	async function* pages<T>(api: AzureClient, path: string) {
 		let next: string | undefined = path;
+		let count = 0;
 		while (next) {
+			if (++count > 200) throw new AdapterError('Azure listing exceeded 200 pages');
 			const page: Page<T> = await api.get<Page<T>>(next);
 			yield* page.value ?? [];
 			next = page.nextLink;
@@ -570,7 +547,10 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 								disablePasswordAuthentication: true,
 								ssh: {
 									publicKeys: [
-										{ path: '/home/tramline/.ssh/authorized_keys', keyData: throwawaySshKey() }
+										{
+											path: '/home/tramline/.ssh/authorized_keys',
+											keyData: throwawaySshKey({ type: 'rsa' })
+										}
 									]
 								}
 							}

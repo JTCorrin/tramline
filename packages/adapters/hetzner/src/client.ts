@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
 
 /**
  * A small client for the Hetzner Cloud API: a project's API token as a
@@ -15,15 +15,7 @@ export interface ClientOptions {
 }
 
 /** A Hetzner error, with the code Hetzner gives (`not_found`, `uniqueness_error`, …). */
-export class HetznerError extends AdapterError {
-	constructor(
-		message: string,
-		readonly status: number,
-		readonly code: string | null
-	) {
-		super(message);
-	}
-}
+export class HetznerError extends ProviderError {}
 
 export interface Action {
 	id: number;
@@ -88,7 +80,9 @@ export class HetznerClient {
 	async list<T>(path: string, key: string): Promise<T[]> {
 		const items: T[] = [];
 		const join = path.includes('?') ? '&' : '?';
+		let pages = 0;
 		for (let page: number | null | undefined = 1; page;) {
+			if (++pages > 200) throw new AdapterError(`Hetzner ${path} exceeded 200 pages`);
 			const result: Page & Record<string, unknown> = await this.get(
 				`${path}${join}per_page=50&page=${page}`
 			);

@@ -2,6 +2,7 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	sanitizeMachineName,
 	type Offer,
 	type ProviderNode,
 	type Region
@@ -53,7 +54,7 @@ export const SPOT_SCHEDULING = {
 export const DEFAULT_IMAGE = 'projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64';
 /** The address Google's metadata server gives the VM's first public interface. */
 export const METADATA_ADDRESS =
-	'curl -fsS -H Metadata-Flavor:Google http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip';
+	'curl -fsS --max-time 5 -H Metadata-Flavor:Google http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip';
 
 const GCP_NAME = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
 
@@ -180,13 +181,7 @@ const regionOf = (zone: string) => zone.replace(/-[a-z]$/, '');
 
 /** GCE names: lowercase letters, digits and hyphens, starting with a letter, at most 63. */
 export function instanceName(node: string) {
-	// every run of other characters (hyphens included) becomes one hyphen, so trimming is linear
-	const trim = (value: string) => {
-		const start = value.startsWith('-') ? 1 : 0;
-		return value.slice(start, value.endsWith('-') ? -1 : undefined);
-	};
-	const name = trim(node.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-	return trim((/^[a-z]/.test(name) ? name : `tl-${name}`).slice(0, 63));
+	return sanitizeMachineName(node, { maxLength: 63, fallback: 'tl', requireLetterStart: true });
 }
 
 function toNode(vm: Instance): ProviderNode {
@@ -414,9 +409,19 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		},
 
 		async listRegions(creds): Promise<Region[]> {
-			const { items = [] } = await client(creds).get<{
-				items?: { name: string; status: string }[];
-			}>('regions');
+			const api = client(creds);
+			const items: { name: string; status: string }[] = [];
+			let page: string | undefined;
+			let pages = 0;
+			do {
+				if (++pages > 200) throw new AdapterError('GCP regions listing exceeded 200 pages');
+				const res = await api.get<{
+					items?: { name: string; status: string }[];
+					nextPageToken?: string;
+				}>(`regions${page ? `?pageToken=${encodeURIComponent(page)}` : ''}`);
+				items.push(...(res.items ?? []));
+				page = res.nextPageToken;
+			} while (page);
 			return items
 				.filter((r) => r.status === 'UP')
 				.map((r) => ({
@@ -430,9 +435,17 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			const api = client(creds);
 			const table = ratesFor(api);
 			const [zone] = await zonesIn(api, region);
-			const { items = [] } = await api.get<{ items?: MachineType[] }>(
-				`zones/${zone}/machineTypes?maxResults=500`
-			);
+			const items: MachineType[] = [];
+			let page: string | undefined;
+			let pages = 0;
+			do {
+				if (++pages > 200) throw new AdapterError('GCP machineTypes listing exceeded 200 pages');
+				const res = await api.get<{ items?: MachineType[]; nextPageToken?: string }>(
+					`zones/${zone}/machineTypes?maxResults=500${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`
+				);
+				items.push(...(res.items ?? []));
+				page = res.nextPageToken;
+			} while (page);
 			const prices = await table;
 			return items
 				.filter((m) => SIZE.test(m.name) && !m.deprecated && m.guestCpus <= MAX_VCPUS)
@@ -546,7 +559,9 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			const api = client(creds);
 			const vms: Instance[] = [];
 			let page: string | undefined;
+			let pages = 0;
 			do {
+				if (++pages > 200) throw new AdapterError('GCP instances listing exceeded 200 pages');
 				const res = await api.get<{
 					items?: Record<string, { instances?: Instance[] }>;
 					nextPageToken?: string;

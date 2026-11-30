@@ -1,3 +1,4 @@
+import { TtlCache } from '@tramline/adapter-sdk';
 import { z } from 'zod';
 
 /**
@@ -102,29 +103,28 @@ export function priceTable(items: unknown[]): PriceTable {
 	return table;
 }
 
+const AZURE_REGION = /^[a-z0-9]{2,40}$/i;
+
 export class AzurePrices {
 	readonly #fetch: typeof fetch;
-	readonly #now: () => number;
 	readonly #timeoutMs: number;
-	readonly #cache = new Map<string, { table: Promise<PriceTable | null>; expiresAt: number }>();
+	readonly #cache: TtlCache<PriceTable>;
 
 	constructor(options: PriceOptions = {}) {
 		this.#fetch = options.fetch ?? fetch;
-		this.#now = options.now ?? Date.now;
 		this.#timeoutMs = options.priceTimeoutMs ?? TIMEOUT_MS;
+		this.#cache = new TtlCache<PriceTable>({
+			ttlMs: PRICE_TTL_MS,
+			failureTtlMs: FAILURE_TTL_MS,
+			maxEntries: 100,
+			now: options.now
+		});
 	}
 
 	/** A region's prices, or null when they couldn't be had. Never throws. */
 	forRegion(region: string): Promise<PriceTable | null> {
-		const cached = this.#cache.get(region);
-		if (cached && cached.expiresAt > this.#now()) return cached.table;
-		// one request per region at a time; it expires once it has finished
-		const entry = { table: this.#load(region), expiresAt: Infinity };
-		this.#cache.set(region, entry);
-		void entry.table.then((table) => {
-			entry.expiresAt = this.#now() + (table ? PRICE_TTL_MS : FAILURE_TTL_MS);
-		});
-		return entry.table;
+		if (!AZURE_REGION.test(region)) return Promise.resolve(null);
+		return this.#cache.get(region.toLowerCase(), () => this.#load(region));
 	}
 
 	async #load(region: string): Promise<PriceTable | null> {

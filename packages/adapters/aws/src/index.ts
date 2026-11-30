@@ -2,6 +2,7 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	mapConcurrent,
 	type Offer,
 	type ProviderNode,
 	type Region
@@ -53,7 +54,7 @@ const UBUNTU = 'ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*';
 const HOME_REGION = 'us-east-1';
 /** The address the metadata service (IMDSv2) gives the instance. */
 export const METADATA_ADDRESS =
-	'curl -fsS -H "X-aws-ec2-metadata-token: $(curl -fsS -X PUT -H \'X-aws-ec2-metadata-token-ttl-seconds: 60\' http://169.254.169.254/latest/api/token)" http://169.254.169.254/latest/meta-data/public-ipv4';
+	'curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $(curl -fsS --max-time 5 -X PUT -H \'X-aws-ec2-metadata-token-ttl-seconds: 60\' http://169.254.169.254/latest/api/token)" http://169.254.169.254/latest/meta-data/public-ipv4';
 
 const credentials = z.object({
 	accessKeyId: z
@@ -276,14 +277,23 @@ export function awsAdapter(options: ClientOptions = {}) {
 	) {
 		let groupId = await findGroup(api, region, vpcId, group.name);
 		if (!groupId) {
-			const created = await api.call(region, 'CreateSecurityGroup', {
-				GroupName: group.name,
-				GroupDescription: group.description,
-				VpcId: vpcId,
-				'TagSpecification.1.ResourceType': 'security-group',
-				...tags('TagSpecification.1', { [TAG]: 'network' })
-			});
-			groupId = text(created, 'groupId')!;
+			try {
+				const created = await api.call(region, 'CreateSecurityGroup', {
+					GroupName: group.name,
+					GroupDescription: group.description,
+					VpcId: vpcId,
+					'TagSpecification.1.ResourceType': 'security-group',
+					...tags('TagSpecification.1', { [TAG]: 'network' })
+				});
+				groupId = text(created, 'groupId')!;
+			} catch (error) {
+				if (error instanceof AwsError && error.code === 'InvalidGroup.Duplicate') {
+					groupId = await findGroup(api, region, vpcId, group.name);
+					if (!groupId) throw error;
+				} else {
+					throw error;
+				}
+			}
 		}
 		// one rule a call, so one that's already there doesn't stop the others
 		for (const port of group.ports) {
@@ -474,10 +484,8 @@ export function awsAdapter(options: ClientOptions = {}) {
 
 		async listNodes(creds) {
 			const api = client(creds);
-			const perRegion = await Promise.all(
-				(await regions(api)).map(async (region) =>
-					(await tagged(api, region)).map((instance) => toNode(instance, region))
-				)
+			const perRegion = await mapConcurrent(await regions(api), 5, async (region) =>
+				(await tagged(api, region)).map((instance) => toNode(instance, region))
 			);
 			return perRegion.flat().sort((a, b) => a.id.localeCompare(b.id));
 		},

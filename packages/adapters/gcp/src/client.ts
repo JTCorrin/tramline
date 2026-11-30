@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, pollUntil, ProviderError } from '@tramline/adapter-sdk';
 import { createHash, createSign } from 'node:crypto';
 
 /**
@@ -34,13 +34,13 @@ export interface ClientOptions {
 }
 
 /** A Google API error, with the reason Google gives (`notFound`, `alreadyExists`, …). */
-export class GoogleError extends AdapterError {
+export class GoogleError extends ProviderError {
 	constructor(
 		message: string,
-		readonly status: number,
+		status: number,
 		readonly reason: string | null
 	) {
-		super(message);
+		super(message, status, reason);
 	}
 }
 
@@ -207,16 +207,24 @@ export class GcpClient {
 
 	/** Waits for a zonal or global operation, and fails with its first error. */
 	async wait(operation: Operation) {
-		const deadline = Date.now() + (this.options.operationTimeoutMs ?? 10 * 60_000);
-		let op = operation;
-		const path = op.zone
-			? `zones/${encodeURIComponent(op.zone.split('/').pop()!)}/operations/${encodeURIComponent(op.name)}`
-			: `global/operations/${encodeURIComponent(op.name)}`;
-		while (op.status !== 'DONE') {
-			if (Date.now() > deadline) throw new AdapterError('A Google Cloud operation took too long');
-			await new Promise((resolve) => setTimeout(resolve, this.options.pollMs ?? 2_000));
-			op = await this.get<Operation>(path);
-		}
+		const path = operation.zone
+			? `zones/${encodeURIComponent(operation.zone.split('/').pop()!)}/operations/${encodeURIComponent(operation.name)}`
+			: `global/operations/${encodeURIComponent(operation.name)}`;
+		const op =
+			operation.status === 'DONE'
+				? operation
+				: await pollUntil<Operation>(
+						async () => {
+							const next = await this.get<Operation>(path);
+							return next.status === 'DONE' ? next : null;
+						},
+						{
+							pollMs: this.options.pollMs ?? 2_000,
+							timeoutMs: this.options.operationTimeoutMs ?? 10 * 60_000,
+							timeoutMessage: 'A Google Cloud operation took too long',
+							isTransient: (error) => error instanceof GoogleError && error.status >= 500
+						}
+					);
 		const first = op.error?.errors[0];
 		if (first) throw new GoogleError(first.message, 400, first.code);
 	}

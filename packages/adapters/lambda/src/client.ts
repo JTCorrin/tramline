@@ -1,4 +1,4 @@
-import { AdapterError } from '@tramline/adapter-sdk';
+import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
 
 /**
  * A small client for the Lambda Cloud API (https://docs.lambda.com/api/cloud):
@@ -17,17 +17,10 @@ export interface ClientOptions {
 }
 
 /** A Lambda error, with the code Lambda gives (`global/invalid-api-key`, …). */
-export class LambdaError extends AdapterError {
-	constructor(
-		message: string,
-		readonly status: number,
-		readonly code: string | null
-	) {
-		super(message);
-	}
-}
+export class LambdaError extends ProviderError {}
 
 const RETRIES = 4;
+const MAX_RETRY_WAIT_MS = 60_000;
 
 export class LambdaClient {
 	readonly #fetch: typeof fetch;
@@ -74,7 +67,7 @@ export class LambdaClient {
 				const after = Number(response.headers.get('retry-after'));
 				const wait =
 					Number.isFinite(after) && after > 0
-						? after * 1000
+						? Math.min(after * 1000, MAX_RETRY_WAIT_MS)
 						: (this.options.retryMs ??
 							(path.startsWith('instance-operations/launch') ? 12_000 : 2_000));
 				await new Promise((resolve) => setTimeout(resolve, wait));
