@@ -1,6 +1,6 @@
 import { db, schema } from '#lib/server/db/index.js';
 import { resetTokenCache } from '#lib/server/github/app.js';
-import { seedCtx, testSecrets } from '#lib/server/testing.js';
+import { grantInstallAdmin, seedCtx, testSecrets } from '#lib/server/testing.js';
 import { isRedirect, type RequestEvent } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
@@ -103,6 +103,7 @@ const signed = (body: object, event: string, secret = 'hook-secret') => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	resetTokenCache();
+	webhook.resetWebhookDeliveries();
 });
 
 describe('webhook', () => {
@@ -186,12 +187,100 @@ describe('webhook', () => {
 				.get()
 		).toBeUndefined();
 	});
+
+	it('deduplicates replayed deliveries and returns 400 for malformed signed payloads', async () => {
+		seedApp();
+		const push = signed(
+			{
+				ref: 'refs/heads/main',
+				after: 'c'.repeat(40),
+				repository: { full_name: 'nobody/nothing' },
+				installation: { id: 1 },
+				commits: []
+			},
+			'push'
+		);
+		const headers = { ...push.headers, 'x-github-delivery': 'delivery-1' };
+		expect(
+			(
+				await call(webhook.POST as Handler, {
+					path: '/api/github/webhook',
+					method: 'POST',
+					body: push.body,
+					headers
+				})
+			).status
+		).toBe(202);
+		// same delivery ID replayed is ignored idempotently
+		expect(
+			(
+				await call(webhook.POST as Handler, {
+					path: '/api/github/webhook',
+					method: 'POST',
+					body: push.body,
+					headers
+				})
+			).status
+		).toBe(204);
+
+		// signed but malformed JSON returns 400, not 500
+		const badJson = '{not-json';
+		expect(
+			(
+				await call(webhook.POST as Handler, {
+					path: '/api/github/webhook',
+					method: 'POST',
+					body: badJson,
+					headers: {
+						'x-github-event': 'push',
+						'x-hub-signature-256': `sha256=${createHmac('sha256', 'hook-secret').update(badJson).digest('hex')}`
+					}
+				})
+			).status
+		).toBe(400);
+
+		// signed installation event missing installation.id returns 400, not 500
+		const badInstall = signed({ action: 'deleted' }, 'installation');
+		expect(
+			(
+				await call(webhook.POST as Handler, {
+					path: '/api/github/webhook',
+					method: 'POST',
+					...badInstall
+				})
+			).status
+		).toBe(400);
+	});
 });
 
 describe('manifest flow', () => {
 	it('issues a state cookie and returns the form to post to GitHub', async () => {
 		db.delete(schema.githubApp).run();
-		const user = seedCtx(db);
+		const nonAdmin = seedCtx(db);
+		expect(
+			(
+				await call(manifestStart.POST as Handler, {
+					path: '/api/v1/github/manifest',
+					method: 'POST',
+					body: '{}',
+					user: nonAdmin
+				})
+			).status
+		).toBe(403);
+
+		const user = grantInstallAdmin(seedCtx(db));
+		// invalid body returns 422, not 500
+		expect(
+			(
+				await call(manifestStart.POST as Handler, {
+					path: '/api/v1/github/manifest',
+					method: 'POST',
+					body: JSON.stringify({ owner: 123 }),
+					user
+				})
+			).status
+		).toBe(422);
+
 		const res = await call(manifestStart.POST as Handler, {
 			path: '/api/v1/github/manifest',
 			method: 'POST',
@@ -213,9 +302,9 @@ describe('manifest flow', () => {
 		expect(res).toMatchObject({ status: 303, location: '/settings' });
 	});
 
-	it('refuses callbacks whose state does not match the cookie', async () => {
+	it('refuses callbacks whose state does not match the cookie (including multi-byte UTF-8)', async () => {
 		db.delete(schema.githubApp).run();
-		const user = seedCtx(db);
+		const user = grantInstallAdmin(seedCtx(db));
 		const res = await call(manifest.GET as Handler, {
 			path: '/api/github/manifest?code=c&state=forged',
 			user,
@@ -225,11 +314,19 @@ describe('manifest flow', () => {
 			status: 403,
 			body: { error: { message: expect.stringContaining('expired') } }
 		});
+
+		// same string length (4 UTF-16 code units), different UTF-8 byte length (8 vs 4)
+		const multibyte = await call(manifest.GET as Handler, {
+			path: `/api/github/manifest?code=c&state=${encodeURIComponent('éééé')}`,
+			user,
+			cookies: { tramline_github_state: 'abcd' }
+		});
+		expect(multibyte.status).toBe(403);
 	});
 
 	it('stores the app and continues to installing it', async () => {
 		db.delete(schema.githubApp).run();
-		const user = seedCtx(db);
+		const user = grantInstallAdmin(seedCtx(db));
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(
 			Response.json({
 				id: 9,
@@ -301,6 +398,14 @@ describe('manifest flow', () => {
 			cookies: setupRes.jar
 		});
 		expect(connected).toMatchObject({ status: 303, location: '/settings?github=connected' });
+		// state cookie was consumed on verification and cannot be replayed
+		expect(connected.jar.tramline_github_state).toBeUndefined();
+		const replayed = await call(callback.GET as Handler, {
+			path: `/api/github/callback?code=c&installation_id=55&state=${state}`,
+			user,
+			cookies: connected.jar
+		});
+		expect(replayed.status).toBe(403);
 		expect(
 			(await call(status.GET as Handler, { path: '/api/v1/github', user })).body.installations
 		).toEqual([expect.objectContaining({ id: '55', account: 'me' })]);

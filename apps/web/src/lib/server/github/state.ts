@@ -22,13 +22,13 @@ export function issueState(cookies: Cookies, secure: boolean) {
 
 export function checkState(cookies: Cookies, state: string | null) {
 	const expected = cookies.get(COOKIE);
-	const valid =
-		!!state &&
-		!!expected &&
-		state.length === expected.length &&
-		timingSafeEqual(Buffer.from(state), Buffer.from(expected));
+	const a = state ? Buffer.from(state) : null;
+	const b = expected ? Buffer.from(expected) : null;
+	const valid = !!a && !!b && a.length === b.length && timingSafeEqual(a, b);
 	if (!valid)
 		throw new AppError('forbidden', 'This GitHub link has expired; start again from Settings');
+	// single-use: clear after verification so the same state cannot be replayed
+	cookies.delete(COOKIE, { path: '/api/github' });
 }
 
 /** The installation waiting for its installer's authorization, between two redirects. */

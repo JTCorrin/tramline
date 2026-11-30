@@ -71,7 +71,7 @@
 			{/if}
 
 			{#if !github.app}
-				{#if github.canManage}
+				{#if github.canCreateApp}
 					<Field.Field>
 						<Field.Label for="github-owner">GitHub organization (optional)</Field.Label>
 						<Input
@@ -86,7 +86,7 @@
 					<Button onclick={createApp} disabled={pending}>Create GitHub App</Button>
 				{:else}
 					<p class="text-sm text-muted-foreground">
-						Ask an owner or admin of this organization to connect GitHub.
+						Ask an install admin to set up the GitHub App.
 					</p>
 				{/if}
 			{:else}

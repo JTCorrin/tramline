@@ -40,23 +40,25 @@ export async function pollRepositories(
 	log: (message: string) => void = console.warn,
 	now = Date.now()
 ) {
+	const tracked = trackedInstances(db).filter((t) => githubFullName(t.config.source.repo));
+	// group within an organization only so one tenant's installation token or ETag never leaks to another
 	const groups = Map.groupBy(
-		trackedInstances(db).filter((t) => githubFullName(t.config.source.repo)),
-		(t) => `${githubFullName(t.config.source.repo)}#${t.config.source.branch}`
+		tracked,
+		(t) => `${t.organizationId}:${githubFullName(t.config.source.repo)}#${t.config.source.branch}`
 	);
 	const deployed: string[] = [];
 
 	for (const [key, targets] of groups) {
-		const [repo, branch] = key.split('#') as [string, string];
+		const organizationId = targets[0]!.organizationId;
+		const repo = githubFullName(targets[0]!.config.source.repo)!;
+		const branch = targets[0]!.config.source.branch;
 		try {
-			// an explicit installation, or the organization's installation on the repository owner
-			const organizationId = targets[0]!.organizationId;
-			const explicit = targets.find((t) => t.config.source.installationId)?.config.source
-				.installationId;
+			// an explicit installation owned by this organization, or its installation on the repo owner
+			const explicit = targets
+				.map((t) => t.config.source.installationId)
+				.find((id): id is string => !!id && ownsInstallation(db, organizationId, id));
 			const installationId =
-				explicit && ownsInstallation(db, organizationId, explicit)
-					? explicit
-					: matchInstallation(db, organizationId, targets[0]!.config.source.repo);
+				explicit ?? matchInstallation(db, organizationId, targets[0]!.config.source.repo);
 			if (!installationId) {
 				if (now - (checked.get(key) ?? -Infinity) < ANONYMOUS_POLL_MS) continue;
 				checked.set(key, now);
@@ -68,7 +70,7 @@ export async function pollRepositories(
 						installationId,
 						fetcher,
 						Date.now(),
-						githubFullName(repo)?.split('/')[1]
+						repo.split('/')[1]
 					)
 				: null;
 			const previous = heads.get(key);
@@ -85,9 +87,18 @@ export async function pollRepositories(
 				error instanceof GitHubError && error.status === 404
 					? ' (a private repository? connect the GitHub App in Settings)'
 					: '';
-			log(`[github] polling ${key}: ${error instanceof Error ? error.message : error}${hint}`);
+			log(
+				`[github] polling ${repo}#${branch}: ${error instanceof Error ? error.message : error}${hint}`
+			);
 		}
 	}
+
+	// drop cache entries for instances that are no longer tracked
+	const activeInstances = new Set(tracked.map((t) => `${t.serviceId}:${t.environmentId}`));
+	for (const key of heads.keys()) if (!groups.has(key)) heads.delete(key);
+	for (const key of checked.keys()) if (!groups.has(key)) checked.delete(key);
+	for (const key of seen.keys()) if (!activeInstances.has(key)) seen.delete(key);
+
 	return deployed;
 
 	async function consider(

@@ -12,6 +12,7 @@ import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import { deployment, githubApp, githubInstallation, project, service } from '../db/schema';
 import { isManager, requireManager as requireOrgManager } from '../domain/access';
+import { isInstallAdmin, requireInstallAdmin } from '../domain/admins';
 import type { Ctx } from '../domain/context';
 import { reachableFromInternet, type PlatformSettings } from '../settings';
 import {
@@ -71,7 +72,7 @@ export function manifestForm(
 	state: string,
 	owner?: string | null
 ): GitHubManifestForm {
-	requireManager(ctx);
+	requireInstallAdmin(ctx, 'set up the GitHub App');
 	if (ctx.db.select().from(githubApp).get())
 		throw new AppError('conflict', 'A GitHub App already exists');
 	const url = requirePublicUrl(settings);
@@ -106,7 +107,7 @@ export function manifestForm(
 
 /** Finishes the manifest flow: stores the new app's credentials, encrypted. */
 export async function completeManifest(ctx: Ctx, code: string, fetcher?: typeof fetch) {
-	requireManager(ctx);
+	requireInstallAdmin(ctx, 'set up the GitHub App');
 	if (ctx.db.select().from(githubApp).get())
 		throw new AppError('conflict', 'A GitHub App already exists');
 	const app = await convertManifest(code, fetcher);
@@ -195,6 +196,7 @@ export function disconnectInstallation(ctx: Ctx, installationId: string) {
 		.returning({ id: githubInstallation.id })
 		.get();
 	if (!removed) throw new AppError('not_found', 'Installation not found');
+	evictInstallationTokens(installationId);
 }
 
 export function status(ctx: Ctx, settings: PlatformSettings): GitHubStatus {
@@ -214,7 +216,8 @@ export function status(ctx: Ctx, settings: PlatformSettings): GitHubStatus {
 				htmlUrl: i.htmlUrl
 			})),
 		webhooks: reachableFromInternet(settings),
-		canManage: isManager(ctx)
+		canManage: isManager(ctx),
+		canCreateApp: isInstallAdmin(ctx)
 	};
 }
 
@@ -335,6 +338,14 @@ export function matchInstallation(db: DbOrTx, organizationId: string, repo: stri
 			.all()
 			.find((installation) => installation.account.toLowerCase() === owner)?.id ?? null
 	);
+}
+
+/** Drops cached tokens for a disconnected or uninstalled GitHub installation. */
+export function evictInstallationTokens(installationId: string) {
+	const prefix = `${installationId}:`;
+	for (const key of tokens.keys()) {
+		if (key.startsWith(prefix)) tokens.delete(key);
+	}
 }
 
 /** Test seam: forget cached tokens. */

@@ -17,8 +17,10 @@ export const GitHubStatus = z.object({
 	installations: z.array(GitHubInstallation),
 	/** Whether GitHub can reach this install for webhooks; otherwise Tramline polls. */
 	webhooks: z.boolean(),
-	/** Owners and admins can connect GitHub. */
-	canManage: z.boolean()
+	/** Owners and admins can connect GitHub installations to this organization. */
+	canManage: z.boolean(),
+	/** Install admins can create the install's GitHub App. */
+	canCreateApp: z.boolean()
 });
 
 export type GitHubStatus = z.infer<typeof GitHubStatus>;

@@ -1,7 +1,7 @@
-import { context, errorResponse } from '#lib/server/api/handler.js';
+import { context, errorResponse, secrets } from '#lib/server/api/handler.js';
 import { AppError } from '#lib/server/api/errors.js';
+import { requireManager } from '#lib/server/domain/access.js';
 import { loadApp } from '#lib/server/github/app.js';
-import { secrets } from '#lib/server/api/handler.js';
 import { db } from '#lib/server/db/index.js';
 import { issueState } from '#lib/server/github/state.js';
 import { redirect } from '@sveltejs/kit';
@@ -14,7 +14,7 @@ const GITHUB = ['https://github.com'];
 export const GET: RequestHandler = (event) => {
 	let slug: string;
 	try {
-		context(event);
+		requireManager(context(event), 'connect GitHub');
 		const app = loadApp(db, secrets);
 		if (!app) throw new AppError('conflict', 'Create the GitHub App first');
 		slug = app.slug;

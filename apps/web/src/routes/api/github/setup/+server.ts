@@ -2,6 +2,7 @@ import { context, errorResponse } from '#lib/server/api/handler.js';
 import { AppError } from '#lib/server/api/errors.js';
 import { db } from '#lib/server/db/index.js';
 import { githubApp } from '#lib/server/db/schema/index.js';
+import { requireManager } from '#lib/server/domain/access.js';
 import { checkState, issueState, rememberInstallation } from '#lib/server/github/state.js';
 import { settings } from '#lib/server/settings.server.js';
 import { isRedirect, redirect } from '@sveltejs/kit';
@@ -18,7 +19,7 @@ export const GET: RequestHandler = async (event) => {
 	const state = event.url.searchParams.get('state');
 	let authorize: string;
 	try {
-		context(event);
+		requireManager(context(event), 'connect GitHub');
 		// edits made later on GitHub come back without our state; nothing to connect then
 		if (!installationId || !state) redirect(303, '/settings');
 		checkState(event.cookies, state);

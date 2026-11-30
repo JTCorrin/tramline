@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { createHmac } from 'node:crypto';
 import path from 'node:path';
 import { createSecrets } from '../src/lib/server/crypto';
-import { createProject, expect, signUp, test } from './helpers';
+import { becomeInstallAdmin, createProject, expect, signUp, test } from './helpers';
 
 // must match playwright.config.ts
 const secrets = createSecrets('e2e-only-secret-key-not-for-production-use');
@@ -10,18 +10,29 @@ const WEBHOOK_SECRET = 'e2e-webhook-secret';
 const REPO = 'https://github.com/tramline-e2e/push-test';
 const COMMIT = 'c0ffee'.padEnd(40, '0');
 
-/** Stands in for creating the app on GitHub: writes its row like the manifest flow would. */
-function seedGitHubApp() {
+/** Stands in for creating the app on GitHub: writes its row (and an installation for `orgName`) like the manifest flow would. */
+function seedGitHubApp(orgName?: string) {
 	const db = new Database(path.resolve(import.meta.dirname, '../data/e2e.db'));
 	db.prepare(
 		`insert or replace into github_app (id, slug, name, html_url, owner, client_id, client_secret, private_key, webhook_secret)
 		 values ('1', 'tramline-e2e', 'Tramline e2e', 'https://github.com/apps/tramline-e2e', 'e2e', 'Iv1', ?, ?, ?)`
 	).run(secrets.encrypt('x'), secrets.encrypt('not-a-real-key'), secrets.encrypt(WEBHOOK_SECRET));
+	if (orgName) {
+		const org = db
+			.prepare(`select id from organization where name = ? order by created_at desc limit 1`)
+			.get(orgName) as { id: string } | undefined;
+		if (org) {
+			db.prepare(
+				`insert or replace into github_installation (id, organization_id, account, account_type, html_url)
+				 values ('1', ?, 'tramline-e2e', 'Organization', 'https://github.com/settings/installations/1')`
+			).run(org.id);
+		}
+	}
 	db.close();
 }
 
 test('create the GitHub App by posting its manifest to GitHub', async ({ page }) => {
-	await signUp(page);
+	await becomeInstallAdmin(page);
 	await page.getByRole('button', { name: 'Account menu' }).click();
 	await page.getByRole('menuitem', { name: 'Settings' }).click();
 	const card = page.getByTestId('github-settings');
@@ -52,7 +63,8 @@ test('create the GitHub App by posting its manifest to GitHub', async ({ page })
 });
 
 test('a signed push deploys the new commit', async ({ page, request }) => {
-	await signUp(page);
+	const org = `Pushy Org ${crypto.randomUUID().slice(0, 8)}`;
+	await signUp(page, org);
 	await createProject(page, 'Pushy');
 
 	await page.keyboard.press('ControlOrMeta+k');
@@ -68,11 +80,12 @@ test('a signed push deploys the new commit', async ({ page, request }) => {
 	await page.getByTestId('changes-bar').getByRole('button', { name: 'Deploy' }).click();
 	await expect(page.getByTestId('changes-bar')).toBeHidden();
 
-	seedGitHubApp();
+	seedGitHubApp(org);
 	const body = JSON.stringify({
 		ref: 'refs/heads/main',
 		after: COMMIT,
 		repository: { full_name: 'tramline-e2e/push-test' },
+		installation: { id: 1 },
 		commits: [{ modified: ['index.js'] }],
 		pusher: { name: 'octocat' }
 	});

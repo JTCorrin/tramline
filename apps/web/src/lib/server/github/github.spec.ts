@@ -6,7 +6,7 @@ import * as environments from '../domain/environments';
 import * as projects from '../domain/projects';
 import * as services from '../domain/services';
 import * as variables from '../domain/variables';
-import { seedCtx, testSecrets, testSettings } from '../testing';
+import { grantInstallAdmin, seedCtx, testSecrets, testSettings } from '../testing';
 import {
 	appJwt,
 	branchHead,
@@ -169,7 +169,7 @@ describe('GitHub API client', () => {
 
 describe('GitHub App', () => {
 	it('builds a manifest with webhooks only when GitHub can reach the install', () => {
-		const ctx = seedCtx();
+		const ctx = grantInstallAdmin(seedCtx());
 		const local = manifestForm(ctx, testSettings, 'st', null);
 		expect(local.action).toBe('https://github.com/settings/apps/new?state=st');
 		const manifest = JSON.parse(local.manifest);
@@ -203,17 +203,24 @@ describe('GitHub App', () => {
 		);
 	});
 
-	it('only lets owners and admins connect GitHub', () => {
+	it('requires an install admin to create the app, and an org manager to connect installations', async () => {
 		const ctx = seedCtx();
+		// an org owner who is not an install admin cannot create the install-wide GitHub App
+		expect(() => manifestForm(ctx, testSettings, 's')).toThrow("Only this install's admins");
+		await expect(completeManifest(ctx, 'code-1')).rejects.toThrow("Only this install's admins");
+		expect(status(ctx, testSettings)).toMatchObject({ canManage: true, canCreateApp: false });
+
+		grantInstallAdmin(ctx);
+		expect(status(ctx, testSettings)).toMatchObject({ canManage: true, canCreateApp: true });
+
+		// a plain org member cannot manage installations
 		ctx.db.update(member).set({ role: 'member' }).where(eq(member.userId, ctx.userId)).run();
-		expect(() => manifestForm(ctx, testSettings, 's')).toThrow(
-			'Only organization owners and admins'
-		);
 		expect(status(ctx, testSettings).canManage).toBe(false);
+		expect(() => disconnectInstallation(ctx, '99')).toThrow('Only organization owners and admins');
 	});
 
 	it('stores the converted app with its secrets encrypted, once', async () => {
-		const ctx = seedCtx();
+		const ctx = grantInstallAdmin(seedCtx());
 		const fetcher = github({
 			'POST /app-manifests/code-1/conversions': () =>
 				Response.json({
@@ -280,8 +287,15 @@ describe('GitHub App', () => {
 			'another organization'
 		);
 		expect(() => disconnectInstallation(other, '99')).toThrow('Installation not found');
+		// minting a token and disconnecting evicts the cached token
+		const tokenFetcher = github({ 'POST /app/installations/99/access_tokens': tokenRoute });
+		expect(
+			await installationToken(ctx.db, testSecrets, '99', tokenFetcher, Date.now(), 'api')
+		).toBe('ghs_install');
 		disconnectInstallation(ctx, '99');
 		expect(status(ctx, testSettings).installations).toEqual([]);
+		await installationToken(ctx.db, testSecrets, '99', tokenFetcher, Date.now(), 'api');
+		expect(tokenFetcher).toHaveBeenCalledTimes(2);
 	});
 
 	it('only connects an installation the person connecting it can access on GitHub', async () => {
@@ -459,6 +473,7 @@ const push = (overrides: Partial<Parameters<typeof handlePush>[3]> = {}) => ({
 	ref: 'refs/heads/main',
 	after: SHA_B,
 	repository: { full_name: 'acme/api' },
+	installation: { id: 99 },
 	commits: [{ modified: ['src/index.js'] }],
 	pusher: { name: 'octocat' },
 	...overrides
@@ -466,7 +481,7 @@ const push = (overrides: Partial<Parameters<typeof handlePush>[3]> = {}) => ({
 
 describe('deploy on push', () => {
 	it('deploys the pushed commit with the deployed config and variables, not staged edits', () => {
-		const { ctx, env, svc, deployments } = deployedRepo();
+		const { ctx, env, svc, deployments } = deployedRepo({ installationId: '99' });
 		variables.stage(ctx, {
 			environmentId: env.id,
 			serviceId: svc.id,
@@ -482,8 +497,8 @@ describe('deploy on push', () => {
 		expect(changes.summary(ctx, env.id).count).toBe(1); // the staged edit is still staged
 	});
 
-	it('ignores other repositories, branches, tags, deletions and repeats', () => {
-		const { ctx } = deployedRepo();
+	it('ignores other repositories, branches, tags, deletions, missing installations and repeats', () => {
+		const { ctx } = deployedRepo({ installationId: '99' });
 		const none = (p: object) =>
 			expect(handlePush(ctx.db, testSecrets, testSettings, push(p))).toEqual([]);
 		none({ repository: { full_name: 'acme/other' } });
@@ -491,12 +506,43 @@ describe('deploy on push', () => {
 		none({ ref: 'refs/tags/v1' });
 		none({ deleted: true });
 		none({ after: SHA_A }); // already deployed
+		none({ installation: undefined }); // unattributed webhook
+		none({ installation: { id: 12345 } }); // unconnected installation
 		expect(handlePush(ctx.db, testSecrets, testSettings, push())).toHaveLength(1);
 		none({}); // the same push delivered twice
 	});
 
+	it('never triggers another organization from a webhook installation', () => {
+		const { ctx, deployments } = deployedRepo({ installationId: '99' });
+		// a second organization points at the same repository URL
+		const other = seedCtx(ctx.db);
+		const otherProject = projects.create(other, { name: 'Rival' });
+		const [otherEnv] = environments.list(other, otherProject.id);
+		const otherSvc = services.create(other, {
+			projectId: otherProject.id,
+			kind: 'repo',
+			source: {
+				type: 'repo',
+				repo: 'https://github.com/Acme/API.git',
+				branch: 'main',
+				rootDirectory: '/',
+				installationId: null,
+				autoDeploy: true
+			}
+		});
+		const [otherFirst] = changes.deploy(other, otherEnv!.id);
+		ctx.db.update(deployment).set({ commit: SHA_A }).where(eq(deployment.id, otherFirst!.id)).run();
+
+		const ids = handlePush(ctx.db, testSecrets, testSettings, push());
+		expect(ids).toHaveLength(1);
+		expect(deployments()).toHaveLength(2);
+		expect(
+			ctx.db.select().from(deployment).where(eq(deployment.serviceId, otherSvc.id)).all()
+		).toHaveLength(1);
+	});
+
 	it('skips pushes outside the root directory, unless the commit list is truncated', () => {
-		const { ctx } = deployedRepo({ rootDirectory: '/services/api' });
+		const { ctx } = deployedRepo({ rootDirectory: '/services/api', installationId: '99' });
 		expect(
 			handlePush(
 				ctx.db,
@@ -507,7 +553,7 @@ describe('deploy on push', () => {
 		).toEqual([]);
 		const many = Array.from({ length: 20 }, () => ({ modified: ['docs/readme.md'] }));
 		expect(handlePush(ctx.db, testSecrets, testSettings, push({ commits: many }))).toHaveLength(1);
-		const { ctx: other } = deployedRepo({ rootDirectory: 'services/api' });
+		const { ctx: other } = deployedRepo({ rootDirectory: 'services/api', installationId: '99' });
 		expect(
 			handlePush(
 				other.db,
@@ -519,7 +565,7 @@ describe('deploy on push', () => {
 	});
 
 	it('deploys only pushes that touch the watch paths', () => {
-		const { ctx } = deployedRepo({ watchPaths: ['src/**', '!**/*.md'] });
+		const { ctx } = deployedRepo({ watchPaths: ['src/**', '!**/*.md'], installationId: '99' });
 		const pushOf = (...files: string[]) =>
 			handlePush(ctx.db, testSecrets, testSettings, push({ commits: [{ modified: files }] }));
 		expect(pushOf('docs/guide.md', 'README.md')).toEqual([]);
@@ -528,7 +574,7 @@ describe('deploy on push', () => {
 	});
 
 	it('respects deploy on push being turned off', () => {
-		const { ctx } = deployedRepo({ autoDeploy: false });
+		const { ctx } = deployedRepo({ autoDeploy: false, installationId: '99' });
 		expect(handlePush(ctx.db, testSecrets, testSettings, push())).toEqual([]);
 	});
 });
@@ -556,8 +602,50 @@ describe('polling', () => {
 		const ids = await poll();
 		expect(ids).toHaveLength(1);
 		expect(deployments().find((d) => d.id === ids[0])?.commit).toBe(SHA_B);
+		// token minted for polling must be scoped strictly to the polled repository
+		const tokenCall = fetcher.mock.calls.find(([url]) => String(url).includes('/access_tokens'));
+		expect(JSON.parse(String(tokenCall![1]!.body))).toEqual({ repositories: ['api'] });
 		expect(await poll()).toEqual([]);
 		expect(route.mock.results.at(-1)?.value.status).toBe(304);
+	});
+
+	it('isolates polling across organizations so one tenant cannot piggyback on another’s token', async () => {
+		const { ctx, deployments } = deployedRepo({ installationId: '99' });
+		const other = seedCtx(ctx.db);
+		const otherProject = projects.create(other, { name: 'Rival' });
+		const [otherEnv] = environments.list(other, otherProject.id);
+		const otherSvc = services.create(other, {
+			projectId: otherProject.id,
+			kind: 'repo',
+			source: {
+				type: 'repo',
+				repo: 'https://github.com/Acme/API.git',
+				branch: 'main',
+				rootDirectory: '/',
+				installationId: null,
+				autoDeploy: true
+			}
+		});
+		const [otherFirst] = changes.deploy(other, otherEnv!.id);
+		ctx.db.update(deployment).set({ commit: SHA_A }).where(eq(deployment.id, otherFirst!.id)).run();
+
+		const fetcher = github({
+			'POST /app/installations/99/access_tokens': tokenRoute,
+			'GET /repos/acme/api/commits/main': (init) => {
+				const auth = (init?.headers as Record<string, string>).authorization;
+				// private repo: only authenticated requests succeed
+				if (auth === 'Bearer ghs_install') return new Response(SHA_B);
+				return Response.json({ message: 'Not Found' }, { status: 404 });
+			}
+		});
+		const log = vi.fn();
+		const ids = await pollRepositories(ctx.db, testSecrets, testSettings, fetcher, log);
+		expect(ids).toHaveLength(1);
+		expect(deployments()).toHaveLength(2);
+		expect(
+			ctx.db.select().from(deployment).where(eq(deployment.serviceId, otherSvc.id)).all()
+		).toHaveLength(1);
+		expect(log).toHaveBeenCalledWith(expect.stringContaining('Not Found'));
 	});
 
 	it('polls public repositories anonymously at most every five minutes', async () => {
