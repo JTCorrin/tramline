@@ -43,6 +43,37 @@ const AUTOSCALE_INTERVAL_MS = 30_000;
 const PRICE_SYNC_INTERVAL_MS = 10 * 60_000;
 const THEME_SCRIPT = createInitialModeExpression({ defaultMode: 'dark' });
 
+/**
+ * Schedules a non-overlapping periodic job. Both synchronous throws and rejected
+ * promises are caught and logged under `[name]`, and `intervalMs <= 0` disables the job.
+ */
+function scheduleJob(name: string, intervalMs: number, fn: () => unknown | Promise<unknown>) {
+	if (intervalMs <= 0) return () => {};
+	let running = false;
+	const timer = setInterval(() => {
+		if (running) return;
+		running = true;
+		Promise.resolve()
+			.then(fn)
+			.catch((error) => console.error(`[${name}]`, error))
+			.finally(() => {
+				running = false;
+			});
+	}, intervalMs);
+	return () => clearInterval(timer);
+}
+
+/** Runs independent maintenance tasks in order so one failure never skips the rest. */
+async function runAll(tasks: [string, () => unknown | Promise<unknown>][]) {
+	for (const [name, fn] of tasks) {
+		try {
+			await fn();
+		} catch (error) {
+			console.error(`[${name}]`, error);
+		}
+	}
+}
+
 export const init: ServerInit = () => {
 	if (building) return;
 	if (TRAMLINE_FAKE_ADAPTER) registerFakeAdapter();
@@ -57,116 +88,99 @@ export const init: ServerInit = () => {
 	// survive dev-server HMR re-running this hook
 	const g = globalThis as { __tramlineReconciler?: () => void };
 	g.__tramlineReconciler?.();
-	const run = () => {
+
+	let queued = false;
+	const runReconcile = () => {
+		queued = false;
 		try {
 			reconcile(db, settings);
 		} catch (error) {
 			console.error('[reconciler]', error);
 		}
 	};
-	const timer = setInterval(run, RECONCILE_INTERVAL_MS);
-	const unsubscribe = onChange(() => queueMicrotask(run));
+	const unsubscribe = onChange(() => {
+		if (queued) return;
+		queued = true;
+		queueMicrotask(runReconcile);
+	});
 
 	// with webhooks, polling is only a safety net for missed deliveries
 	const pollEvery = (reachableFromInternet(settings) ? 5 : 1) * TRAMLINE_GIT_POLL_SECONDS * 1000;
-	let polling = false;
-	const poll = setInterval(
-		async () => {
-			if (polling) return;
-			polling = true;
-			await pollRepositories(db, secrets, settings).finally(() => (polling = false));
-		},
-		pollEvery || 2 ** 31 - 1
-	);
-
-	// scheduled backups, retention and timed-out jobs; snapshots of this database and drills
-	let scheduling = false;
-	const schedules = setInterval(async () => {
-		if (scheduling) return;
-		scheduling = true;
-		await runBackupSchedules(db, secrets)
-			.then(() => runControlPlaneBackups(db, controlPlaneBackups))
-			.then(() => recheckDomains(db, { localInstall: isLocal(settings.baseDomain) }))
-			.then(() => reconcileTunnel(db, secrets))
-			.then(() => pruneAuditLog(db))
-			.then(() => pruneExpiredTokens(db))
-			.then(() => pruneLogs(settings.dataDir))
-			.catch((error) => console.error('[backups]', error))
-			.finally(() => (scheduling = false));
-	}, BACKUP_SCHEDULE_INTERVAL_MS);
 
 	// the IP-to-network table for access logs: loaded now, downloaded again once a week
-	void asnData.refresh();
-	const asnRefresh = setInterval(() => void asnData.refresh(), METRICS_INTERVAL_MS);
-
-	// metric rollups and retention, then alerts
-	let measuring = false;
-	const metricJobs = setInterval(async () => {
-		if (measuring) return;
-		measuring = true;
-		await runMetricsJobs(db, TRAMLINE_ALERT_WEBHOOK_URL)
-			.then(() => pruneAccessLogs(db, settings.traffic ?? DEFAULT_TRAFFIC))
-			.catch((error) => console.error('[metrics]', error))
-			.finally(() => (measuring = false));
-	}, METRICS_INTERVAL_MS);
-
-	// machine prices for comparisons, a few regions at a time
-	let pricing = false;
-	const prices = setInterval(async () => {
-		if (pricing) return;
-		pricing = true;
-		await syncPrices(db, secrets)
-			.catch((error) => console.error('[prices]', error))
-			.finally(() => (pricing = false));
-	}, PRICE_SYNC_INTERVAL_MS);
+	void asnData.refresh().catch((error) => console.error('[asn]', error));
 
 	// what nodes and services have cost, added up as time passes
 	let spendFrom = new Date();
-	const spend = setInterval(() => {
-		const now = new Date();
-		try {
-			accrueSpend(db, spendFrom, now);
-		} catch (error) {
-			console.error('[spend]', error);
-		}
-		spendFrom = now;
-	}, SPEND_INTERVAL_MS);
 
-	// agents on the latest image, one node at a time
-	const agentUpdates = setInterval(() => {
-		try {
-			autoUpdateAgents(db, secrets, settings);
-		} catch (error) {
-			console.error('[agent updates]', error);
-		}
-	}, METRICS_INTERVAL_MS);
+	const cleanups = [
+		unsubscribe,
+		scheduleJob('reconciler', RECONCILE_INTERVAL_MS, runReconcile),
+		scheduleJob('git-poll', pollEvery, () => pollRepositories(db, secrets, settings)),
+		scheduleJob('maintenance', BACKUP_SCHEDULE_INTERVAL_MS, () =>
+			runAll([
+				['backups', () => runBackupSchedules(db, secrets)],
+				['control-plane-backups', () => runControlPlaneBackups(db, controlPlaneBackups)],
+				['domains', () => recheckDomains(db, { localInstall: isLocal(settings.baseDomain) })],
+				['tunnel', () => reconcileTunnel(db, secrets)],
+				['audit-prune', () => pruneAuditLog(db)],
+				['oidc-prune', () => pruneExpiredTokens(db)],
+				['log-prune', () => pruneLogs(settings.dataDir)]
+			])
+		),
+		scheduleJob('asn', METRICS_INTERVAL_MS, () => asnData.refresh()),
+		scheduleJob('metrics', METRICS_INTERVAL_MS, () =>
+			runAll([
+				['metrics', () => runMetricsJobs(db, TRAMLINE_ALERT_WEBHOOK_URL)],
+				['access-log-prune', () => pruneAccessLogs(db, settings.traffic ?? DEFAULT_TRAFFIC)]
+			])
+		),
+		scheduleJob('prices', PRICE_SYNC_INTERVAL_MS, () => syncPrices(db, secrets)),
+		scheduleJob('spend', SPEND_INTERVAL_MS, () => {
+			const now = new Date();
+			try {
+				accrueSpend(db, spendFrom, now);
+			} finally {
+				spendFrom = now;
+			}
+		}),
+		scheduleJob('agent-updates', METRICS_INTERVAL_MS, () =>
+			autoUpdateAgents(db, secrets, settings)
+		),
+		scheduleJob('pools', AUTOSCALE_INTERVAL_MS, () => autoscale(db, secrets, settings))
+	];
 
-	// node pools: add machines for waiting work, remove idle ones
-	let scaling = false;
-	const scaler = setInterval(async () => {
-		if (scaling) return;
-		scaling = true;
-		await autoscale(db, secrets, settings)
-			.catch((error) => console.error('[pools]', error))
-			.finally(() => (scaling = false));
-	}, AUTOSCALE_INTERVAL_MS);
+	const stopAll = () => {
+		for (const stop of cleanups) stop();
+	};
+	const onShutdown = () => {
+		stopAll();
+		try {
+			db.$client.close();
+		} catch (error) {
+			console.error('[shutdown]', error);
+		}
+	};
+	process.once('sveltekit:shutdown', onShutdown);
 
 	g.__tramlineReconciler = () => {
-		clearInterval(scaler);
-		clearInterval(timer);
-		clearInterval(poll);
-		clearInterval(schedules);
-		clearInterval(metricJobs);
-		clearInterval(asnRefresh);
-		clearInterval(agentUpdates);
-		clearInterval(prices);
-		clearInterval(spend);
-		unsubscribe();
+		process.off('sveltekit:shutdown', onShutdown);
+		stopAll();
 	};
 };
 
+function needsSession(event: Parameters<Handle>[0]['event']) {
+	const { pathname } = event.url;
+	if (pathname.startsWith('/api/agent/v1/') || pathname === '/api/github/webhook') return false;
+	const authHeader = event.request.headers.get('authorization');
+	if (authHeader && /^Bearer\s+/i.test(authHeader)) return false;
+	return Boolean(event.request.headers.get('cookie'));
+}
+
 export const handle: Handle = async ({ event, resolve }) => {
-	const session = await auth.api.getSession({ headers: event.request.headers });
+	const session = needsSession(event)
+		? await auth.api.getSession({ headers: event.request.headers })
+		: null;
 	event.locals.user = session?.user ?? null;
 	event.locals.session = session?.session ?? null;
 

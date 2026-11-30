@@ -2,6 +2,21 @@ import { defineEnvVars } from '@sveltejs/kit/env';
 import { CIDR } from '@tramline/contracts';
 
 const optional = (value: string | undefined) => value || undefined;
+const numberOr = (value: string | undefined, fallback: number) => Number(value?.trim() || fallback);
+const optionalHttpUrl = (name: string) => (value: string | undefined) => {
+	const trimmed = value?.trim();
+	if (!trimmed) return undefined;
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error(`${name} must be a valid http(s) URL`);
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		throw new Error(`${name} must be an http(s) URL`);
+	}
+	return trimmed;
+};
 
 export const variables = defineEnvVars({
 	TRAMLINE_SECRET_KEY: {
@@ -30,7 +45,7 @@ export const variables = defineEnvVars({
 	TRAMLINE_INGRESS_PORT: {
 		description: 'Host port the ingress proxy listens on for HTTP (default 80).',
 		schema: (value) => {
-			const port = Number(value || 80);
+			const port = numberOr(value, 80);
 			if (!Number.isInteger(port) || port < 1 || port > 65535) {
 				throw new Error('TRAMLINE_INGRESS_PORT must be a port number');
 			}
@@ -41,7 +56,7 @@ export const variables = defineEnvVars({
 		description:
 			'How often to check GitHub for new commits when webhooks can’t reach this install (default 60; 0 turns polling off). With webhooks it runs 5× less often as a safety net.',
 		schema: (value) => {
-			const seconds = Number(value ?? 60);
+			const seconds = numberOr(value, 60);
 			if (!Number.isInteger(seconds) || seconds < 0)
 				throw new Error('TRAMLINE_GIT_POLL_SECONDS must be a whole number');
 			return seconds;
@@ -49,12 +64,12 @@ export const variables = defineEnvVars({
 	},
 	TRAMLINE_URL: {
 		description: 'Public URL of this Tramline install, e.g. https://tramline.example.com.',
-		schema: optional
+		schema: optionalHttpUrl('TRAMLINE_URL')
 	},
 	TRAMLINE_AGENT_URL: {
 		description:
 			'Where nodes on other machines reach this install, when that isn’t TRAMLINE_URL: e.g. an address that only exposes the agent API. A tunnel set up in Settings takes precedence.',
-		schema: optional
+		schema: optionalHttpUrl('TRAMLINE_AGENT_URL')
 	},
 	TRAMLINE_SIGNUP: {
 		description:
@@ -82,7 +97,7 @@ export const variables = defineEnvVars({
 		description:
 			'How many days of access logs (requests to public domains and connections to TCP proxies) to keep (default 14; 0 keeps none).',
 		schema: (value) => {
-			const days = Number(value ?? 14);
+			const days = numberOr(value, 14);
 			if (!Number.isInteger(days) || days < 0)
 				throw new Error('TRAMLINE_ACCESS_LOG_DAYS must be a whole number');
 			return days;
@@ -92,7 +107,7 @@ export const variables = defineEnvVars({
 		description:
 			'The most access log entries kept across the install; the oldest go first (default 2000000, roughly 1 GB).',
 		schema: (value) => {
-			const rows = Number(value ?? 2_000_000);
+			const rows = numberOr(value, 2_000_000);
 			if (!Number.isInteger(rows) || rows < 1000)
 				throw new Error('TRAMLINE_ACCESS_LOG_MAX_ROWS must be a whole number of at least 1000');
 			return rows;
@@ -122,7 +137,7 @@ export const variables = defineEnvVars({
 		description:
 			'How often to check each node for a newer agent image and update it (default 6). Nodes update one at a time, never while a build or backup runs on them; an agent only restarts when its image changed. 0 turns automatic updates off.',
 		schema: (value) => {
-			const hours = Number(value ?? 6);
+			const hours = numberOr(value, 6);
 			if (!Number.isFinite(hours) || hours < 0)
 				throw new Error('TRAMLINE_AGENT_UPDATE_HOURS must be a number of hours, or 0');
 			return hours;
@@ -152,7 +167,7 @@ export const variables = defineEnvVars({
 	TRAMLINE_BACKUP_S3_ENDPOINT: {
 		description:
 			'S3-compatible endpoint for backups of this install’s own database, e.g. https://s3.eu-west-1.amazonaws.com. Control-plane backups are off unless the endpoint, bucket and keys are set.',
-		schema: optional
+		schema: optionalHttpUrl('TRAMLINE_BACKUP_S3_ENDPOINT')
 	},
 	TRAMLINE_BACKUP_S3_REGION: {
 		description: 'Region of the backup bucket (default us-east-1).',
@@ -178,7 +193,7 @@ export const variables = defineEnvVars({
 	TRAMLINE_BACKUP_INTERVAL_MINUTES: {
 		description: 'How often to snapshot this install’s database (default 60; 0 turns it off).',
 		schema: (value) => {
-			const minutes = Number(value ?? 60);
+			const minutes = numberOr(value, 60);
 			if (!Number.isInteger(minutes) || minutes < 0)
 				throw new Error('TRAMLINE_BACKUP_INTERVAL_MINUTES must be a whole number');
 			return minutes;
@@ -187,7 +202,7 @@ export const variables = defineEnvVars({
 	TRAMLINE_BACKUP_KEEP: {
 		description: 'Control-plane snapshots kept in the bucket (default 72).',
 		schema: (value) => {
-			const keep = Number(value ?? 72);
+			const keep = numberOr(value, 72);
 			if (!Number.isInteger(keep) || keep < 1)
 				throw new Error('TRAMLINE_BACKUP_KEEP must be at least 1');
 			return keep;

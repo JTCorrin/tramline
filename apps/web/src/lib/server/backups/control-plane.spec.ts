@@ -114,10 +114,40 @@ describe('control-plane snapshots', () => {
 		expect(stored.subarray(0, 4)).toEqual(MAGIC);
 		expect(stored.includes(Buffer.from('Acme'))).toBe(false);
 
-		// a drill opens it and finds the data
+		// a drill opens it and finds the data, and can also target a specific older snapshot
 		const drill = await drillControlPlane(BUCKET, KEY, fetcher);
 		expect(drill).toMatchObject({ snapshot: snapshotName(BUCKET, at(3)), organizations: 1 });
 		expect(drill.tables).toBeGreaterThan(10);
+
+		const older = await drillControlPlane(BUCKET, KEY, {
+			fetcher,
+			name: snapshotName(BUCKET, at(2))
+		});
+		expect(older).toMatchObject({ snapshot: snapshotName(BUCKET, at(2)), organizations: 1 });
+	});
+
+	it('snapshots a file-backed SQLite database on a worker thread', async () => {
+		const { createDb } = await import('../db/client');
+		const dir = mkdtempSync(path.join(tmpdir(), 'tramline-filedb-'));
+		const file = path.join(dir, 'live.db');
+		const db = createDb(file);
+		try {
+			db.insert(organization)
+				.values({ id: 'org_file', name: 'FileOrg', slug: 'file-org', createdAt: new Date() })
+				.run();
+			const { fetcher } = fakeS3();
+			await snapshotControlPlane(db.$client, {
+				bucket: BUCKET,
+				key: KEY,
+				keep: 2,
+				now: at(4),
+				fetcher
+			});
+			const drill = await drillControlPlane(BUCKET, KEY, fetcher);
+			expect(drill).toMatchObject({ snapshot: snapshotName(BUCKET, at(4)), organizations: 1 });
+		} finally {
+			db.$client.close();
+		}
 	});
 
 	it('refuses a snapshot that was altered or is read with the wrong key', async () => {

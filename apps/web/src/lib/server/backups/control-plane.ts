@@ -9,13 +9,76 @@ import {
 	rmSync,
 	statSync
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { Worker } from 'node:worker_threads';
 import { createGunzip, createGzip } from 'node:zlib';
 import { decryptFile, encrypt } from './format';
 import { listObjects, presign, type S3Target } from './s3';
+
+const S3_TIMEOUT_MS = 300_000;
+const BETTER_SQLITE3_PATH = createRequire(import.meta.url).resolve('better-sqlite3');
+
+const SQLITE_WORKER_CODE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const Database = require(workerData.modulePath);
+if (workerData.op === 'vacuum') {
+	const db = new Database(workerData.source, { readonly: true });
+	try {
+		db.pragma('busy_timeout = 30000');
+		db.prepare('VACUUM INTO ?').run(workerData.dest);
+	} finally {
+		db.close();
+	}
+	parentPort.postMessage({ ok: true });
+} else if (workerData.op === 'drill') {
+	const db = new Database(workerData.file, { readonly: true });
+	try {
+		const check = db.pragma('integrity_check', { simple: true });
+		if (check !== 'ok') throw new Error("The snapshot failed SQLite's integrity check: " + check);
+		const count = (table) => db.prepare('select count(*) as n from "' + table + '"').get().n;
+		parentPort.postMessage({
+			tables: count('sqlite_master'),
+			organizations: count('organization'),
+			projects: count('project'),
+			deployments: count('deployment')
+		});
+	} finally {
+		db.close();
+	}
+}
+`;
+
+function runSqliteWorker<T>(
+	payload: { op: 'vacuum'; source: string; dest: string } | { op: 'drill'; file: string }
+): Promise<T> {
+	return new Promise((resolve, reject) => {
+		const worker = new Worker(SQLITE_WORKER_CODE, {
+			eval: true,
+			workerData: { ...payload, modulePath: BETTER_SQLITE3_PATH }
+		});
+		let result: T | undefined;
+		let settled = false;
+		worker.on('message', (msg: T) => {
+			result = msg;
+		});
+		worker.on('error', (error) => {
+			if (!settled) {
+				settled = true;
+				reject(error);
+			}
+		});
+		worker.on('exit', (code) => {
+			if (settled) return;
+			settled = true;
+			if (code !== 0) reject(new Error(`SQLite backup worker exited with code ${code}`));
+			else resolve(result as T);
+		});
+	});
+}
 
 /** The install-wide bucket for the control plane's own database. */
 export interface ControlPlaneBucket extends S3Target {
@@ -76,7 +139,13 @@ export async function snapshotControlPlane(sqlite: Database.Database, options: S
 	const dir = mkdtempSync(path.join(tmpdir(), 'tramline-snapshot-'));
 	try {
 		const copy = path.join(dir, 'tramline.db');
-		sqlite.prepare('VACUUM INTO ?').run(copy);
+		// Run VACUUM INTO on a worker thread for file-backed DBs so the main event loop stays responsive.
+		// In-memory DBs (used in tests) cannot be opened from another thread and stay inline.
+		if (sqlite.name && sqlite.name !== ':memory:') {
+			await runSqliteWorker({ op: 'vacuum', source: sqlite.name, dest: copy });
+		} else {
+			sqlite.prepare('VACUUM INTO ?').run(copy);
+		}
 		const encrypted = path.join(dir, 'snapshot.enc');
 		await pipeline(
 			createReadStream(copy),
@@ -89,6 +158,8 @@ export async function snapshotControlPlane(sqlite: Database.Database, options: S
 		const size = statSync(encrypted).size;
 		const response = await fetcher(presign(bucket, 'PUT', name, { expiresIn: 3600 }), {
 			method: 'PUT',
+			redirect: 'error',
+			signal: AbortSignal.timeout(S3_TIMEOUT_MS),
 			headers: { 'content-length': String(size) },
 			body: Readable.toWeb(createReadStream(encrypted)) as ReadableStream,
 			duplex: 'half'
@@ -98,7 +169,9 @@ export async function snapshotControlPlane(sqlite: Database.Database, options: S
 		const snapshots = await listSnapshots(bucket, fetcher);
 		for (const old of snapshots.slice(0, Math.max(0, snapshots.length - keep))) {
 			const del = await fetcher(presign(bucket, 'DELETE', old, { expiresIn: 60 }), {
-				method: 'DELETE'
+				method: 'DELETE',
+				redirect: 'error',
+				signal: AbortSignal.timeout(30_000)
 			});
 			if (!del.ok && del.status !== 404)
 				throw new Error(`Deleting ${old} failed: HTTP ${del.status}`);
@@ -130,7 +203,10 @@ export async function fetchSnapshot(
 	if (!target) throw new Error('There are no control-plane snapshots in the bucket');
 	const dir = mkdtempSync(path.join(tmpdir(), 'tramline-restore-'));
 	try {
-		const response = await fetcher(presign(bucket, 'GET', target, { expiresIn: 600 }));
+		const response = await fetcher(presign(bucket, 'GET', target, { expiresIn: 600 }), {
+			redirect: 'error',
+			signal: AbortSignal.timeout(S3_TIMEOUT_MS)
+		});
 		if (!response.ok || !response.body) throw new Error(`Download failed: HTTP ${response.status}`);
 		const encrypted = path.join(dir, 'snapshot.enc');
 		await pipeline(
@@ -160,34 +236,22 @@ export interface DrillResult {
 }
 
 /**
- * A restore drill: fetches the newest snapshot into a scratch file, then
- * opens it and runs SQLite's integrity check, as a real restore would need.
+ * A restore drill: fetches a snapshot (the newest by default) into a scratch file,
+ * then opens it on a worker thread and runs SQLite's integrity check, as a real restore needs.
  */
 export async function drillControlPlane(
 	bucket: ControlPlaneBucket,
 	key: Buffer,
-	fetcher: typeof fetch = fetch
+	fetcherOrOptions: typeof fetch | { fetcher?: typeof fetch; name?: string } = fetch
 ): Promise<DrillResult> {
+	const { fetcher = fetch, name } =
+		typeof fetcherOrOptions === 'function' ? { fetcher: fetcherOrOptions } : fetcherOrOptions;
 	const dir = mkdtempSync(path.join(tmpdir(), 'tramline-drill-'));
 	try {
 		const file = path.join(dir, 'tramline.db');
-		const snapshot = await fetchSnapshot(bucket, key, file, { fetcher });
-		const db = new Database(file, { readonly: true });
-		try {
-			const check = db.pragma('integrity_check', { simple: true });
-			if (check !== 'ok') throw new Error(`The snapshot failed SQLite's integrity check: ${check}`);
-			const count = (table: string) =>
-				(db.prepare(`select count(*) as n from "${table}"`).get() as { n: number }).n;
-			return {
-				snapshot,
-				tables: count('sqlite_master'),
-				organizations: count('organization'),
-				projects: count('project'),
-				deployments: count('deployment')
-			};
-		} finally {
-			db.close();
-		}
+		const snapshot = await fetchSnapshot(bucket, key, file, { name, fetcher });
+		const counts = await runSqliteWorker<Omit<DrillResult, 'snapshot'>>({ op: 'drill', file });
+		return { snapshot, ...counts };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

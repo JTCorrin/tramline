@@ -39,7 +39,7 @@ if (values.list) {
 	const snapshots = await listSnapshots(bucket);
 	console.log(snapshots.length ? snapshots.join('\n') : 'No snapshots yet.');
 } else if (values.check) {
-	const result = await drillControlPlane(bucket, key);
+	const result = await drillControlPlane(bucket, key, { name: values.snapshot });
 	console.log(`${result.snapshot} decrypts and passes SQLite's integrity check:`);
 	console.log(
 		`  ${result.organizations} organizations, ${result.projects} projects, ${result.deployments} deployments`
