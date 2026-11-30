@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /**
  * Every Tramline entity id is a ULID with a short, readable prefix,
  * e.g. `prj_01JB8Z…`. Prefixes make ids self-describing in logs and URLs.
@@ -27,3 +29,11 @@ export const ID_PREFIXES = {
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;
+
+/** A single-segment entity identifier, safe in URL paths and logs. */
+export const EntityId = z
+	.string()
+	.trim()
+	.min(1, 'ID is required')
+	.max(128)
+	.regex(/^[A-Za-z0-9_-]+$/, 'Invalid ID');

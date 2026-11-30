@@ -16,26 +16,44 @@ export const BackupStorage = z.object({
 
 export type BackupStorage = z.infer<typeof BackupStorage>;
 
-export const SaveBackupStorage = z.object({
-	endpoint: z
-		.url({ protocol: /^https?$/, message: 'Use the bucket service’s http(s) URL' })
-		.trim()
-		.transform((value) => value.replace(/\/+$/, '')),
-	region: z.string().trim().min(1).default('us-east-1'),
-	bucket: z
-		.string()
-		.trim()
-		.regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, 'Not a valid bucket name'),
-	prefix: z
-		.string()
-		.trim()
-		.transform((value) => value.replace(/^\/+|\/+$/g, ''))
-		.default(''),
-	accessKeyId: z.string().trim().min(1, 'Access key ID is required'),
-	/** Omit to keep the saved one. */
-	secretAccessKey: z.string().trim().min(1).optional(),
-	pathStyle: z.boolean().default(true)
-});
+export const BACKUP_KINDS = ['postgres', 'mysql', 'mongo', 'volume'] as const;
+export const BackupKind = z.enum(BACKUP_KINDS);
+export type BackupKind = z.infer<typeof BackupKind>;
+
+export const SaveBackupStorage = z
+	.object({
+		endpoint: z
+			.string()
+			.trim()
+			.max(512)
+			.pipe(z.url({ protocol: /^https?$/, message: 'Use the bucket service’s http(s) URL' }))
+			.transform((value) => value.replace(/\/+$/, '')),
+		region: z
+			.string()
+			.trim()
+			.min(1)
+			.max(64)
+			.regex(/^[a-z0-9-]+$/i, 'Not a valid region')
+			.default('us-east-1'),
+		bucket: z
+			.string()
+			.trim()
+			.regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, 'Not a valid bucket name'),
+		prefix: z
+			.string()
+			.trim()
+			.max(256)
+			.refine((value) => !/(^|\/)\.\.(\/|$)/.test(value) && !/[\0\r\n]/.test(value), {
+				message: "Folder prefix can't contain .."
+			})
+			.transform((value) => value.replace(/^\/+|\/+$/g, ''))
+			.default(''),
+		accessKeyId: z.string().trim().min(1, 'Access key ID is required').max(256),
+		/** Omit to keep the saved one. */
+		secretAccessKey: z.string().trim().min(1).max(256).optional(),
+		pathStyle: z.boolean().default(true)
+	})
+	.strict();
 
 export type SaveBackupStorage = z.input<typeof SaveBackupStorage>;
 
@@ -47,7 +65,7 @@ export const Volume = z.object({
 	serviceId: z.string(),
 	environmentId: z.string(),
 	/** What a backup contains: a native database dump, or an archive of the volume. */
-	backupKind: z.enum(['postgres', 'mysql', 'mongo', 'volume']),
+	backupKind: BackupKind,
 	backupSchedule: z.enum(BACKUP_SCHEDULES),
 	/** Scheduled backups kept; older ones are deleted from the bucket. */
 	backupRetention: z.number().int(),
@@ -63,7 +81,8 @@ export const UpdateVolume = z
 		backupSchedule: z.enum(BACKUP_SCHEDULES),
 		backupRetention: z.number().int().min(1).max(90)
 	})
-	.partial();
+	.partial()
+	.strict();
 
 export type UpdateVolume = z.infer<typeof UpdateVolume>;
 

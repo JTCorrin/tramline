@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { BackupKind } from './backups';
 import { ScanMode, ScanResult } from './scan';
+import { PRIVATE_CIDR } from './services';
 
 /**
  * Protocol between the control plane and node agents.
@@ -20,20 +22,36 @@ export const AGENT_PROTOCOL_VERSION = 1;
 export const AGENT_FEATURES = ['tunnel', 'tunnel-routes', 'self-update', 'files'] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
+/** Where other nodes reach a node's WireGuard mesh: `host:port` or `[ipv6]:port`, port 1–65535. */
+export const MESH_ENDPOINT = z
+	.string()
+	.trim()
+	.max(260)
+	.regex(/^(?:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[0-9a-fA-F:]+\]):(\d{1,5})$/, {
+		message: 'Use host:port, e.g. 203.0.113.7:51820'
+	})
+	.refine(
+		(value) => {
+			const port = Number(value.slice(value.lastIndexOf(':') + 1));
+			return port >= 1 && port <= 65535;
+		},
+		{ message: 'Port must be between 1 and 65535' }
+	);
+
 /** Sent when an agent starts, and whenever its environment changes. */
 export const AgentHello = z.object({
 	protocol: z.literal(AGENT_PROTOCOL_VERSION),
-	agentVersion: z.string(),
+	agentVersion: z.string().max(64),
 	/** From `AGENT_FEATURES`; strings, so a newer agent's features don't fail validation. */
 	features: z.array(z.string().max(64)).max(32).optional(),
-	hostname: z.string(),
-	os: z.string(),
-	arch: z.string(),
+	hostname: z.string().max(255),
+	os: z.string().max(64),
+	arch: z.string().max(32),
 	cpus: z.number().int().nonnegative(),
 	memoryMb: z.number().int().nonnegative(),
 	/** null when the Docker daemon is unreachable. */
-	docker: z.object({ version: z.string() }).nullable(),
-	dockerError: z.string().nullable().optional(),
+	docker: z.object({ version: z.string().max(64) }).nullable(),
+	dockerError: z.string().max(1024).nullable().optional(),
 	/**
 	 * The image the agent's container runs: the reference it was started from
 	 * (e.g. `ghcr.io/jtcorrin/tramline-agent:latest`) and its image ID. null
@@ -45,7 +63,7 @@ export const AgentHello = z.object({
 		.optional(),
 	/** NVIDIA GPUs the node has, from its driver; VRAM when known. */
 	gpus: z
-		.array(z.object({ model: z.string(), vramMb: z.number().int().nullable() }))
+		.array(z.object({ model: z.string().max(128), vramMb: z.number().int().nullable() }))
 		.max(64)
 		.optional(),
 	/**
@@ -61,7 +79,7 @@ export const AgentHello = z.object({
 	mesh: z
 		.object({
 			publicKey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
-			endpoint: z.string().nullable()
+			endpoint: MESH_ENDPOINT.nullable()
 		})
 		.nullable()
 		.optional()
@@ -111,11 +129,7 @@ export const DesiredContainer = z.object({
 	 * Private ranges (IPv4 CIDR) this container may reach despite containment,
 	 * e.g. a database on the LAN. Only sent when there are some.
 	 */
-	privateNetworks: z
-		.array(z.string().regex(/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/))
-		.min(1)
-		.max(50)
-		.optional(),
+	privateNetworks: z.array(PRIVATE_CIDR).min(1).max(50).optional(),
 	/**
 	 * Files written into the container before it starts, their references
 	 * resolved. Only sent when there are some.
@@ -176,7 +190,7 @@ export type DesiredScan = z.infer<typeof DesiredScan>;
  */
 export const DesiredBackup = z.object({
 	id: z.string(),
-	kind: z.enum(['postgres', 'mysql', 'mongo', 'volume']),
+	kind: BackupKind,
 	/** The running database container, for native dumps. */
 	container: z.string().nullable(),
 	volume: z.string(),
@@ -237,8 +251,8 @@ export const DesiredQuery = z.object({
 export type DesiredQuery = z.infer<typeof DesiredQuery>;
 
 export const QueryResult = z.discriminatedUnion('ok', [
-	z.object({ ok: z.literal(true), json: z.string() }),
-	z.object({ ok: z.literal(false), error: z.string() })
+	z.object({ ok: z.literal(true), json: z.string().max(2_000_000) }),
+	z.object({ ok: z.literal(false), error: z.string().max(2_000) })
 ]);
 
 export type QueryResult = z.infer<typeof QueryResult>;
@@ -487,18 +501,18 @@ export const SecurityCount = z.object({
 export type SecurityCount = z.infer<typeof SecurityCount>;
 
 export const AgentReport = z.object({
-	containers: z.array(ActualContainer),
-	builds: z.array(BuildReport).default([]),
-	backups: z.array(JobReport).default([]),
-	restores: z.array(JobReport).default([]),
-	drills: z.array(JobReport).default([]),
+	containers: z.array(ActualContainer).max(2000),
+	builds: z.array(BuildReport).max(500).default([]),
+	backups: z.array(JobReport).max(500).default([]),
+	restores: z.array(JobReport).max(500).default([]),
+	drills: z.array(JobReport).max(500).default([]),
 	/** How the latest agent update went; `detail` says what changed. */
 	agentUpdate: JobReport.nullable().optional(),
 	/** Volumes this node's agent manages that exist on the node; absent when Docker can't be asked. */
-	volumes: z.array(z.string()).optional(),
+	volumes: z.array(z.string().max(256)).max(2000).optional(),
 	/** The desired revision the agent last converged to. */
-	revision: z.string().nullable(),
-	dockerError: z.string().nullable().optional(),
+	revision: z.string().max(128).nullable(),
+	dockerError: z.string().max(1024).nullable().optional(),
 	/**
 	 * Whether service containers are contained: no metadata endpoint, LAN,
 	 * mesh, other environments or host ports. Absent from older agents.
@@ -515,11 +529,11 @@ export type AgentReport = z.infer<typeof AgentReport>;
 export type AgentReportInput = z.input<typeof AgentReport>;
 
 export const LogLine = z.object({
-	deploymentId: z.string(),
+	deploymentId: z.string().max(128),
 	/** ISO timestamp from Docker. */
-	ts: z.string(),
+	ts: z.string().max(64),
 	stream: z.enum(['stdout', 'stderr', 'build', 'system']),
-	line: z.string()
+	line: z.string().max(32_768)
 });
 
 export type LogLine = z.infer<typeof LogLine>;
@@ -693,11 +707,13 @@ export const NODE_NAME = z
 		message: 'Use lowercase letters, numbers and dashes'
 	});
 
-export const CreateJoinToken = z.object({
-	name: NODE_NAME,
-	/** Enroll it cordoned, to look it over before it takes deployments. */
-	cordoned: z.boolean().default(false)
-});
+export const CreateJoinToken = z
+	.object({
+		name: NODE_NAME,
+		/** Enroll it cordoned, to look it over before it takes deployments. */
+		cordoned: z.boolean().default(false)
+	})
+	.strict();
 export type CreateJoinToken = z.input<typeof CreateJoinToken>;
 
 /** A one-time token for enrolling a machine as a node. Shown once. */
@@ -715,17 +731,12 @@ export const UpdateNode = z
 		cordoned: z.boolean(),
 		edge: z.boolean(),
 		/** Where other nodes reach this one's mesh, `host:port` (UDP); null behind NAT. */
-		meshEndpoint: z
-			.string()
-			.trim()
-			.regex(/^[A-Za-z0-9.-]+:\d{1,5}$|^\[[0-9a-fA-F:]+\]:\d{1,5}$/, {
-				message: 'Use host:port, e.g. 203.0.113.7:51820'
-			})
-			.nullable(),
+		meshEndpoint: MESH_ENDPOINT.nullable(),
 		/** What the machine costs a month in US dollars; null goes back to the provider's price. */
 		monthlyCost: z.number().min(0).max(1_000_000).nullable()
 	})
-	.partial();
+	.partial()
+	.strict();
 export type UpdateNode = z.infer<typeof UpdateNode>;
 
 /** What draining did: deployments moved, and those that stay with their volume. */

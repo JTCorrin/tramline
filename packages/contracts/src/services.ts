@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 import { ScanMode } from './scan';
 
 export const SERVICE_KINDS = ['image', 'repo', 'database', 'empty'] as const;
@@ -38,25 +39,63 @@ const optionalText = z
 	.transform((v) => v || null)
 	.nullable();
 
+const hasTraversal = (value: string) => /(^|\/)\.\.(\/|$)/.test(value);
+const hasControlChars = (value: string) => /[\0\r\n]/.test(value);
+
 export const ServiceSource = z.discriminatedUnion('type', [
-	z.object({ type: z.literal('image'), image: z.string().trim().min(1, 'Image is required') }),
-	z.object({
-		type: z.literal('repo'),
-		repo: z.string().trim().min(1, 'Repository is required'),
-		branch: z.string().trim().min(1),
-		rootDirectory: z.string().trim().min(1),
-		/** GitHub App installation that grants access to a private repository. */
-		installationId: z.string().nullable().optional(),
-		/** Deploy every push to `branch` (default true). */
-		autoDeploy: z.boolean().optional()
-	})
+	z
+		.object({
+			type: z.literal('image'),
+			image: z
+				.string()
+				.trim()
+				.min(1, 'Image is required')
+				.max(512)
+				.regex(/^[^\s-][^\s]*$/, 'Enter a valid container image')
+		})
+		.strict(),
+	z
+		.object({
+			type: z.literal('repo'),
+			repo: z
+				.string()
+				.trim()
+				.min(1, 'Repository is required')
+				.max(512)
+				.pipe(
+					z.url({ protocol: /^https?$/, message: 'Use an http:// or https:// repository URL' })
+				),
+			branch: z
+				.string()
+				.trim()
+				.min(1)
+				.max(255)
+				.regex(/^(?!-)(?!.*\.\.)[^\s~^:?*[\]\\]+$/, 'Enter a valid branch or ref name'),
+			rootDirectory: z
+				.string()
+				.trim()
+				.min(1)
+				.max(500)
+				.refine((p) => !hasTraversal(p) && !hasControlChars(p), "A path can't contain .."),
+			/** GitHub App installation that grants access to a private repository. */
+			installationId: EntityId.nullable().optional(),
+			/** Deploy every push to `branch` (default true). */
+			autoDeploy: z.boolean().optional()
+		})
+		.strict()
 ]);
 
 export type ServiceSource = z.infer<typeof ServiceSource>;
 
+const dockerfilePath = optionalText.refine(
+	(value) =>
+		value === null || (!hasTraversal(value) && !hasControlChars(value) && !value.startsWith('-')),
+	"A Dockerfile path can't contain .. or start with -"
+);
+
 export const BuildConfig = z.object({
 	builder: z.enum(['railpack', 'dockerfile']),
-	dockerfilePath: optionalText,
+	dockerfilePath,
 	buildCommand: optionalText,
 	/** Vulnerability scanning of the image before it runs (built and pulled images alike). */
 	scan: ScanMode,
@@ -84,8 +123,8 @@ const filePath = z
 	.string()
 	.trim()
 	.max(500)
-	.regex(/^\/[^\0]*[^/]$/, 'Use an absolute path to a file, like /etc/app/config.yml')
-	.refine((path) => !/(^|\/)\.\.(\/|$)/.test(path), { message: "A path can't contain .." })
+	.regex(/^\/[^\0\r\n]*[^/]$/, 'Use an absolute path to a file, like /etc/app/config.yml')
+	.refine((path) => !hasTraversal(path), { message: "A path can't contain .." })
 	.refine((path) => !/^\/(proc|sys|dev)(\/|$)/.test(path), {
 		message: "Files can't go in /proc, /sys or /dev"
 	});
@@ -94,16 +133,23 @@ const filePath = z
  * A file written into the container before it starts. `${{ KEY }}` in its
  * content is the service's own variable KEY, resolved when it deploys.
  */
-export const ServiceFile = z.object({
-	path: filePath,
-	content: z.string().max(65_536, 'A file can be at most 64 KB')
-});
+export const ServiceFile = z
+	.object({
+		path: filePath,
+		content: z.string().max(65_536, 'A file can be at most 64 KB')
+	})
+	.strict();
 export type ServiceFile = z.infer<typeof ServiceFile>;
 
-export const DeployConfig = z.object({
+const healthcheckPath = optionalText.refine(
+	(value) => value === null || /^\/\S*$/.test(value),
+	'Use a path starting with /, like /health'
+);
+
+const DeployConfigShape = z.object({
 	startCommand: optionalText,
 	replicas: z.number().int().min(1).max(20),
-	healthcheckPath: optionalText,
+	healthcheckPath,
 	restartPolicy: z.enum(RESTART_POLICIES),
 	cronSchedule: optionalText,
 	/** Hard memory limit; null for no limit. */
@@ -123,7 +169,7 @@ export const DeployConfig = z.object({
 	/** Mount the container's root filesystem read-only (with a writable /tmp). */
 	readOnlyRootFilesystem: z.boolean(),
 	/** Run only on this node (its id); null lets the scheduler choose. */
-	node: z.string().nullable(),
+	node: EntityId.nullable(),
 	/**
 	 * May run on spot machines, which cost less but which the provider can
 	 * take back; it then moves elsewhere. Ignored for a service with a volume,
@@ -150,14 +196,75 @@ export const DeployConfig = z.object({
 		.optional()
 });
 
+function checkDeployInvariants(
+	deploy: {
+		memoryMb?: number | null;
+		memoryRequestMb?: number | null;
+		readOnlyRootFilesystem?: boolean;
+		files?: ServiceFile[];
+	},
+	ctx: z.RefinementCtx
+) {
+	if (
+		deploy.memoryMb != null &&
+		deploy.memoryRequestMb != null &&
+		deploy.memoryRequestMb > deploy.memoryMb
+	) {
+		ctx.addIssue({
+			code: 'custom',
+			path: ['memoryRequestMb'],
+			message: 'Memory request cannot exceed the memory limit'
+		});
+	}
+	if (deploy.readOnlyRootFilesystem && deploy.files?.length) {
+		ctx.addIssue({
+			code: 'custom',
+			path: ['files'],
+			message: "Config files can't be used with a read-only root filesystem"
+		});
+	}
+}
+
+export const DeployConfig = DeployConfigShape.superRefine(checkDeployInvariants);
+
+function ipv4Range(cidr: string): [number, number] {
+	const [ip, prefixStr] = cidr.split('/');
+	const octets = ip!.split('.').map(Number);
+	const address = ((octets[0]! << 24) | (octets[1]! << 16) | (octets[2]! << 8) | octets[3]!) >>> 0;
+	const prefix = prefixStr === undefined ? 32 : Number(prefixStr);
+	const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+	const start = (address & mask) >>> 0;
+	const end = (start | (~mask >>> 0)) >>> 0;
+	return [start, end];
+}
+
+const overlaps = (a: [number, number], b: [number, number]) => a[0] <= b[1] && b[0] <= a[1];
+
+const METADATA_RANGES: [number, number][] = [
+	ipv4Range('169.254.0.0/16'),
+	ipv4Range('168.63.129.16/32')
+];
+const HOST_LOCAL_RANGES: [number, number][] = [ipv4Range('127.0.0.0/8'), ipv4Range('0.0.0.0/8')];
+
 /** An IPv4 address or block a service may reach past containment, e.g. 192.168.1.20 or 10.0.5.0/24. */
 export const PRIVATE_CIDR = z
 	.string()
 	.trim()
 	.pipe(z.union([z.ipv4(), z.cidrv4()]))
-	.refine((cidr) => !cidr.startsWith('169.254.') && !cidr.startsWith('168.63.129.16'), {
-		message: "The cloud metadata endpoint can't be opened"
-	});
+	.refine(
+		(cidr) => {
+			const range = ipv4Range(cidr);
+			return !METADATA_RANGES.some((blocked) => overlaps(range, blocked));
+		},
+		{ message: "The cloud metadata endpoint can't be opened" }
+	)
+	.refine(
+		(cidr) => {
+			const range = ipv4Range(cidr);
+			return !HOST_LOCAL_RANGES.some((blocked) => overlaps(range, blocked));
+		},
+		{ message: "Loopback and unspecified ranges can't be opened" }
+	);
 
 /** An IPv4 or IPv6 address or CIDR block, e.g. 203.0.113.7 or 198.51.100.0/24. */
 export const CIDR = z
@@ -188,10 +295,16 @@ export const NetworkingConfig = z.object({
 const mountPath = z
 	.string()
 	.trim()
-	.regex(/^\/[^\0]*$/, 'Use an absolute path, like /data')
-	.refine((path) => !['/', '/proc', '/sys', '/dev'].includes(path.replace(/\/+$/, '') || '/'), {
-		message: 'Choose a directory for the data, like /data'
-	})
+	.max(500)
+	.regex(/^\/[^\0\r\n]*$/, 'Use an absolute path, like /data')
+	.refine((path) => !hasTraversal(path), { message: "A path can't contain .." })
+	.refine(
+		(path) => {
+			const norm = path.replace(/\/+$/, '') || '/';
+			return norm !== '/' && !/^\/(proc|sys|dev)(\/|$)/.test(norm);
+		},
+		{ message: 'Choose a directory for the data, like /data' }
+	)
 	.nullable();
 
 /**
@@ -211,13 +324,15 @@ export const ServiceConfig = z.object({
 export type ServiceConfig = z.infer<typeof ServiceConfig>;
 
 /** A partial update to a service's configuration. Sections merge shallowly. */
-export const ServiceConfigPatch = z.object({
-	source: ServiceSource.nullable().optional(),
-	build: BuildConfig.partial().optional(),
-	deploy: DeployConfig.partial().optional(),
-	networking: NetworkingConfig.partial().optional(),
-	volume: VolumeConfig.partial().optional()
-});
+export const ServiceConfigPatch = z
+	.object({
+		source: ServiceSource.nullable().optional(),
+		build: BuildConfig.partial().strict().optional(),
+		deploy: DeployConfigShape.partial().strict().superRefine(checkDeployInvariants).optional(),
+		networking: NetworkingConfig.partial().strict().optional(),
+		volume: VolumeConfig.partial().strict().optional()
+	})
+	.strict();
 
 export type ServiceConfigPatch = z.infer<typeof ServiceConfigPatch>;
 
@@ -277,22 +392,25 @@ export type ServiceConfigView = z.infer<typeof ServiceConfigView>;
 
 // ---- create / update -----------------------------------------------------------
 
-export const CreateService = z.object({
-	projectId: z.string(),
-	kind: z.enum(SERVICE_KINDS),
-	/** Defaults to a name derived from the source. */
-	name: serviceName.optional(),
-	source: ServiceSource.optional(),
-	/** Required when kind is `database`. */
-	engine: z.enum(DATABASE_ENGINES).optional(),
-	position: Position.optional()
-});
+export const CreateService = z
+	.object({
+		projectId: EntityId,
+		kind: z.enum(SERVICE_KINDS),
+		/** Defaults to a name derived from the source. */
+		name: serviceName.optional(),
+		source: ServiceSource.optional(),
+		/** Required when kind is `database`. */
+		engine: z.enum(DATABASE_ENGINES).optional(),
+		position: Position.optional()
+	})
+	.strict();
 
 export type CreateService = z.infer<typeof CreateService>;
 
 export const UpdateService = z
-	.object({ name: serviceName, position: Position, icon: z.string().nullable() })
-	.partial();
+	.object({ name: serviceName, position: Position, icon: z.string().trim().max(64).nullable() })
+	.partial()
+	.strict();
 
 export type UpdateService = z.infer<typeof UpdateService>;
 

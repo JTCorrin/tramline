@@ -5,15 +5,25 @@ import {
 	Hostname,
 	SaveBackupStorage,
 	VolumeConfig,
+	CreateApiToken,
+	CreateOidcTrust,
 	CreateProject,
 	CreatePublicTunnel,
 	CreateService,
 	DEFAULT_SERVICE_CONFIG,
+	EntityId,
+	InstallTemplate,
 	ListCloudflareZones,
+	MAX_SCAN_FINDINGS,
+	MESH_ENDPOINT,
+	ScanResult,
 	ServiceConfigPatch,
 	ServiceFile,
+	ServiceSource,
 	Template,
 	StageVariables,
+	UpdateNode,
+	UpdateNodePool,
 	UpdateProject,
 	UpdatePublicTunnel,
 	Variable,
@@ -186,15 +196,27 @@ describe('private networks a service may reach', () => {
 	it.each(['192.168.1.20', '10.0.5.0/24', ' 172.16.0.0/12 '])('accepts %s', (value) => {
 		expect(PRIVATE_CIDR.parse(value)).toBe(value.trim());
 	});
-	it.each(['169.254.169.254', '169.254.0.0/16', '168.63.129.16', 'fd00:ec2::254', '10.0.0.0/33'])(
-		'refuses %s',
-		(value) => {
-			expect(PRIVATE_CIDR.safeParse(value).success).toBe(false);
-			expect(
-				ServiceConfigPatch.safeParse({ networking: { privateNetworks: [value] } }).success
-			).toBe(false);
-		}
-	);
+	it.each([
+		'169.254.169.254',
+		'169.254.0.0/16',
+		'168.63.129.16',
+		'0.0.0.0/0',
+		'128.0.0.0/1',
+		'169.0.0.0/8',
+		'169.252.0.0/14',
+		'168.63.129.0/24',
+		'168.0.0.0/8',
+		'127.0.0.1',
+		'127.0.0.0/8',
+		'0.0.0.0/8',
+		'fd00:ec2::254',
+		'10.0.0.0/33'
+	])('refuses %s', (value) => {
+		expect(PRIVATE_CIDR.safeParse(value).success).toBe(false);
+		expect(ServiceConfigPatch.safeParse({ networking: { privateNetworks: [value] } }).success).toBe(
+			false
+		);
+	});
 });
 
 describe('TCP allowlist addresses', () => {
@@ -332,5 +354,112 @@ describe('templates', () => {
 		).toBe(false);
 		expect(Template.safeParse({ ...base, id: 'Not An Id' }).success).toBe(false);
 		expect(Template.safeParse({ ...base, services: [] }).success).toBe(false);
+		expect(Template.safeParse({ ...base, docsUrl: 'javascript:alert(1)' }).success).toBe(false);
+		expect(Template.safeParse({ ...base, docsUrl: 'https://docs.example.com' }).success).toBe(true);
+	});
+});
+
+describe('contract hardening', () => {
+	it('validates single-segment entity IDs', () => {
+		expect(EntityId.safeParse('prj_01JB8Z').success).toBe(true);
+		expect(EntityId.safeParse('../tokens').success).toBe(false);
+		expect(EntityId.safeParse('id?foo=bar').success).toBe(false);
+		expect(EntityId.safeParse('id#frag').success).toBe(false);
+	});
+
+	it('restricts ServiceSource, dockerfilePath, and mountPath against traversal and flag injection', () => {
+		const repo = (overrides: Record<string, unknown>) =>
+			ServiceSource.safeParse({
+				type: 'repo',
+				repo: 'https://github.com/acme/api',
+				branch: 'main',
+				rootDirectory: '/',
+				...overrides
+			});
+		expect(repo({}).success).toBe(true);
+		expect(repo({ repo: 'file:///etc/passwd' }).success).toBe(false);
+		expect(repo({ repo: 'ext::sh -c id' }).success).toBe(false);
+		expect(repo({ branch: '--upload-pack=sh' }).success).toBe(false);
+		expect(repo({ branch: 'a..b' }).success).toBe(false);
+		expect(repo({ rootDirectory: '../../etc' }).success).toBe(false);
+		expect(ServiceSource.safeParse({ type: 'image', image: '--flag' }).success).toBe(false);
+		expect(
+			ServiceConfigPatch.safeParse({ build: { dockerfilePath: '../../etc/passwd' } }).success
+		).toBe(false);
+		expect(ServiceConfigPatch.safeParse({ build: { dockerfilePath: '-f' } }).success).toBe(false);
+		expect(VolumeConfig.safeParse({ mountPath: '/proc/self' }).success).toBe(false);
+		expect(VolumeConfig.safeParse({ mountPath: '/dev/shm' }).success).toBe(false);
+		expect(VolumeConfig.safeParse({ mountPath: '/data/../../etc' }).success).toBe(false);
+		expect(ServiceFile.safeParse({ path: '/etc/a\nb', content: 'x' }).success).toBe(false);
+	});
+
+	it('enforces DeployConfig invariants and strict write schemas', () => {
+		expect(
+			ServiceConfigPatch.safeParse({ deploy: { memoryMb: 256, memoryRequestMb: 512 } }).success
+		).toBe(false);
+		expect(
+			ServiceConfigPatch.safeParse({
+				deploy: { readOnlyRootFilesystem: true, files: [{ path: '/a', content: 'x' }] }
+			}).success
+		).toBe(false);
+		expect(ServiceConfigPatch.safeParse({ deploy: { healthcheckPath: 'health' } }).success).toBe(
+			false
+		);
+		expect(ServiceConfigPatch.safeParse({ deploy: { healthcheckPath: '/health' } }).success).toBe(
+			true
+		);
+		// strict schemas reject unknown fields instead of silently stripping them
+		expect(ServiceConfigPatch.safeParse({ deploy: { readOnlyRootFs: true } }).success).toBe(false);
+		expect(UpdateNode.safeParse({ unknownField: true }).success).toBe(false);
+	});
+
+	it('validates mesh endpoints, pools, tokens, OIDC, origins, and scan bounds', () => {
+		expect(MESH_ENDPOINT.safeParse('203.0.113.7:51820').success).toBe(true);
+		expect(MESH_ENDPOINT.safeParse('[2001:db8::1]:51820').success).toBe(true);
+		expect(MESH_ENDPOINT.safeParse('203.0.113.7:0').success).toBe(false);
+		expect(MESH_ENDPOINT.safeParse('203.0.113.7:65536').success).toBe(false);
+		expect(MESH_ENDPOINT.safeParse('-flag.example:51820').success).toBe(false);
+
+		expect(UpdateNodePool.safeParse({ minNodes: 5, maxNodes: 2 }).success).toBe(false);
+		expect(UpdateNodePool.safeParse({ minNodes: 2, maxNodes: 5 }).success).toBe(true);
+		expect(
+			CreateOidcTrust.safeParse({
+				repository: '../evil',
+				refPattern: null,
+				environment: null,
+				scopes: ['read']
+			}).success
+		).toBe(false);
+		expect(
+			CreateApiToken.safeParse({
+				name: 'ci',
+				scopes: ['read', 'write', 'deploy', 'read'],
+				expiresInDays: 30
+			}).success
+		).toBe(false);
+		expect(
+			UpdatePublicTunnel.safeParse({ originUrl: 'http://user:pass@localhost:3000' }).success
+		).toBe(false);
+		expect(InstallTemplate.safeParse({ template: '../evil' }).success).toBe(false);
+
+		const finding = {
+			id: 'CVE-2026-0001',
+			severity: 'high' as const,
+			package: 'openssl',
+			installed: '1.0',
+			fixed: '1.1',
+			title: null
+		};
+		expect(
+			ScanResult.safeParse({
+				scanner: 'Trivy',
+				outcome: 'warned',
+				counts: { critical: 0, high: 51, medium: 0, low: 0, unknown: 0 },
+				fixableCritical: 0,
+				findings: Array.from({ length: MAX_SCAN_FINDINGS + 1 }, () => finding),
+				error: null,
+				scannedAt: new Date().toISOString()
+			}).success
+		).toBe(false);
 	});
 });

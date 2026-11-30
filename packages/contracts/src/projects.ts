@@ -14,10 +14,12 @@ export type Project = z.infer<typeof Project>;
 const name = z.string().trim().min(1, 'Name is required').max(64, 'Name is too long');
 const description = z.string().trim().max(280, 'Description is too long');
 
-export const CreateProject = z.object({
-	name,
-	description: description.optional()
-});
+export const CreateProject = z
+	.object({
+		name,
+		description: description.optional()
+	})
+	.strict();
 
 export type CreateProject = z.infer<typeof CreateProject>;
 
@@ -26,6 +28,7 @@ export const UpdateProject = z
 		name,
 		description: description.nullable()
 	})
-	.partial();
+	.partial()
+	.strict();
 
 export type UpdateProject = z.infer<typeof UpdateProject>;

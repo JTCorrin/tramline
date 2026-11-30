@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 
 /** A hostname: lowercase labels of letters, digits and hyphens, with a dot. */
 export const Hostname = z
@@ -44,12 +45,14 @@ export const CustomDomain = z.object({
 
 export type CustomDomain = z.infer<typeof CustomDomain>;
 
-export const AddCustomDomain = z.object({
-	serviceId: z.string(),
-	environmentId: z.string(),
-	hostname: Hostname,
-	route: CustomDomainRoute.default('direct')
-});
+export const AddCustomDomain = z
+	.object({
+		serviceId: EntityId,
+		environmentId: EntityId,
+		hostname: Hostname,
+		route: CustomDomainRoute.default('direct')
+	})
+	.strict();
 
 export type AddCustomDomain = z.input<typeof AddCustomDomain>;
 

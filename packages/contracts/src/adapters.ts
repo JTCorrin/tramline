@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { NODE_NAME } from './agent';
+import { EntityId } from './ids';
 import { GpuRequest } from './services';
 
 /**
@@ -56,18 +57,23 @@ export const AdapterAccount = z.object({
 });
 export type AdapterAccount = z.infer<typeof AdapterAccount>;
 
-const CredentialInput = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
+const CredentialInput = z
+	.record(z.string().max(64), z.union([z.string().max(16_384), z.number(), z.boolean()]))
+	.refine((r) => Object.keys(r).length <= 32, 'Too many credential fields');
 
-export const CreateAdapterAccount = z.object({
-	adapter: z.string().min(1),
-	name: z.string().trim().min(1).max(60),
-	credentials: CredentialInput
-});
+export const CreateAdapterAccount = z
+	.object({
+		adapter: z.string().trim().min(1).max(32),
+		name: z.string().trim().min(1).max(60),
+		credentials: CredentialInput
+	})
+	.strict();
 export type CreateAdapterAccount = z.infer<typeof CreateAdapterAccount>;
 
 export const UpdateAdapterAccount = z
 	.object({ name: z.string().trim().min(1).max(60), credentials: CredentialInput })
-	.partial();
+	.partial()
+	.strict();
 export type UpdateAdapterAccount = z.infer<typeof UpdateAdapterAccount>;
 
 export const AdapterRegion = z.object({ id: z.string(), name: z.string() });
@@ -90,15 +96,17 @@ export const AdapterOffer = z.object({
 });
 export type AdapterOffer = z.infer<typeof AdapterOffer>;
 
-export const ProvisionNode = z.object({
-	account: z.string().min(1),
-	name: NODE_NAME,
-	region: z.string().min(1),
-	offer: z.string().min(1),
-	cordoned: z.boolean().default(false),
-	/** A spot machine, at the size's spot price; only on accounts whose provider makes them. */
-	spot: z.boolean().default(false)
-});
+export const ProvisionNode = z
+	.object({
+		account: EntityId,
+		name: NODE_NAME,
+		region: z.string().trim().min(1).max(64),
+		offer: z.string().trim().min(1).max(128),
+		cordoned: z.boolean().default(false),
+		/** A spot machine, at the size's spot price; only on accounts whose provider makes them. */
+		spot: z.boolean().default(false)
+	})
+	.strict();
 export type ProvisionNode = z.input<typeof ProvisionNode>;
 
 /** A machine an adapter created that hasn't enrolled, or never did. */
@@ -135,22 +143,24 @@ export const ProviderNodeCreated = z.object({
 export type ProviderNodeCreated = z.infer<typeof ProviderNodeCreated>;
 
 /** What a workload needs, to see where it could run and what that costs. */
-export const PlacementRequest = z.object({
-	vcpus: z.number().positive().max(512),
-	memoryMb: z.number().int().min(64).max(4_194_304),
-	/** Any architecture when absent. */
-	arch: z.enum(['amd64', 'arm64']).optional(),
-	gpus: GpuRequest.nullable().default(null),
-	/** Rank by spot prices where there are any: cheaper, but the provider may take the machine back. */
-	spot: z.boolean().default(false),
-	/** GB a month it sends out to the internet, priced at each provider's egress rate. */
-	egressGb: z.number().min(0).max(10_000_000).default(0),
-	/** Regions to price now, besides the ones already kept. */
-	regions: z
-		.array(z.object({ account: z.string().min(1), region: z.string().min(1).max(64) }))
-		.max(20)
-		.default([])
-});
+export const PlacementRequest = z
+	.object({
+		vcpus: z.number().positive().max(512),
+		memoryMb: z.number().int().min(64).max(4_194_304),
+		/** Any architecture when absent. */
+		arch: z.enum(['amd64', 'arm64']).optional(),
+		gpus: GpuRequest.nullable().default(null),
+		/** Rank by spot prices where there are any: cheaper, but the provider may take the machine back. */
+		spot: z.boolean().default(false),
+		/** GB a month it sends out to the internet, priced at each provider's egress rate. */
+		egressGb: z.number().min(0).max(10_000_000).default(0),
+		/** Regions to price now, besides the ones already kept. */
+		regions: z
+			.array(z.object({ account: EntityId, region: z.string().trim().min(1).max(64) }).strict())
+			.max(20)
+			.default([])
+	})
+	.strict();
 export type PlacementRequest = z.input<typeof PlacementRequest>;
 
 /** Where a workload could run: free room on nodes first, then machine sizes, cheapest first. */

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 
 /**
  * Node pools: machines Tramline creates and destroys by itself. A pool is an
@@ -79,23 +80,31 @@ export type NodePool = z.infer<typeof NodePool>;
 export const CreateNodePool = z
 	.object({
 		name: POOL_NAME,
-		account: z.string().min(1),
-		region: z.string().min(1),
-		offer: z.string().min(1),
-		environmentId: z.string().nullable().default(null),
+		account: EntityId,
+		region: z.string().trim().min(1).max(64),
+		offer: z.string().trim().min(1).max(128),
+		environmentId: EntityId.nullable().default(null),
 		minNodes: limits.minNodes.default(0),
 		maxNodes: limits.maxNodes.default(3),
 		idleMinutes: limits.idleMinutes.default(15),
 		monthlyCap: limits.monthlyCap.default(null),
 		spot: z.boolean().default(false)
 	})
+	.strict()
 	.refine((p) => p.minNodes <= p.maxNodes, {
 		message: 'The minimum is more than the maximum',
 		path: ['minNodes']
 	});
 export type CreateNodePool = z.input<typeof CreateNodePool>;
 
-export const UpdateNodePool = z.object(limits).partial();
+export const UpdateNodePool = z
+	.object(limits)
+	.partial()
+	.strict()
+	.refine((p) => p.minNodes === undefined || p.maxNodes === undefined || p.minNodes <= p.maxNodes, {
+		message: 'The minimum is more than the maximum',
+		path: ['minNodes']
+	});
 export type UpdateNodePool = z.infer<typeof UpdateNodePool>;
 
 /** A machine an account's provider runs, carrying Tramline's tag, that no node or pending machine accounts for. */

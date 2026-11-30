@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 import { DATABASE_ENGINES, ServiceConfigPatch } from './services';
 import { VariableKey } from './variables';
 
@@ -84,7 +85,10 @@ export const Template = z
 		description: z.string().max(2000),
 		icon: z.string().max(40),
 		tags: z.array(z.string().max(30)).max(8).default([]),
-		docsUrl: z.url().optional(),
+		docsUrl: z
+			.url({ protocol: /^https?$/ })
+			.max(512)
+			.optional(),
 		questions: z.array(TemplateQuestion).max(10).default([]),
 		services: z.array(TemplateService).min(1).max(20),
 		/** What to know once it's added, e.g. where Studio is. Shown after install. */
@@ -133,17 +137,22 @@ export const TemplateSummary = z.object({
 });
 export type TemplateSummary = z.infer<typeof TemplateSummary>;
 
-export const InstallTemplate = z.object({
-	template: z.string().min(1),
-	/** Answers to its questions, by key. */
-	answers: z.record(z.string(), z.string().max(500)).default({}),
-	/** Where on the canvas its first service goes. */
-	position: z.object({ x: z.number(), y: z.number() }).optional(),
-	/** Run all its services on this node (its id); null lets Tramline choose one with room for each. */
-	node: z.string().nullable().default(null),
-	/** Deploy it in this environment straight away, instead of leaving it staged. */
-	deploy: z.string().nullable().default(null)
-});
+export const InstallTemplate = z
+	.object({
+		template: KEY,
+		/** Answers to its questions, by key. */
+		answers: z
+			.record(z.string().max(128), z.string().max(500))
+			.refine((r) => Object.keys(r).length <= 50, 'Too many answers')
+			.default({}),
+		/** Where on the canvas its first service goes. */
+		position: z.object({ x: z.number(), y: z.number() }).optional(),
+		/** Run all its services on this node (its id); null lets Tramline choose one with room for each. */
+		node: EntityId.nullable().default(null),
+		/** Deploy it in this environment straight away, instead of leaving it staged. */
+		deploy: EntityId.nullable().default(null)
+	})
+	.strict();
 export type InstallTemplate = z.input<typeof InstallTemplate>;
 
 export const InstalledTemplate = z.object({

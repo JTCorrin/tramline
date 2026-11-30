@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 
 /**
  * Public access: the address nodes elsewhere use to reach this install. It
@@ -26,7 +27,7 @@ export const PublicTunnel = z.object({
 	status: TunnelStatus,
 	/** Why the chosen node won't run the connector (its agent is too old, or it's offline). */
 	connectorProblem: z.string().nullable(),
-	createdAt: z.string()
+	createdAt: z.iso.datetime()
 });
 export type PublicTunnel = z.infer<typeof PublicTunnel>;
 
@@ -57,7 +58,7 @@ const ApiToken = z
 			.regex(/^[A-Za-z0-9_-]+$/, 'An API token is only letters, digits, - and _')
 	);
 
-export const ListCloudflareZones = z.object({ apiToken: ApiToken });
+export const ListCloudflareZones = z.object({ apiToken: ApiToken }).strict();
 export type ListCloudflareZones = z.infer<typeof ListCloudflareZones>;
 
 export const CloudflareZone = z.object({
@@ -71,35 +72,50 @@ export type CloudflareZone = z.infer<typeof CloudflareZone>;
 const OriginUrl = z
 	.string()
 	.trim()
+	.max(512)
 	.pipe(z.url({ protocol: /^https?$/, error: 'Use an http:// or https:// address' }))
+	.refine(
+		(url) => {
+			const parsed = new URL(url);
+			return !parsed.username && !parsed.password;
+		},
+		{ message: "Origin URL can't include credentials" }
+	)
 	.transform((url) => url.replace(/\/$/, ''));
 
-export const CreatePublicTunnel = z.object({
-	apiToken: ApiToken,
-	zoneId: z.string().min(1),
-	/** A name under the zone, e.g. `tramline` for tramline.example.com; empty for the zone itself. */
-	subdomain: z
-		.string()
-		.trim()
-		.toLowerCase()
-		// a hostname's length cap, checked before the pattern ever runs
-		.max(200, 'That name is too long')
-		.pipe(
-			z
-				.string()
-				.regex(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$|^$/, {
-					message: 'Use letters, digits, hyphens and dots'
-				})
-		),
-	originUrl: OriginUrl,
-	nodeId: z.string().nullable()
-});
+export const CreatePublicTunnel = z
+	.object({
+		apiToken: ApiToken,
+		zoneId: EntityId,
+		/** A name under the zone, e.g. `tramline` for tramline.example.com; empty for the zone itself. */
+		subdomain: z
+			.string()
+			.trim()
+			.toLowerCase()
+			// a hostname's length cap, checked before the pattern ever runs
+			.max(200, 'That name is too long')
+			.pipe(
+				z
+					.string()
+					.regex(
+						/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$|^$/,
+						{
+							message: 'Use letters, digits, hyphens and dots'
+						}
+					)
+			),
+		originUrl: OriginUrl,
+		nodeId: EntityId.nullable()
+	})
+	.strict();
 export type CreatePublicTunnel = z.infer<typeof CreatePublicTunnel>;
 
-export const UpdatePublicTunnel = z.object({
-	originUrl: OriginUrl.optional(),
-	nodeId: z.string().nullable().optional()
-});
+export const UpdatePublicTunnel = z
+	.object({
+		originUrl: OriginUrl.optional(),
+		nodeId: EntityId.nullable().optional()
+	})
+	.strict();
 export type UpdatePublicTunnel = z.infer<typeof UpdatePublicTunnel>;
 
 /** For running the connector by hand: the only place the tunnel token is shown. */

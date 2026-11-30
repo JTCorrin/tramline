@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EntityId } from './ids';
 
 export const VARIABLE_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -20,17 +21,22 @@ export const VariableKey = z
 	.regex(VARIABLE_KEY, 'Keys use letters, numbers and underscores, and cannot start with a number')
 	.max(128);
 
-export const StageVariables = z.object({
-	environmentId: z.string(),
-	/** Omit (or null) for the environment's shared variables. */
-	serviceId: z.string().nullable().optional(),
-	set: z.record(VariableKey, z.string().max(32_768)).default({}),
-	unset: z.array(VariableKey).default([]),
-	/** Keys to seal. Takes effect immediately and cannot be undone. */
-	seal: z.array(VariableKey).default([]),
-	/** Keys whose staged removal should be cancelled. */
-	restore: z.array(VariableKey).default([])
-});
+export const StageVariables = z
+	.object({
+		environmentId: EntityId,
+		/** Omit (or null) for the environment's shared variables. */
+		serviceId: EntityId.nullable().optional(),
+		set: z
+			.record(VariableKey, z.string().max(32_768))
+			.refine((r) => Object.keys(r).length <= 200, 'At most 200 variables at once')
+			.default({}),
+		unset: z.array(VariableKey).max(200).default([]),
+		/** Keys to seal. Takes effect immediately and cannot be undone. */
+		seal: z.array(VariableKey).max(200).default([]),
+		/** Keys whose staged removal should be cancelled. */
+		restore: z.array(VariableKey).max(200).default([])
+	})
+	.strict();
 
 export type StageVariables = z.input<typeof StageVariables>;
 

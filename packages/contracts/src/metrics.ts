@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SecurityKind } from './agent';
 
 /**
  * Resource metrics. Agents sample their node and its workloads every few
@@ -115,7 +116,7 @@ export const SecurityEvent = z.object({
 	deploymentId: z.string(),
 	nodeId: z.string().nullable(),
 	nodeName: z.string().nullable(),
-	kind: z.enum(['metadata', 'private', 'host', 'scan']),
+	kind: SecurityKind,
 	count: z.number().int(),
 	/** The start of the minute. */
 	at: z.iso.datetime()

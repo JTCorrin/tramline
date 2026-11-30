@@ -26,12 +26,14 @@ export const ApiToken = z.object({
 
 export type ApiToken = z.infer<typeof ApiToken>;
 
-export const CreateApiToken = z.object({
-	name: z.string().trim().min(1, 'Name is required').max(60),
-	scopes: z.array(TokenScope).min(1, 'Choose at least one scope'),
-	/** Days until it expires; null never expires. */
-	expiresInDays: z.number().int().min(1).max(365).nullable()
-});
+export const CreateApiToken = z
+	.object({
+		name: z.string().trim().min(1, 'Name is required').max(60),
+		scopes: z.array(TokenScope).min(1, 'Choose at least one scope').max(TOKEN_SCOPES.length),
+		/** Days until it expires; null never expires. */
+		expiresInDays: z.number().int().min(1).max(365).nullable()
+	})
+	.strict();
 
 export type CreateApiToken = z.infer<typeof CreateApiToken>;
 
@@ -75,20 +77,27 @@ export const OidcTrust = z.object({
 
 export type OidcTrust = z.infer<typeof OidcTrust>;
 
-export const CreateOidcTrust = z.object({
-	repository: z
-		.string()
-		.trim()
-		.toLowerCase()
-		.regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/, 'Use owner/repository'),
-	refPattern: z
-		.string()
-		.trim()
-		.regex(/^refs\/(heads|tags|pull)\/\S+$/, 'Use a full ref, like refs/heads/main')
-		.nullable(),
-	environment: z.string().trim().min(1).max(255).nullable(),
-	scopes: z.array(TokenScope).min(1, 'Choose at least one scope')
-});
+export const CreateOidcTrust = z
+	.object({
+		repository: z
+			.string()
+			.trim()
+			.toLowerCase()
+			.max(200)
+			.regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/, 'Use owner/repository')
+			.refine((value) => !value.split('/').some((part) => part === '.' || part === '..'), {
+				message: 'Use owner/repository'
+			}),
+		refPattern: z
+			.string()
+			.trim()
+			.max(256)
+			.regex(/^refs\/(heads|tags|pull)\/\S+$/, 'Use a full ref, like refs/heads/main')
+			.nullable(),
+		environment: z.string().trim().min(1).max(255).nullable(),
+		scopes: z.array(TokenScope).min(1, 'Choose at least one scope').max(TOKEN_SCOPES.length)
+	})
+	.strict();
 
 export type CreateOidcTrust = z.infer<typeof CreateOidcTrust>;
 
