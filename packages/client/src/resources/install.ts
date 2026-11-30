@@ -1,4 +1,4 @@
-import type { Http } from '../http';
+import { seg, type Http } from '../http';
 
 export interface InstallAdmin {
 	userId: string;
@@ -12,5 +12,5 @@ export const install = (http: Http) => ({
 	claim: (token: string) => http.post<void>('/install/claim', { token }),
 	admins: () => http.get<InstallAdmin[]>('/install/admins'),
 	grant: (email: string) => http.post<InstallAdmin[]>('/install/admins', { email }),
-	revoke: (userId: string) => http.delete<InstallAdmin[]>(`/install/admins/${userId}`)
+	revoke: (userId: string) => http.delete<InstallAdmin[]>(`/install/admins/${seg(userId)}`)
 });

@@ -91,4 +91,29 @@ describe('nested resources', () => {
 			'POST /api/v1/environments/env_1/deploy'
 		]);
 	});
+
+	it('encodes path parameters and rejects dot-traversal or invalid tokens/JSON', async () => {
+		const fetch = mockFetch(200, {});
+		const client = createClient({ baseUrl: '/api/v1///', fetch });
+
+		await client.environments.canvas('../tokens#');
+		await client.deployments.logs('../audit-log?x=1');
+		expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+			'/api/v1/environments/..%2Ftokens%23/canvas',
+			'/api/v1/deployments/..%2Faudit-log%3Fx%3D1/logs?format=json&tail=200'
+		]);
+
+		expect(() => client.environments.canvas('..')).toThrow(ApiError);
+		expect(() => client.environments.canvas('')).toThrow(ApiError);
+		expect(() => createClient({ baseUrl: '/api/v1', token: 'bad\r\ntoken' })).toThrow(ApiError);
+
+		const htmlClient = createClient({
+			baseUrl: '/api/v1',
+			fetch: async () => new Response('<html>not json</html>', { status: 200 })
+		});
+		await expect(htmlClient.projects.getAll()).rejects.toMatchObject({
+			status: 200,
+			code: 'internal'
+		});
+	});
 });

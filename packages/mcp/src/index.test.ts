@@ -74,6 +74,7 @@ describe('Tramline MCP server', () => {
 			'set_variables',
 			'update_service_config'
 		]);
+		expect(byName.add_template!.annotations).toMatchObject({ destructiveHint: true });
 		expect(byName.deploy!.annotations).toMatchObject({ destructiveHint: true });
 		expect(byName.discard_changes!.annotations).toMatchObject({ destructiveHint: true });
 		expect(byName.list_projects!.annotations).toMatchObject({ readOnlyHint: true });
@@ -322,5 +323,21 @@ describe('Tramline MCP server', () => {
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { result: { serverInfo: { name: string } } };
 		expect(body.result.serverInfo.name).toBe('tramline');
+	});
+
+	it('blocks path traversal IDs on tools, resources, and prompts', async () => {
+		const { mcp, call, seen } = await connect();
+		const res = await call('get_canvas', { environmentId: '../tokens#' });
+		expect(res.isError).toBe(true);
+		await expect(
+			mcp.readResource({ uri: 'tramline://environment/..%2Ftokens/canvas' })
+		).rejects.toThrow(/Invalid environmentId/);
+		await expect(
+			mcp.getPrompt({
+				name: 'deploy_repo_with_postgres',
+				arguments: { projectId: 'prj_1', repo: 'file:///etc/passwd' }
+			})
+		).rejects.toThrow();
+		expect(seen).toEqual([]);
 	});
 });

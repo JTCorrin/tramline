@@ -1,4 +1,4 @@
-import type { Http, Query } from './http';
+import { seg, type Http, type Query } from './http';
 
 export interface Resource<T, Create, Update, ListQuery extends Query | void = void> {
 	getAll(query?: ListQuery): Promise<T[]>;
@@ -17,9 +17,9 @@ export function defineResource<T, Create, Update, ListQuery extends Query | void
 ) {
 	return (http: Http): Resource<T, Create, Update, ListQuery> => ({
 		getAll: (query) => http.get<T[]>(path, query ?? undefined),
-		get: (id) => http.get<T>(`${path}/${encodeURIComponent(id)}`),
+		get: (id) => http.get<T>(`${path}/${seg(id)}`),
 		create: (input) => http.post<T>(path, input),
-		update: (id, patch) => http.patch<T>(`${path}/${encodeURIComponent(id)}`, patch),
-		remove: (id) => http.delete<void>(`${path}/${encodeURIComponent(id)}`)
+		update: (id, patch) => http.patch<T>(`${path}/${seg(id)}`, patch),
+		remove: (id) => http.delete<void>(`${path}/${seg(id)}`)
 	});
 }

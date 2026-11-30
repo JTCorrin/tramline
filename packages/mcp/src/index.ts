@@ -1,7 +1,13 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { ApiError, type TramlineClient } from '@tramline/client';
-import { DATABASE_ENGINES, ServiceConfigPatch } from '@tramline/contracts';
+import {
+	DATABASE_ENGINES,
+	EntityId,
+	ServiceConfigPatch,
+	Template,
+	VariableKey
+} from '@tramline/contracts';
 import { z } from 'zod';
 
 export const SERVER_NAME = 'tramline';
@@ -30,6 +36,19 @@ async function run(fn: () => Promise<unknown>) {
 					: String(error);
 		return { content: [{ type: 'text' as const, text: message }], isError: true };
 	}
+}
+
+const RepoUrl = z
+	.string()
+	.trim()
+	.max(256)
+	.pipe(z.url({ protocol: /^https?$/, message: 'Use an http:// or https:// repository URL' }));
+
+function requireEntityId(value: string | string[] | undefined, label: string): string {
+	if (typeof value !== 'string') throw new Error(`Invalid ${label}`);
+	const parsed = EntityId.safeParse(value);
+	if (!parsed.success) throw new Error(`Invalid ${label}`);
+	return parsed.data;
 }
 
 /**
@@ -62,7 +81,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		{
 			description:
 				"List a project's environments (each has its own services' config and variables).",
-			inputSchema: { projectId: z.string() },
+			inputSchema: { projectId: EntityId },
 			annotations: readOnly
 		},
 		({ projectId }) => run(() => client.environments.getAll({ projectId }))
@@ -74,9 +93,9 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				'Create an environment with every service. copyFrom duplicates an environment, variables included (databases get new credentials).',
 			inputSchema: {
-				projectId: z.string(),
-				name: z.string(),
-				copyFrom: z.string().optional().describe('An environment id to duplicate')
+				projectId: EntityId,
+				name: z.string().trim().min(1).max(32),
+				copyFrom: EntityId.optional().describe('An environment id to duplicate')
 			}
 		},
 		(input) => run(() => client.environments.create(input))
@@ -87,7 +106,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		{
 			description:
 				"An environment's services (status, source, URL, staged changes) and the references between them.",
-			inputSchema: { environmentId: z.string() },
+			inputSchema: { environmentId: EntityId },
 			annotations: readOnly
 		},
 		({ environmentId }) => run(() => client.environments.canvas(environmentId))
@@ -99,13 +118,18 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				'Add a service to a project (in every environment, staged until deployed): a Docker image, a Git repository, or a database (postgres, mysql, redis, mongo) with generated credentials and a volume.',
 			inputSchema: {
-				projectId: z.string(),
+				projectId: EntityId,
 				kind: z.enum(['image', 'repo', 'database']),
-				name: z.string().optional(),
-				image: z.string().optional().describe('For kind image, e.g. traefik/whoami'),
-				repo: z.string().optional().describe('For kind repo, an https Git URL'),
-				branch: z.string().optional().describe('For kind repo (default main)'),
-				rootDirectory: z.string().optional().describe('For kind repo (default /)'),
+				name: z.string().trim().max(48).optional(),
+				image: z
+					.string()
+					.trim()
+					.max(512)
+					.optional()
+					.describe('For kind image, e.g. traefik/whoami'),
+				repo: RepoUrl.optional().describe('For kind repo, an https Git URL'),
+				branch: z.string().trim().max(255).optional().describe('For kind repo (default main)'),
+				rootDirectory: z.string().trim().max(500).optional().describe('For kind repo (default /)'),
 				engine: z.enum(DATABASE_ENGINES).optional().describe('For kind database')
 			}
 		},
@@ -147,14 +171,15 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				"Add a template's services to a project, wired up, with generated secrets (sealed, new in each environment). Staged until deployed, unless deploy names an environment to deploy it in now (needs the deploy scope; it also deploys that environment's other staged changes).",
 			inputSchema: {
-				projectId: z.string(),
-				template: z.string().describe('A template id from list_templates'),
+				projectId: EntityId,
+				template: Template.shape.id.describe('A template id from list_templates'),
 				answers: z
-					.record(z.string(), z.string())
+					.record(z.string().max(128), z.string().max(500))
 					.optional()
 					.describe("Answers to the template's questions, by key"),
-				deploy: z.string().optional().describe('An environment id to deploy it in now')
-			}
+				deploy: EntityId.optional().describe('An environment id to deploy it in now')
+			},
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
 		},
 		(input) =>
 			run(() =>
@@ -172,8 +197,8 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				"Stage a change to a service's config in one environment: source, build (builder, scan, watchPaths), deploy (startCommand, replicas, healthcheckPath, restartPolicy, cronSchedule, memoryMb), networking (port, publicDomain) or volume (mountPath). Sections merge.",
 			inputSchema: {
-				serviceId: z.string(),
-				environmentId: z.string(),
+				serviceId: EntityId,
+				environmentId: EntityId,
 				patch: ServiceConfigPatch
 			}
 		},
@@ -187,10 +212,10 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				"Stage variables for a service (or the environment's shared variables when serviceId is omitted). Values may reference ${{Service.KEY}}.",
 			inputSchema: {
-				environmentId: z.string(),
-				serviceId: z.string().optional(),
-				set: z.record(z.string(), z.string()).optional(),
-				unset: z.array(z.string()).optional()
+				environmentId: EntityId,
+				serviceId: EntityId.optional(),
+				set: z.record(VariableKey, z.string().max(32_768)).optional(),
+				unset: z.array(VariableKey).max(200).optional()
 			}
 		},
 		(input) =>
@@ -208,7 +233,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'get_staged_changes',
 		{
 			description: 'The changes in an environment that the next deploy will apply.',
-			inputSchema: { environmentId: z.string() },
+			inputSchema: { environmentId: EntityId },
 			annotations: readOnly
 		},
 		({ environmentId }) => run(() => client.environments.changes(environmentId))
@@ -219,7 +244,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		{
 			description:
 				"Apply an environment's staged changes and deploy the affected services. Needs a token with the deploy scope.",
-			inputSchema: { environmentId: z.string() },
+			inputSchema: { environmentId: EntityId },
 			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
 		},
 		({ environmentId }) => run(() => client.environments.deploy(environmentId))
@@ -230,7 +255,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		{
 			description:
 				"Throw away an environment's staged changes (services never deployed are removed).",
-			inputSchema: { environmentId: z.string() },
+			inputSchema: { environmentId: EntityId },
 			annotations: { destructiveHint: true, openWorldHint: false }
 		},
 		({ environmentId }) => run(() => client.environments.discard(environmentId))
@@ -241,7 +266,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		{
 			description:
 				"A service's deployments in an environment, newest first, with status and message.",
-			inputSchema: { serviceId: z.string(), environmentId: z.string() },
+			inputSchema: { serviceId: EntityId, environmentId: EntityId },
 			annotations: readOnly
 		},
 		(query) => run(() => client.deployments.getAll(query))
@@ -253,7 +278,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			description:
 				"The last lines of a deployment's log: build output, system events and the app's output.",
 			inputSchema: {
-				deploymentId: z.string(),
+				deploymentId: EntityId,
 				tail: z.number().int().min(1).max(1000).optional()
 			},
 			annotations: readOnly
@@ -270,39 +295,45 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'canvas',
 		new ResourceTemplate('tramline://environment/{environmentId}/canvas', { list: undefined }),
 		{ description: "An environment's services and references", mimeType: 'application/json' },
-		async (uri, { environmentId }) => ({
-			contents: [
-				{
-					uri: uri.href,
-					mimeType: 'application/json',
-					text: JSON.stringify(await client.environments.canvas(String(environmentId)), null, 2)
-				}
-			]
-		})
+		async (uri, { environmentId }) => {
+			const id = requireEntityId(environmentId, 'environmentId');
+			return {
+				contents: [
+					{
+						uri: uri.href,
+						mimeType: 'application/json',
+						text: JSON.stringify(await client.environments.canvas(id), null, 2)
+					}
+				]
+			};
+		}
 	);
 
 	server.registerResource(
 		'deployment-logs',
 		new ResourceTemplate('tramline://deployment/{deploymentId}/logs', { list: undefined }),
 		{ description: "A deployment's last 200 log lines", mimeType: 'text/plain' },
-		async (uri, { deploymentId }) => ({
-			contents: [
-				{
-					uri: uri.href,
-					mimeType: 'text/plain',
-					text: (await client.deployments.logs(String(deploymentId)))
-						.map((l) => `${l.ts} [${l.stream}] ${l.line}`)
-						.join('\n')
-				}
-			]
-		})
+		async (uri, { deploymentId }) => {
+			const id = requireEntityId(deploymentId, 'deploymentId');
+			return {
+				contents: [
+					{
+						uri: uri.href,
+						mimeType: 'text/plain',
+						text: (await client.deployments.logs(id))
+							.map((l) => `${l.ts} [${l.stream}] ${l.line}`)
+							.join('\n')
+					}
+				]
+			};
+		}
 	);
 
 	server.registerPrompt(
 		'deploy_repo_with_postgres',
 		{
 			description: 'Deploy a Git repository with a Postgres database wired to it.',
-			argsSchema: { projectId: z.string(), repo: z.string() }
+			argsSchema: { projectId: EntityId, repo: RepoUrl }
 		},
 		({ projectId, repo }) => ({
 			messages: [
@@ -329,6 +360,12 @@ export async function handleHttpRequest(request: Request, client: TramlineClient
 		sessionIdGenerator: undefined,
 		enableJsonResponse: true
 	});
-	await createTramlineServer(client).connect(transport);
-	return transport.handleRequest(request);
+	const server = createTramlineServer(client);
+	await server.connect(transport);
+	try {
+		return await transport.handleRequest(request);
+	} finally {
+		await transport.close().catch(() => {});
+		await server.close().catch(() => {});
+	}
 }

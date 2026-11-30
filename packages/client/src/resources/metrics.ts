@@ -8,21 +8,21 @@ import type {
 	Traffic,
 	TrafficQuery
 } from '@tramline/contracts';
-import type { Http } from '../http';
+import { seg, type Http } from '../http';
 
 export const metrics = (http: Http) => ({
 	/** A service's CPU, memory and network in an environment, summed over its replicas. */
 	service: (serviceId: string, environmentId: string, range: MetricRange = '1h') =>
-		http.get<ServiceMetrics>(`/services/${serviceId}/metrics`, { environmentId, range }),
+		http.get<ServiceMetrics>(`/services/${seg(serviceId)}/metrics`, { environmentId, range }),
 	node: (nodeId: string, range: MetricRange = '1h') =>
-		http.get<NodeMetrics>(`/nodes/${nodeId}/metrics`, { range }),
+		http.get<NodeMetrics>(`/nodes/${seg(nodeId)}/metrics`, { range }),
 	/** What the service's containers tried that containment blocked, over the last week. */
 	security: (serviceId: string, environmentId: string) =>
-		http.get<SecurityEvent[]>(`/services/${serviceId}/security`, { environmentId }),
+		http.get<SecurityEvent[]>(`/services/${seg(serviceId)}/security`, { environmentId }),
 	/** Who reached the service and how it answered; owners and admins only. */
 	traffic: (serviceId: string, query: Partial<TrafficQuery> & { environmentId: string }) =>
 		http.get<Traffic>(
-			`/services/${serviceId}/traffic`,
+			`/services/${seg(serviceId)}/traffic`,
 			Object.fromEntries(
 				Object.entries(query)
 					.filter(([, value]) => value !== undefined && value !== '')
@@ -30,7 +30,7 @@ export const metrics = (http: Http) => ({
 			)
 		),
 	/** Failed SSH logins on a node over the last day; install admins only. */
-	ssh: (nodeId: string) => http.get<SshFailures>(`/nodes/${nodeId}/ssh`),
+	ssh: (nodeId: string) => http.get<SshFailures>(`/nodes/${seg(nodeId)}/ssh`),
 	/** Open alerts, and those resolved in the last day. */
 	alerts: () => http.get<Alert[]>('/alerts')
 });

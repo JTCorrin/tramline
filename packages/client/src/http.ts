@@ -9,6 +9,20 @@ export interface ClientOptions {
 	fetch?: typeof fetch;
 	/** API token for non-browser clients. Browser requests authenticate with the session cookie. */
 	token?: string;
+	/** Request timeout in milliseconds (default 30s; 0 disables). */
+	timeoutMs?: number;
+	/** Optional caller abort signal. */
+	signal?: AbortSignal;
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** Encodes a single URL path segment, rejecting empty or dot-traversal segments. */
+export function seg(value: string) {
+	if (!value || value === '.' || value === '..') {
+		throw new ApiError(400, { code: 'bad_request', message: 'Invalid path parameter' });
+	}
+	return encodeURIComponent(value);
 }
 
 /** Thrown for every non-2xx response, carrying the API error envelope. */
@@ -35,7 +49,14 @@ export interface Http {
 }
 
 export function createHttp(options: ClientOptions): Http {
-	const baseUrl = options.baseUrl.replace(/\/$/, '');
+	const baseUrl = options.baseUrl.replace(/\/+$/, '');
+	if (options.token !== undefined && /[\s\0]/.test(options.token)) {
+		throw new ApiError(400, {
+			code: 'bad_request',
+			message: 'API token cannot contain whitespace'
+		});
+	}
+	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
 	async function request<T>(method: string, path: string, body?: unknown, query?: Query) {
 		const fetcher = options.fetch ?? globalThis.fetch;
@@ -43,15 +64,29 @@ export function createHttp(options: ClientOptions): Http {
 		if (body !== undefined) headers['content-type'] = 'application/json';
 		if (options.token) headers.authorization = `Bearer ${options.token}`;
 
+		const signals: AbortSignal[] = [];
+		if (timeoutMs > 0) signals.push(AbortSignal.timeout(timeoutMs));
+		if (options.signal) signals.push(options.signal);
+		const signal =
+			signals.length > 1 ? AbortSignal.any(signals) : signals.length === 1 ? signals[0] : undefined;
+
 		const response = await fetcher(baseUrl + path + toSearch(query), {
 			method,
 			headers,
-			body: body === undefined ? undefined : JSON.stringify(body)
+			body: body === undefined ? undefined : JSON.stringify(body),
+			...(signal ? { signal } : {})
 		});
 
 		if (response.status === 204) return undefined as T;
 
-		const data = await response.json().catch(() => null);
+		let data: unknown;
+		let parsedJson = true;
+		try {
+			data = await response.json();
+		} catch {
+			parsedJson = false;
+			data = null;
+		}
 		if (!response.ok) {
 			throw new ApiError(
 				response.status,
@@ -59,6 +94,12 @@ export function createHttp(options: ClientOptions): Http {
 					? data.error
 					: { code: 'internal', message: `Request failed with status ${response.status}` }
 			);
+		}
+		if (!parsedJson) {
+			throw new ApiError(response.status, {
+				code: 'internal',
+				message: 'Server returned an invalid JSON response'
+			});
 		}
 		return data as T;
 	}
