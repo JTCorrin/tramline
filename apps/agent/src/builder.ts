@@ -1,57 +1,51 @@
-import type {
-	BuildReport,
-	DesiredBuild,
-	DesiredScan,
-	ScanMode,
-	ScanResult
-} from '@tramline/contracts';
-import { createHash } from 'node:crypto';
+import type { BuildReport, DesiredBuild, DesiredScan, ScanResult } from '@tramline/contracts';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { BUILDKIT_IMAGE, RAILPACK, TRIVY } from './pins';
+import {
+	BUILD_MEMORY_MB,
+	BUILD_PIDS,
+	BUILDKIT_STATE,
+	cacheVolume,
+	cancelled,
+	CLONE_SCRIPT,
+	ENV_KEY,
+	failure,
+	gitAuth,
+	jobContainerName,
+	KEEP_IMAGES,
+	makeReport,
+	MAX_DB_UPDATE_LINES,
+	NEVER,
+	RAILPACK_PATH,
+	RAILPACK_PREPARE_SCRIPT,
+	refusal,
+	refused,
+	runTrivyScan,
+	safeSubdirectory,
+	SCAN_SCOPE,
+	secretsHash,
+	TOOLS,
+	TRIVY_CACHE,
+	TRIVY_PATH,
+	WORK
+} from './builder/helpers';
+import { BUILDKIT_IMAGE, RAILPACK } from './pins';
 import { RAILPACK_TOOL, releaseBinary, TRIVY_TOOL, type ReleaseTool } from './railpack';
 import { LABELS, type ContainerRuntime } from './runtime';
-import {
-	blockedMessage,
-	describe,
-	scanError,
-	SCANNER,
-	summarise,
-	type TrivyReport
-} from './scanner';
+import { describe, scanError } from './scanner';
 
-/** Keep this many built images per service so recent rollbacks don't need a rebuild. */
-export const KEEP_IMAGES = 3;
-
-const HOME = '/home/user';
-const WORK = `${HOME}/work`;
-const BUILDKIT_STATE = `${HOME}/.local/share/buildkit`;
-/**
- * Railpack, Trivy and Trivy's vulnerability database live on the cache
- * volume (owned by the unprivileged builder user), installed once per
- * version. Build steps run in BuildKit's process sandbox, so they can't
- * reach them.
- */
-const TOOLS = `${BUILDKIT_STATE}/tools`;
-const RAILPACK_PATH = `${TOOLS}/railpack-${RAILPACK.version}`;
-const TRIVY_PATH = `${TOOLS}/trivy-${TRIVY.version}`;
-const TRIVY_CACHE = `${BUILDKIT_STATE}/trivy-cache`;
-
-/** Each build or scan gets a fresh builder of its own, removed afterwards. */
-export const jobContainerName = (deploymentId: string) => `tl-build-${deploymentId}`;
-/** BuildKit's cache, one per organization so one can't poison another's builds. */
-export const cacheVolume = (nodeId: string, scope: string) =>
-	`tramline-buildkit-${nodeId}-${scope.replace(/[^\w-]/g, '')}`;
-/** Registry images are scanned without running anyone's code; they share one volume. */
-const SCAN_SCOPE = 'scans';
-
-/** Memory a build may use (TRAMLINE_BUILD_MEMORY_MB), and how many processes. */
-export const BUILD_MEMORY_MB = 4096;
-const BUILD_PIDS = 4096;
-/** Maximum Trivy JSON report buffered in memory. */
-const MAX_SCAN_JSON_BYTES = 50 * 1024 * 1024;
-const MAX_DB_UPDATE_LINES = 100;
-const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export {
+	BUILD_MEMORY_MB,
+	cacheVolume,
+	CLONE_SCRIPT,
+	gitAuth,
+	jobContainerName,
+	KEEP_IMAGES,
+	RAILPACK_PREPARE_SCRIPT,
+	refused,
+	safeSubdirectory,
+	secretsHash
+};
 
 export interface BuilderOptions {
 	stateDir: string;
@@ -70,12 +64,9 @@ export interface BuilderOptions {
 
 /**
  * Builds deployments from source inside one rootless BuildKit container per
- * node: clone → Railpack (or a Dockerfile) → image loaded into the local
+ * job: clone → Railpack (or a Dockerfile) → image loaded into the local
  * Docker. Variables reach the build as BuildKit secrets, so BuildKit itself
- * never writes them into image layers, the plan or the logs. A build step
- * that prints or copies a secret still can: that's the application's code.
- * Builds on a node share this one builder; see the roadmap's build-isolation
- * work before running builds for mutually untrusted organizations.
+ * never writes them into image layers, the plan or the logs.
  */
 export class Builder {
 	constructor(
@@ -106,18 +97,8 @@ export class Builder {
 
 	async #build(job: DesiredBuild, signal: AbortSignal): Promise<BuildReport> {
 		const name = jobContainerName(job.deploymentId);
-		const report = (
-			state: BuildReport['state'],
-			extra: Partial<BuildReport> = {}
-		): BuildReport => ({
-			deploymentId: job.deploymentId,
-			state,
-			image: null,
-			commit: null,
-			error: null,
-			scan: null,
-			...extra
-		});
+		const report = (state: BuildReport['state'], extra: Partial<BuildReport> = {}) =>
+			makeReport(job.deploymentId, state, extra);
 		const say = (line: string) => this.options.onLine(job.deploymentId, line);
 		const work = WORK;
 		let commit: string | null = null;
@@ -247,7 +228,7 @@ export class Builder {
 			if (scanning) {
 				if ((await run(buildctl, job.secrets)) !== 0)
 					return report('failed', { commit, error: 'The build failed; see the build log' });
-				scan = await this.#scan(name, ['--input', tarball], job.scan, work, say);
+				scan = await runTrivyScan(this.runtime, name, ['--input', tarball], job.scan, work, say);
 				if (refused(scan, job.scan))
 					return report('failed', { commit, scan, error: refusal(scan) });
 				if ((await this.#load((stdout) => run(['cat', tarball], undefined, stdout))) !== 0)
@@ -285,18 +266,8 @@ export class Builder {
 		const say = (line: string) => this.options.onLine(job.deploymentId, line);
 		const work = WORK;
 		const stop = this.#stopOnAbort(name, signal);
-		const report = (
-			state: BuildReport['state'],
-			extra: Partial<BuildReport> = {}
-		): BuildReport => ({
-			deploymentId: job.deploymentId,
-			state,
-			image: null,
-			commit: null,
-			error: null,
-			scan: null,
-			...extra
-		});
+		const report = (state: BuildReport['state'], extra: Partial<BuildReport> = {}) =>
+			makeReport(job.deploymentId, state, extra);
 		try {
 			await this.#prepare(name, SCAN_SCOPE, signal, true, say);
 			say(`Pulling ${job.image}`);
@@ -311,7 +282,14 @@ export class Builder {
 					: report('succeeded', { image: job.image, scan });
 			}
 			await this.runtime.execStream(name, ['mkdir', '-p', work], { onLine: () => {} });
-			const scan = await this.#scan(name, ['--image-src', 'remote', digest], job.scan, work, say);
+			const scan = await runTrivyScan(
+				this.runtime,
+				name,
+				['--image-src', 'remote', digest],
+				job.scan,
+				work,
+				say
+			);
 			if (signal.aborted) throw signal.reason;
 			return refused(scan, job.scan)
 				? report('failed', { scan, error: refusal(scan) })
@@ -321,75 +299,6 @@ export class Builder {
 		} finally {
 			await stop();
 		}
-	}
-
-	/** Runs Trivy on an image (a tarball or a registry reference) and summarises its report. */
-	async #scan(
-		name: string,
-		target: string[],
-		mode: ScanMode,
-		work: string,
-		say: (line: string) => void
-	) {
-		say(`Scanning for vulnerabilities with ${SCANNER}`);
-		const output = `${work}/scan.json`;
-		const code = await this.runtime.execStream(
-			name,
-			[
-				TRIVY_PATH,
-				'image',
-				'--scanners',
-				'vuln',
-				'--format',
-				'json',
-				'--output',
-				output,
-				'--cache-dir',
-				TRIVY_CACHE,
-				'--timeout',
-				'15m',
-				'--skip-version-check',
-				// the layer cache is a locked file; keeping it in memory lets scans run side by side
-				'--cache-backend',
-				'memory',
-				...target
-			],
-			{
-				env: { TRIVY_NO_PROGRESS: 'true', TRIVY_DISABLE_VEX_NOTICE: 'true' },
-				onLine: (_, line) => say(line)
-			}
-		);
-		let scan: ScanResult;
-		if (code !== 0) {
-			scan = scanError(`Trivy exited with code ${code}; see the build log`);
-		} else {
-			const json = new PassThrough();
-			const chunks: Buffer[] = [];
-			let totalBytes = 0;
-			let truncated = false;
-			json.on('data', (chunk: Buffer) => {
-				totalBytes += chunk.length;
-				if (totalBytes <= MAX_SCAN_JSON_BYTES) chunks.push(chunk);
-				else truncated = true;
-			});
-			await this.runtime.execStream(name, ['cat', output], { onLine: () => {}, stdout: json });
-			if (truncated) {
-				scan = scanError('Trivy report exceeded the maximum size limit');
-			} else {
-				try {
-					scan = summarise(JSON.parse(Buffer.concat(chunks).toString()) as TrivyReport, mode);
-				} catch {
-					scan = scanError('Trivy wrote an unreadable report');
-				}
-			}
-		}
-		say(describe(scan));
-		for (const finding of scan.findings.filter((f) => f.severity === 'critical').slice(0, 10)) {
-			say(
-				`  ${finding.id} in ${finding.package} ${finding.installed}${finding.fixed ? ` (fixed in ${finding.fixed})` : ''}`
-			);
-		}
-		return scan;
 	}
 
 	/**
@@ -532,87 +441,3 @@ export class Builder {
 		for (const image of images.slice(KEEP_IMAGES)) await this.runtime.removeImage(image.id);
 	}
 }
-
-/** A signal that never aborts, for callers without a deadline. */
-const NEVER = new AbortController().signal;
-
-/** A job that was cancelled failed for that reason, whatever step it was on. */
-const cancelled = (report: BuildReport, signal: AbortSignal): BuildReport =>
-	signal.aborted
-		? { ...report, state: 'failed', image: null, error: failure(null, signal) }
-		: report;
-
-/** Why a job ended early: the cancellation's reason when it was stopped. */
-function failure(error: unknown, signal: AbortSignal) {
-	if (signal.aborted) {
-		const reason = signal.reason;
-		return reason instanceof Error ? reason.message : 'Cancelled';
-	}
-	return error instanceof Error ? error.message : String(error);
-}
-
-/** Whether a scan stops the image from running: always when blocked, and in block mode when the scan failed. */
-export const refused = (scan: ScanResult, mode: ScanMode) =>
-	scan.outcome === 'blocked' || (mode === 'block' && scan.outcome === 'error');
-
-const refusal = (scan: ScanResult) =>
-	scan.outcome === 'blocked'
-		? blockedMessage(scan)
-		: `Blocked: the image could not be scanned (${scan.error})`;
-
-/** Clones one ref shallowly into $DIR and prints the commit. Inputs arrive as env vars, never interpolated. */
-export const CLONE_SCRIPT = [
-	'set -e',
-	'git init -q -- "$DIR"',
-	'cd -- "$DIR"',
-	'git remote add origin -- "$REPO"',
-	'git fetch -q --depth 1 origin -- "$REF"',
-	'git checkout -q FETCH_HEAD',
-	'git rev-parse HEAD'
-].join('\n');
-
-/**
- * Invokes `railpack prepare` reading secret values from the container environment so
- * Docker's exec command line never carries secret values.
- */
-export const RAILPACK_PREPARE_SCRIPT = [
-	'set -e',
-	'bin="$1"; shift',
-	'keys="$1"; shift',
-	'for k in $keys; do',
-	'  eval "v=\\${$k}"',
-	'  set -- "$@" --env "$k=$v"',
-	'done',
-	'exec "$bin" "$@"'
-].join('\n');
-
-/** Git config for a token, passed through the environment so it never appears in a URL or argument. */
-export function gitAuth(repo: string, token: string | null): Record<string, string> {
-	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
-	if (!token) return env;
-	// an installation token is GitHub's; it is never sent anywhere else
-	const origin = new URL(repo).origin;
-	if (origin !== 'https://github.com') return env;
-	const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-	return {
-		...env,
-		GIT_CONFIG_COUNT: '1',
-		GIT_CONFIG_KEY_0: `http.${origin}/.extraheader`,
-		GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`
-	};
-}
-
-/**
- * A root directory relative to the repository. Normalising it as an absolute
- * path resolves any `..` at the root, so it can never point outside the clone.
- */
-export function safeSubdirectory(rootDirectory: string) {
-	return path.posix.normalize(`/${rootDirectory}`).slice(1);
-}
-
-/** Changes when any secret's value changes, so cached steps that used it rebuild. */
-export const secretsHash = (secrets: Record<string, string>) =>
-	createHash('sha256')
-		.update(JSON.stringify(Object.entries(secrets).sort(([a], [b]) => a.localeCompare(b))))
-		.digest('hex')
-		.slice(0, 16);
