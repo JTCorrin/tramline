@@ -320,7 +320,13 @@ describe('templates', () => {
 					...base.services[0],
 					variables: {
 						SECRET: { generate: 'secret' },
-						TOKEN: { generate: 'jwt', secret: 'SECRET', claims: { role: 'anon' }, sealed: false }
+						HEX: { generate: 'secret', length: 64, encoding: 'hex' },
+						TOKEN: { generate: 'jwt', secret: 'SECRET', claims: { role: 'anon' }, sealed: false },
+						ADMIN_KEY: {
+							generate: 'convex-admin-key',
+							secret: 'HEX',
+							instanceName: 'INSTANCE_NAME'
+						}
 					}
 				}
 			]
@@ -330,8 +336,22 @@ describe('templates', () => {
 			config: {},
 			position: { x: 0, y: 0 },
 			variables: {
-				SECRET: { generate: 'secret', length: 40, sealed: true },
-				TOKEN: { generate: 'jwt', years: 10, sealed: false }
+				SECRET: {
+					generate: 'secret',
+					length: 40,
+					encoding: 'alphanumeric',
+					sealed: true,
+					revealOnce: false
+				},
+				HEX: { generate: 'secret', length: 64, encoding: 'hex', sealed: true, revealOnce: false },
+				TOKEN: { generate: 'jwt', years: 10, sealed: false, revealOnce: false },
+				ADMIN_KEY: {
+					generate: 'convex-admin-key',
+					secret: 'HEX',
+					instanceName: 'INSTANCE_NAME',
+					sealed: true,
+					revealOnce: true
+				}
 			}
 		});
 	});

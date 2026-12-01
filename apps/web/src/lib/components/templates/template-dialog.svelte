@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
+	import { copyText } from '#lib/clipboard.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -96,6 +97,9 @@
 	const missing = $derived(
 		template?.questions.filter((q) => q.required && !answers[q.key]?.trim()) ?? []
 	);
+	const secretEnvironments = $derived(
+		new Set((done?.secrets ?? []).map((s) => s.environment)).size
+	);
 
 	async function install(deploy: boolean) {
 		if (!template) return;
@@ -141,6 +145,41 @@
 						: `${done.services.length} services are staged. Review them, then deploy from the bar at the bottom.`}
 				</Dialog.Description>
 			</Dialog.Header>
+			{#if done.secrets?.length}
+				<div
+					class="space-y-2.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm"
+					data-testid="template-secrets"
+				>
+					<p class="font-medium">
+						Copy {done.secrets.length === 1 ? 'this credential' : 'these credentials'} now;
+						{done.secrets.length === 1 ? "it won't" : "they won't"} be shown again.
+					</p>
+					{#each done.secrets as secret (`${secret.environment}:${secret.service}:${secret.key}`)}
+						<div class="space-y-1">
+							<div class="flex items-center gap-2 text-xs text-muted-foreground">
+								<span class="font-medium text-foreground">{secret.label}</span>
+								{#if secretEnvironments > 1}
+									<Badge variant="secondary">{secret.environment}</Badge>
+								{/if}
+							</div>
+							<div class="flex gap-2">
+								<Input
+									readonly
+									value={secret.value}
+									class="font-mono text-xs"
+									data-testid="template-secret-{secret.key}"
+								/>
+								<Button
+									variant="outline"
+									onclick={() => copyText(secret.value, `${secret.label} copied`)}
+								>
+									Copy
+								</Button>
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
 			{#if done.notes.length}
 				<ul class="space-y-2 py-2 text-sm" data-testid="template-notes">
 					{#each done.notes as note (note)}

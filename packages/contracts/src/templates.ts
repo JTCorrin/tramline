@@ -35,9 +35,14 @@ export type TemplateQuestion = z.infer<typeof TemplateQuestion>;
 export const GeneratedValue = z.discriminatedUnion('generate', [
 	z.object({
 		generate: z.literal('secret'),
-		/** Characters; letters and digits only, so it's safe in URLs and configs. */
+		/** Characters; alphanumeric (default) or lowercase hex (`encoding: 'hex'`). */
 		length: z.number().int().min(16).max(128).default(40),
-		sealed: z.boolean().default(true)
+		encoding: z.enum(['alphanumeric', 'hex']).default('alphanumeric'),
+		sealed: z.boolean().default(true),
+		/** Show once in the install response so external clients can copy it without SSH. */
+		revealOnce: z.boolean().default(false),
+		/** Display label when revealed once. */
+		label: z.string().min(1).max(80).optional()
 	}),
 	z.object({
 		/** An HS256 JWT signed with another of the same service's variables (a generated secret). */
@@ -46,7 +51,18 @@ export const GeneratedValue = z.discriminatedUnion('generate', [
 		claims: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 		/** How long it's valid, in years from install. */
 		years: z.number().int().min(1).max(20).default(10),
-		sealed: z.boolean().default(true)
+		sealed: z.boolean().default(true),
+		revealOnce: z.boolean().default(false),
+		label: z.string().min(1).max(80).optional()
+	}),
+	z.object({
+		/** A self-hosted Convex admin key derived from a generated 64-char hex INSTANCE_SECRET. */
+		generate: z.literal('convex-admin-key'),
+		secret: VariableKey,
+		instanceName: VariableKey,
+		sealed: z.boolean().default(true),
+		revealOnce: z.boolean().default(true),
+		label: z.string().min(1).max(80).optional()
 	})
 ]);
 export type GeneratedValue = z.infer<typeof GeneratedValue>;
@@ -161,6 +177,18 @@ export const InstalledTemplate = z.object({
 	services: z.array(z.object({ key: z.string(), id: z.string(), name: z.string() })),
 	/** Deployments started, when it was deployed straight away. */
 	deployments: z.array(z.object({ id: z.string(), serviceId: z.string() })),
-	notes: z.array(z.string())
+	notes: z.array(z.string()),
+	/** One-time generated credentials (shown once after install; never listed again). */
+	secrets: z
+		.array(
+			z.object({
+				service: z.string(),
+				key: z.string(),
+				label: z.string(),
+				environment: z.string(),
+				value: z.string()
+			})
+		)
+		.default([])
 });
 export type InstalledTemplate = z.infer<typeof InstalledTemplate>;

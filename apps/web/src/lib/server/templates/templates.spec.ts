@@ -101,7 +101,7 @@ const vars = (ctx: ReturnType<typeof setup>['ctx'], environmentId: string, servi
 describe('the gallery', () => {
 	it('has templates that parse, with their images pinned by digest', () => {
 		expect(templates.TEMPLATES.map((t) => t.id)).toEqual(
-			expect.arrayContaining(['supabase', 'n8n', 'uptime-kuma'])
+			expect.arrayContaining(['supabase', 'convex', 'n8n', 'uptime-kuma'])
 		);
 		for (const t of templates.TEMPLATES) {
 			for (const s of t.services) expect(s.image).toMatch(/@sha256:[0-9a-f]{64}$/);
@@ -355,5 +355,67 @@ describe('installing a template', () => {
 		const [otherEnv] = environments.list(ctx, other.id);
 		expect(() => install(ctx, project.id, { deploy: otherEnv!.id })).toThrow();
 		expect(services.list(ctx, project.id)).toEqual([]);
+	});
+
+	it('validates convex-admin-key inputs and falls back to variable key when label is omitted', () => {
+		const { ctx, project } = setup();
+		expect(() =>
+			templates.install(ctx, project.id, {
+				template: 'convex',
+				answers: { INSTANCE_NAME: 'bad|name' }
+			})
+		).toThrow(/INSTANCE_NAME/);
+
+		const badTemplate = Template.parse({
+			...stack,
+			id: 'bad-convex',
+			services: [
+				{
+					key: 'backend',
+					name: 'backend',
+					image: `acme/convex:1${DIGEST}`,
+					variables: {
+						ADMIN_KEY: {
+							generate: 'convex-admin-key',
+							secret: 'MISSING_SECRET',
+							instanceName: 'INSTANCE_NAME'
+						}
+					}
+				}
+			]
+		});
+		expect(() =>
+			templates.installTemplate(ctx, project.id, badTemplate, {
+				template: 'bad-convex',
+				answers: { SITE_URL: 'https://shop.example' }
+			})
+		).toThrow(/requires MISSING_SECRET and INSTANCE_NAME/);
+
+		const unlabeled = Template.parse({
+			...stack,
+			id: 'unlabeled-secret',
+			services: [
+				{
+					key: 'app',
+					name: 'app',
+					image: `acme/app:1${DIGEST}`,
+					variables: {
+						API_TOKEN: { generate: 'secret', length: 32, encoding: 'hex', revealOnce: true }
+					}
+				}
+			]
+		});
+		const res = templates.installTemplate(ctx, project.id, unlabeled, {
+			template: 'unlabeled-secret',
+			answers: { SITE_URL: 'https://shop.example' }
+		});
+		expect(res.secrets).toHaveLength(1);
+		expect(res.secrets[0]).toMatchObject({
+			service: 'app',
+			key: 'API_TOKEN',
+			label: 'API_TOKEN',
+			environment: 'production'
+		});
+		expect(res.secrets[0]!.value).toMatch(/^[0-9a-f]{32}$/);
 	});
 });

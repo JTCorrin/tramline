@@ -23,12 +23,14 @@ import { diffConfig, saveStaged, scopeOf } from '../domain/staging';
 import { publish } from '../events';
 import { newId } from '../ids';
 import { replicaRequest } from '../nodes/placement';
+import { convex } from './convex';
+import { issueConvexAdminKey } from './convex-key';
 import { n8n } from './n8n';
 import { supabase } from './supabase';
 import { uptimeKuma } from './uptime-kuma';
 
 /** Tramline's gallery, in the order it's shown. Each one is checked when Tramline starts. */
-export const TEMPLATES: Template[] = [supabase, n8n, uptimeKuma].map((t: TemplateInput) =>
+export const TEMPLATES: Template[] = [supabase, convex, n8n, uptimeKuma].map((t: TemplateInput) =>
 	TemplateSchema.parse(t)
 );
 
@@ -78,11 +80,13 @@ export function get(id: string): TemplateSummary {
 }
 
 const ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const HEX = '0123456789abcdef';
 
-/** Letters and digits only, so it's safe in URLs, connection strings and config files. */
-export function generateSecret(length: number) {
+/** Letters and digits (default) or lowercase hex, safe in URLs, connection strings and config files. */
+export function generateSecret(length: number, encoding: 'alphanumeric' | 'hex' = 'alphanumeric') {
+	const alphabet = encoding === 'hex' ? HEX : ALPHANUMERIC;
 	let out = '';
-	for (let i = 0; i < length; i++) out += ALPHANUMERIC[randomInt(ALPHANUMERIC.length)];
+	for (let i = 0; i < length; i++) out += alphabet[randomInt(alphabet.length)];
 	return out;
 }
 
@@ -130,23 +134,41 @@ function variablesFor(
 			const generated = Object.entries(s.variables).filter(
 				(entry): entry is [string, GeneratedValue] => typeof entry[1] !== 'string'
 			);
-			// secrets first: a JWT is signed with one of them
+			// secrets and string variables first: JWTs and Convex admin keys derive from them
 			for (const [key, value] of generated) {
-				if (value.generate === 'secret') values[key] = generateSecret(value.length);
-			}
-			for (const [key, value] of generated) {
-				if (value.generate !== 'jwt') continue;
-				const secret = values[value.secret];
-				if (!secret) {
-					throw new AppError(
-						'validation_failed',
-						`${template.name}: ${s.key}.${key} is signed with ${value.secret}, which isn't a generated secret of ${s.key}`
-					);
-				}
-				values[key] = signJwt(secret, value.claims, value.years, now);
+				if (value.generate === 'secret') values[key] = generateSecret(value.length, value.encoding);
 			}
 			for (const [key, value] of Object.entries(s.variables)) {
 				if (typeof value === 'string') values[key] = rewrite(value, names, answers);
+			}
+			for (const [key, value] of generated) {
+				if (value.generate === 'jwt') {
+					const secret = values[value.secret];
+					if (!secret) {
+						throw new AppError(
+							'validation_failed',
+							`${template.name}: ${s.key}.${key} is signed with ${value.secret}, which isn't a generated secret of ${s.key}`
+						);
+					}
+					values[key] = signJwt(secret, value.claims, value.years, now);
+				} else if (value.generate === 'convex-admin-key') {
+					const secret = values[value.secret];
+					const instanceName = values[value.instanceName];
+					if (!secret || !instanceName) {
+						throw new AppError(
+							'validation_failed',
+							`${template.name}: ${s.key}.${key} requires ${value.secret} and ${value.instanceName} on ${s.key}`
+						);
+					}
+					try {
+						values[key] = issueConvexAdminKey(instanceName, secret, now);
+					} catch (error) {
+						throw new AppError(
+							'validation_failed',
+							error instanceof Error ? error.message : 'Invalid Convex admin key parameters'
+						);
+					}
+				}
 			}
 			return [s.key, values] as const;
 		})
@@ -239,16 +261,34 @@ export function installTemplate(
 	const origin = parsed.position ?? { x: 0, y: 0 };
 	const sealed = sealedKeysOf(template);
 	const now = new Date();
-	const created = ctx.db.transaction((tx) => {
+	const { created, secrets } = ctx.db.transaction((tx) => {
 		const environments = tx
-			.select({ id: environment.id })
+			.select({ id: environment.id, name: environment.name })
 			.from(environment)
 			.where(eq(environment.projectId, projectId))
 			.all();
 		const perEnvironment = new Map(
 			environments.map((env) => [env.id, variablesFor(template, names, answers, now)])
 		);
-		return template.services.map((s) => {
+		const revealed: InstalledTemplate['secrets'] = [];
+		for (const env of environments) {
+			const envVars = perEnvironment.get(env.id)!;
+			for (const s of template.services) {
+				const svcVars = envVars.get(s.key)!;
+				for (const [key, value] of Object.entries(s.variables)) {
+					if (typeof value !== 'string' && value.revealOnce) {
+						revealed.push({
+							service: names.get(s.key)!,
+							key,
+							label: value.label ?? key,
+							environment: env.name,
+							value: svcVars[key]!
+						});
+					}
+				}
+			}
+		}
+		const services = template.services.map((s) => {
 			const files = s.config.deploy?.files?.map((f) => ({
 				path: f.path,
 				content: rewrite(f.content, names, answers)
@@ -300,6 +340,7 @@ export function installTemplate(
 			}
 			return { key: s.key, id: row.id, name: row.name };
 		});
+		return { created: services, secrets: revealed };
 	});
 	sealsChanged();
 	for (const s of created) publish({ type: 'services', projectId, serviceId: s.id });
@@ -315,6 +356,7 @@ export function installTemplate(
 		template: { id: template.id, version: template.version, name: template.name },
 		services: created,
 		deployments,
-		notes: template.notes.map((note) => rewrite(note, names, answers))
+		notes: template.notes.map((note) => rewrite(note, names, answers)),
+		secrets
 	};
 }

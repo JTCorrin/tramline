@@ -2,6 +2,7 @@
 	import { cn } from '#lib/utils.js';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
+	import LayersIcon from '@lucide/svelte/icons/layers';
 	import LayoutTemplateIcon from '@lucide/svelte/icons/layout-template';
 	import WorkflowIcon from '@lucide/svelte/icons/workflow';
 	import ZapIcon from '@lucide/svelte/icons/zap';
@@ -10,6 +11,7 @@
 
 	const ICONS = {
 		supabase: { Icon: ZapIcon, color: 'text-emerald-400' },
+		convex: { Icon: LayersIcon, color: 'text-amber-400' },
 		workflow: { Icon: WorkflowIcon, color: 'text-rose-400' },
 		activity: { Icon: ActivityIcon, color: 'text-green-400' },
 		postgres: { Icon: DatabaseIcon, color: 'text-sky-400' }
