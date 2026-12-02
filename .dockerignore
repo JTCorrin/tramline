@@ -11,3 +11,4 @@ apps/web/data
 .env.*
 !.env.example
 .git
+.pnpm-store

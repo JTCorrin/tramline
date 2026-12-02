@@ -31,3 +31,6 @@ apps/web/data
 
 # Coverage
 coverage
+
+# pnpm store, which CI runners can put inside the workspace
+.pnpm-store/
