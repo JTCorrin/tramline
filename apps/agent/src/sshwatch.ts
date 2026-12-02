@@ -65,6 +65,8 @@ const PID_MEMORY_MS = 10 * 60_000;
 const PID_SWEEP_MS = 60_000;
 const MAX_PIDS = 50_000;
 const MAX_READ = 1024 * 1024;
+/** Bytes just before the read position, checked each poll to notice a rewritten file. */
+const TAIL = 64;
 
 /**
  * Follows the auth log from its end: past failures aren't replayed when the
@@ -75,7 +77,8 @@ export class AuthLogFollower {
 	#file: string | null = null;
 	#inode = 0;
 	#offset = 0;
-	#mtime = 0;
+	/** The last bytes read, ending at `#offset`: if they change, the file was rewritten. */
+	#tail = Buffer.alloc(0);
 	#partial = '';
 	#pids = new Map<string, number>();
 	#lastSweep = 0;
@@ -135,24 +138,34 @@ export class AuthLogFollower {
 			this.#file = file;
 			this.#inode = stat.ino;
 			this.#partial = '';
+			this.#tail = this.#bytesBefore(fd, this.#offset);
 		}
-		// truncated in place: shorter than where we were, or written to without growing past it
-		if (stat.size < this.#offset || (stat.size === this.#offset && stat.mtimeMs !== this.#mtime)) {
-			if (this.#mtime) {
-				this.#offset = 0;
-				this.#partial = '';
-			}
+		// truncated in place: shorter than where we were, or what we last read isn't there any
+		// more (rewritten to the same size or longer, which neither size nor mtime can show:
+		// a filesystem may keep the same mtime for writes close together)
+		if (stat.size < this.#offset || !this.#bytesBefore(fd, this.#offset).equals(this.#tail)) {
+			this.#offset = 0;
+			this.#partial = '';
+			this.#tail = Buffer.alloc(0);
 		}
-		this.#mtime = stat.mtimeMs;
 		if (stat.size === this.#offset) return;
 		const length = Math.min(stat.size - this.#offset, MAX_READ);
 		const buffer = Buffer.alloc(length);
 		const read = readSync(fd, buffer, 0, length, this.#offset);
 		this.#offset += read;
+		this.#tail = this.#bytesBefore(fd, this.#offset);
 		const text = this.#partial + buffer.subarray(0, read).toString('utf8');
 		const lines = text.split('\n');
 		this.#partial = lines.pop() ?? '';
 		for (const line of lines) this.#line(line);
+	}
+
+	/** Up to `TAIL` bytes of the file ending at `offset`. */
+	#bytesBefore(fd: number, offset: number) {
+		const length = Math.min(TAIL, offset);
+		const buffer = Buffer.alloc(length);
+		const read = length ? readSync(fd, buffer, 0, length, offset - length) : 0;
+		return buffer.subarray(0, read);
 	}
 
 	#line(line: string) {

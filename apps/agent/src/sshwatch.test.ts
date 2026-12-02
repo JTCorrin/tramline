@@ -3,7 +3,9 @@ import {
 	mkdtempSync,
 	renameSync,
 	rmSync,
+	statSync,
 	truncateSync,
+	utimesSync,
 	writeFileSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -139,6 +141,31 @@ describe('following the auth log', () => {
 		appendFileSync(file, line(6, 'Invalid user b from 203.0.113.9 port 1') + '\n');
 		follower.poll();
 		expect(failed(out).map((o) => o.user)).toEqual(['a', 'b']);
+	});
+
+	it('notices a rewrite even when the size and modification time are unchanged', () => {
+		const { file, out, follower } = setup();
+		writeFileSync(file, '');
+		follower.poll();
+		appendFileSync(file, line(5, 'Invalid user a from 203.0.113.9 port 1') + '\n');
+		follower.poll();
+		const { mtime } = statSync(file);
+		// the same length, and (as on a filesystem with a coarse clock) the same mtime
+		truncateSync(file, 0);
+		appendFileSync(file, line(6, 'Invalid user b from 203.0.113.9 port 1') + '\n');
+		utimesSync(file, mtime, mtime);
+		follower.poll();
+		// and longer than before: it's read from the start, not from the middle of the new text
+		truncateSync(file, 0);
+		appendFileSync(file, line(7, 'Invalid user ccccc from 203.0.113.9 port 1') + '\n');
+		utimesSync(file, mtime, mtime);
+		follower.poll();
+		expect(failed(out).map((o) => o.user)).toEqual(['a', 'b', 'ccccc']);
+
+		// a touch changes nothing that was read, so nothing is reported twice
+		utimesSync(file, new Date(), new Date());
+		follower.poll();
+		expect(failed(out)).toHaveLength(3);
 	});
 
 	it('says when there is no auth log, and picks one up when it appears', () => {
