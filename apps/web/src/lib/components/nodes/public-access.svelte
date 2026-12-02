@@ -21,6 +21,12 @@
 	const HAND = 'hand';
 	/** Agents installed before the tunnel feature can't run its connector. */
 	const canRun = (n: NodeSummary) => n.features.includes('tunnel');
+	/**
+	 * Why a node can't be chosen. One whose agent has never connected has
+	 * reported no features, which isn't the same as an old agent.
+	 */
+	const cantRun = (n: NodeSummary) =>
+		canRun(n) ? '' : n.lastSeenAt ? ' (agent too old)' : ' (agent not connected yet)';
 	const nodeLabel = (id: string) =>
 		id === HAND ? 'I’ll run it myself' : (nodes.find((n) => n.id === id)?.name ?? id);
 
@@ -201,9 +207,7 @@
 						</Select.Trigger>
 						<Select.Content>
 							{#each nodes as n (n.id)}
-								<Select.Item value={n.id} disabled={!canRun(n)}
-									>{n.name}{canRun(n) ? '' : ' (agent too old)'}</Select.Item
-								>
+								<Select.Item value={n.id} disabled={!canRun(n)}>{n.name}{cantRun(n)}</Select.Item>
 							{/each}
 							<Select.Item value={HAND}>{nodeLabel(HAND)}</Select.Item>
 						</Select.Content>
@@ -306,13 +310,26 @@
 							>
 							<Select.Content>
 								{#each nodes as n (n.id)}
-									<Select.Item value={n.id} disabled={!canRun(n)}
-										>{n.name}{canRun(n) ? '' : ' (agent too old)'}</Select.Item
-									>
+									<Select.Item value={n.id} disabled={!canRun(n)}>{n.name}{cantRun(n)}</Select.Item>
 								{/each}
 								<Select.Item value={HAND}>{nodeLabel(HAND)}</Select.Item>
 							</Select.Content>
 						</Select.Root>
+						<Field.Description data-testid="connector-help">
+							{#if nodeId === HAND}
+								Tramline shows a command for <code>cloudflared</code> that you run yourself, on any machine
+								that can reach this install. Nodes can then connect through the tunnel, but services can
+								only be published through it once a node runs the connector.
+							{:else}
+								Tramline runs the connector on this node and keeps it up to date. Services published
+								through the tunnel are served from this node.
+							{/if}
+							{#if !nodes.some(canRun)}
+								No node can run it yet: a node's agent has to connect first. On a new install, the
+								<code>local</code> node's agent (running next to Tramline) connects within a minute;
+								<strong>Nodes</strong> shows when it has.
+							{/if}
+						</Field.Description>
 					</Field.Field>
 					<div class="flex gap-2">
 						<Button type="submit" disabled={busy}>Create tunnel</Button>
