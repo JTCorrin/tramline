@@ -1,4 +1,11 @@
-import { becomeInstallAdmin, createProject, expect, signUp, test } from './helpers';
+import {
+	becomeInstallAdmin,
+	createProject,
+	expect,
+	openNodesAddMenu,
+	signUp,
+	test
+} from './helpers';
 
 // an agent joins through the real API and sends samples, as `apps/agent` does every 15 seconds
 test("a node's CPU, memory and disk are charted from its agent's samples", async ({
@@ -6,7 +13,9 @@ test("a node's CPU, memory and disk are charted from its agent's samples", async
 	request
 }) => {
 	await becomeInstallAdmin(page);
-	const add = page.getByTestId('add-node');
+	await openNodesAddMenu(page);
+	await page.getByRole('option', { name: /Manual machine/ }).click();
+	const add = page.getByTestId('provision-machine-dialog');
 	await add.getByLabel('Name').fill('metrics-box');
 	// cordoned from the start, so other tests' deployments never land on it
 	await add.getByRole('switch', { name: 'Start cordoned' }).click();
@@ -56,9 +65,15 @@ test("a node's CPU, memory and disk are charted from its agent's samples", async
 		expect(forged.status()).toBe(401);
 
 		await page.reload();
-		const row = page.locator('[data-testid="node-row"][data-node="metrics-box"]');
-		await row.getByRole('button', { name: 'Show metrics' }).click();
-		const metrics = row.getByTestId('node-metrics');
+		const machine = page.locator('[data-testid="machine-node"][data-node="metrics-box"]');
+		await machine.click();
+		const inspector = page.getByTestId('node-inspector');
+		// what's reserved by requests sits in the Overview tab
+		await expect(inspector.getByTestId('node-reserved')).toContainText(
+			'CPU: 0 CPUs of 4 CPUs reserved'
+		);
+		await inspector.getByRole('tab', { name: 'Metrics' }).click();
+		const metrics = inspector.getByTestId('node-metrics');
 		const cpu = metrics.getByTestId('metric-panel').filter({ hasText: 'CPU' });
 		// Identical samples keep the assertion stable across a minute boundary.
 		await expect(cpu).toContainText('30%');
@@ -66,8 +81,6 @@ test("a node's CPU, memory and disk are charted from its agent's samples", async
 			'2.9 GB of 7.8 GB'
 		);
 		await expect(metrics.getByTestId('node-disk')).toContainText('45 GB of 100 GB (45%)');
-		// what's reserved by requests sits beside what's measured
-		await expect(row.getByTestId('node-reserved')).toContainText('CPU: 0 CPUs of 4 CPUs reserved');
 
 		// the chart moves through time with the keyboard, and the same numbers come as a table
 		const slider = cpu.getByRole('slider');

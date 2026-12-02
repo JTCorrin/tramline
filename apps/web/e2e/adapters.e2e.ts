@@ -1,70 +1,79 @@
-import { becomeInstallAdmin, expect, test } from './helpers';
+import { becomeInstallAdmin, expect, openNodesAddMenu, test } from './helpers';
 
 // the e2e server offers the in-memory fake adapter (TRAMLINE_FAKE_ADAPTER=1)
 test('connect a compute account, test it, and create a machine with it', async ({ page }) => {
 	await becomeInstallAdmin(page);
-	const accounts = page.getByTestId('compute-accounts');
-	await accounts.getByRole('button', { name: 'Connect an account' }).click();
-	await accounts.getByRole('combobox', { name: 'Provider' }).click();
-	await page.getByRole('option', { name: 'Fake cloud' }).click();
-	await accounts.getByLabel('Account name').fill('Fake lab');
-	// the form is generated from the adapter's credentials schema
-	await accounts.getByLabel('API token').fill('wrong-token');
-	await accounts.getByRole('button', { name: 'Connect', exact: true }).click();
-	const account = accounts.getByTestId('compute-account').filter({ hasText: 'Fake lab' });
-	await expect(account).toContainText('Fake cloud · 0 nodes');
+	await openNodesAddMenu(page);
+	await page.getByRole('option', { name: /Fake cloud/ }).click();
 
-	await account.getByRole('button', { name: 'Test connection' }).click();
+	const dialog = page.getByTestId('provider-dialog');
+	await dialog.getByLabel('Account name').fill('Fake lab');
+	// the form is generated from the adapter's credentials schema
+	await dialog.getByLabel('API token').fill('wrong-token');
+	await dialog.getByRole('button', { name: 'Connect', exact: true }).click();
+
+	const group = page.locator('[data-testid="provider-group-node"][data-account="Fake lab"]');
+	await expect(group).toContainText('Fake cloud · 0 nodes');
+
+	// open provider inspector -> Settings -> test connection
+	await group.click({ position: { x: 80, y: 28 } });
+	const inspector = page.getByTestId('node-inspector');
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByRole('button', { name: 'Test connection' }).click();
 	await expect(page.getByText('Fake lab: The API token was rejected')).toBeVisible();
 
 	// the saved token is never shown; a new one replaces it
-	await account.getByRole('button', { name: 'Edit' }).click();
-	await expect(accounts.getByLabel('API token')).toHaveValue('');
-	await accounts.getByLabel('API token').fill('fake-token');
-	await accounts.getByRole('button', { name: 'Save' }).click();
-	await account.getByRole('button', { name: 'Test connection' }).click();
+	await inspector.getByRole('button', { name: 'Edit' }).click();
+	await expect(dialog.getByLabel('API token')).toHaveValue('');
+	await dialog.getByLabel('API token').fill('fake-token');
+	await dialog.getByRole('button', { name: 'Save' }).click();
+	await inspector.getByRole('button', { name: 'Test connection' }).click();
 	await expect(page.getByText('Fake lab: connected')).toBeVisible();
 
-	// a new machine on the account, with a GPU size
+	// a new machine on the account, with a GPU size, provisioned from the provider group
 	await page.reload();
-	const add = page.getByTestId('add-node');
-	await add.getByRole('combobox', { name: 'Machine' }).click();
-	await page.getByRole('option', { name: 'New machine on Fake lab' }).click();
-	await add.getByLabel('Name').fill('gpu-e2e');
-	await expect(add.getByRole('combobox', { name: 'Region' })).toHaveText('Fake Region 1');
-	await add.getByRole('combobox', { name: 'Size' }).click();
+	await expect(group).toBeVisible();
+	await group.getByTestId('provider-add-machine').click();
+	const provision = page.getByTestId('provision-machine-dialog');
+	await provision.getByLabel('Name').fill('gpu-e2e');
+	await expect(provision.getByRole('combobox', { name: 'Region' })).toHaveText('Fake Region 1');
+	await provision.getByRole('combobox', { name: 'Size' }).click();
 	await page.getByRole('option', { name: /GPU · 8 vCPU · 64 GB · 1× NVIDIA L4/ }).click();
 	// a GPU machine says what it costs before it's made
-	const asked = new Promise<string>((resolve) =>
-		page.once('dialog', (dialog) => {
-			resolve(dialog.message());
-			void dialog.accept();
-		})
-	);
-	await add.getByRole('button', { name: 'Create machine' }).click();
-	expect(await asked).toContain('costs $0.80 an hour (about $584 a month)');
-	const pending = add.getByTestId('provisioning-node').filter({ hasText: 'gpu-e2e' });
+	await provision.getByRole('button', { name: 'Create machine' }).click();
+	const confirm = page.getByRole('alertdialog');
+	await expect(confirm).toContainText('costs $0.80 an hour (about $584 a month)');
+	await confirm.getByRole('button', { name: 'Create machine' }).click();
+
+	const pending = page.locator('[data-testid="provisioning-canvas-node"][data-node="gpu-e2e"]');
 	await expect(pending).toContainText('Waiting to enroll');
 	await expect(pending).toContainText('Fake lab · gpu');
 
 	// an account with machines can't be removed; destroying the machine frees it
-	page.once('dialog', (dialog) => dialog.accept());
-	await account.getByRole('button', { name: 'Remove' }).click();
+	await group.click({ position: { x: 80, y: 28 } });
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByRole('button', { name: 'Remove' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(page.getByText('Fake lab still has 1 node')).toBeVisible();
-	page.once('dialog', (dialog) => dialog.accept());
-	await pending.getByRole('button', { name: 'Destroy' }).click();
+
+	await pending.click();
+	await inspector.getByRole('button', { name: 'Destroy' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Destroy' }).click();
 	await expect(pending).toHaveCount(0);
-	page.once('dialog', (dialog) => dialog.accept());
-	await account.getByRole('button', { name: 'Remove' }).click();
-	await expect(account).toHaveCount(0);
+
+	await group.click({ position: { x: 80, y: 28 } });
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByRole('button', { name: 'Remove' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+	await expect(group).toHaveCount(0);
 });
 
 test('the Proxmox form asks for what a cloud-init template clone needs', async ({ page }) => {
 	await becomeInstallAdmin(page);
-	const accounts = page.getByTestId('compute-accounts');
-	await accounts.getByRole('button', { name: 'Connect an account' }).click();
-	await accounts.getByRole('combobox', { name: 'Provider' }).click();
-	await page.getByRole('option', { name: 'Proxmox VE' }).click();
+	await openNodesAddMenu(page);
+	await page.getByRole('option', { name: /Proxmox VE/ }).click();
+
+	const dialog = page.getByTestId('provider-dialog');
 	for (const label of [
 		'Proxmox URL',
 		'API token ID',
@@ -73,10 +82,10 @@ test('the Proxmox form asks for what a cloud-init template clone needs', async (
 		'CA certificate',
 		'Template VM ID'
 	]) {
-		await expect(accounts.getByLabel(label, { exact: true })).toBeVisible();
+		await expect(dialog.getByLabel(label, { exact: true })).toBeVisible();
 	}
-	await expect(accounts.getByLabel('API token secret')).toHaveAttribute('type', 'password');
-	await accounts.getByRole('button', { name: 'Cancel' }).click();
+	await expect(dialog.getByLabel('API token secret')).toHaveAttribute('type', 'password');
+	await dialog.getByRole('button', { name: 'Cancel' }).click();
 });
 
 test('a cloud-init seed answers without a session, and only with a valid ID', async ({
@@ -101,6 +110,7 @@ test('compare where a workload could run, then create the cheapest machine for i
 	expect(connected.ok(), await connected.text()).toBe(true);
 	await page.reload();
 
+	await page.getByTestId('compare-prices-button').click();
 	const compare = page.getByTestId('compare-prices');
 	await compare.getByLabel('GPUs').fill('1');
 	await compare.getByRole('combobox', { name: 'Account' }).click();
@@ -135,30 +145,26 @@ test('compare where a workload could run, then create the cheapest machine for i
 	// one click (and a name) creates it, after saying what it costs
 	await offers.first().getByRole('button', { name: 'Create node' }).click();
 	await compare.getByLabel('Node name').fill('cheap-e2e');
-	const asked = new Promise<string>((resolve) =>
-		page.once('dialog', (dialog) => {
-			resolve(dialog.message());
-			void dialog.accept();
-		})
-	);
 	await compare.getByRole('button', { name: 'Create', exact: true }).click();
-	expect(await asked).toContain('about $2.92 a month');
-	expect(await asked).toContain('Traffic out is extra: about $1.00 for 100 GB');
-	const pending = page
-		.getByTestId('add-node')
-		.getByTestId('provisioning-node')
-		.filter({ hasText: 'cheap-e2e' });
+	const confirm = page.getByRole('alertdialog');
+	await expect(confirm).toContainText('about $2.92 a month');
+	await expect(confirm).toContainText('Traffic out is extra: about $1.00 for 100 GB');
+	await confirm.getByRole('button', { name: 'Create node' }).click();
+
+	const pending = page.locator('[data-testid="provisioning-canvas-node"][data-node="cheap-e2e"]');
 	await expect(pending).toContainText('Fake prices · small');
 
 	// tidy up: the machine, then the account
-	page.once('dialog', (dialog) => dialog.accept());
-	await pending.getByRole('button', { name: 'Destroy' }).click();
+	await pending.click();
+	const inspector = page.getByTestId('node-inspector');
+	await inspector.getByRole('button', { name: 'Destroy' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Destroy' }).click();
 	await expect(pending).toHaveCount(0);
-	const account = page
-		.getByTestId('compute-accounts')
-		.getByTestId('compute-account')
-		.filter({ hasText: 'Fake prices' });
-	page.once('dialog', (dialog) => dialog.accept());
-	await account.getByRole('button', { name: 'Remove' }).click();
-	await expect(account).toHaveCount(0);
+
+	const group = page.locator('[data-testid="provider-group-node"][data-account="Fake prices"]');
+	await group.click({ position: { x: 80, y: 28 } });
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByRole('button', { name: 'Remove' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+	await expect(group).toHaveCount(0);
 });

@@ -87,7 +87,18 @@ export async function becomeInstallAdmin(page: Page) {
 		await page.getByLabel('Setup token').fill(token.trim());
 		await page.getByRole('button', { name: 'Claim' }).click();
 	}
-	await expect(page.getByTestId('install-admins')).toBeVisible();
+	await expect(page.getByTestId('nodes-add-button')).toBeVisible();
+}
+
+/** Opens the /nodes Add palette and clicks the LAN/direct escape hatch when the tunnel gate is active. */
+export async function openNodesAddMenu(page: Page) {
+	await page.getByTestId('nodes-add-button').click();
+	const bypass = page.getByRole('option', {
+		name: /Running on a LAN or already have a public URL/
+	});
+	if (await bypass.isVisible()) {
+		await bypass.click();
+	}
 }
 
 /** Creates a project from the dashboard and opens its canvas. */

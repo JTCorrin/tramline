@@ -8,10 +8,14 @@ test("a service's monthly cost is its share of the node it runs on", async ({ pa
 	await page.goto('/nodes');
 
 	// the local machine has no provider to price it, so say what it costs
-	const local = page.locator('[data-testid="node-row"][data-node="local"]');
-	await local.getByLabel('Monthly cost').fill('40');
-	await local.getByRole('button', { name: 'Save cost' }).click();
-	await expect(local.getByTestId('node-cost')).toHaveText('· $40/mo (entered)');
+	const cp = page.getByTestId('control-plane-node');
+	const inspector = page.getByTestId('node-inspector');
+	await cp.click();
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByLabel('Monthly cost').fill('40');
+	await inspector.getByRole('button', { name: 'Save cost' }).click();
+	await inspector.getByRole('tab', { name: 'Overview' }).click();
+	await expect(inspector.getByTestId('node-cost')).toHaveText('· $40/mo (entered)');
 
 	try {
 		await page.goto('/');
@@ -46,8 +50,11 @@ test("a service's monthly cost is its share of the node it runs on", async ({ pa
 		await expect(page.getByTestId('environment-spent')).toContainText('Spent this month');
 	} finally {
 		await page.goto('/nodes');
-		await local.getByLabel('Monthly cost').fill('');
-		await local.getByRole('button', { name: 'Save cost' }).click();
-		await expect(local.getByTestId('node-cost')).toHaveCount(0);
+		await cp.click();
+		await inspector.getByRole('tab', { name: 'Settings' }).click();
+		await inspector.getByLabel('Monthly cost').fill('');
+		await inspector.getByRole('button', { name: 'Save cost' }).click();
+		await inspector.getByRole('tab', { name: 'Overview' }).click();
+		await expect(inspector.getByTestId('node-cost')).toHaveCount(0);
 	}
 });

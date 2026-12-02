@@ -3,7 +3,14 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { E2E_AGENT_IMAGE, E2E_NODE, INGRESS_PORT } from '../playwright.config';
-import { becomeInstallAdmin, createProject, expect, test, viaIngress } from './helpers';
+import {
+	becomeInstallAdmin,
+	createProject,
+	expect,
+	openNodesAddMenu,
+	test,
+	viaIngress
+} from './helpers';
 
 test.skip(process.env.TRAMLINE_E2E_DOCKER !== '1', 'needs Docker: set TRAMLINE_E2E_DOCKER=1');
 // a fresh Docker daemon pulls Caddy and the workload's image
@@ -116,13 +123,16 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 
 	// an install admin creates a join command, starting the node cordoned
 	await becomeInstallAdmin(page);
-	const add = page.getByTestId('add-node');
+	await openNodesAddMenu(page);
+	await page.getByRole('option', { name: /Manual machine/ }).click();
+	const add = page.getByTestId('provision-machine-dialog');
 	await add.getByLabel('Name').fill('dind');
 	await add.getByRole('switch', { name: 'Start cordoned' }).click();
 	await add.getByRole('button', { name: 'Create join command' }).click();
 	const command = await page.getByTestId('join-command').inputValue();
 	expect(command).toContain('/install.sh | sudo sh -s -- --url http://localhost:4173 --token ');
 	const token = command.split('--token ')[1]!;
+	await add.getByRole('button', { name: 'Done' }).click();
 
 	// the agent joins with it (on this machine, driving the second daemon)
 	agent = spawn('pnpm', ['--filter', '@tramline/agent', 'start'], {
@@ -141,9 +151,10 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	agent.stdout?.on('data', (chunk) => (agentLog += chunk));
 	agent.stderr?.on('data', (chunk) => (agentLog += chunk));
 
-	const row = page.locator('[data-testid="node-row"][data-node="dind"]');
-	await expect(row).toContainText('online', { timeout: 60_000 });
-	await expect(row).toContainText('Cordoned');
+	const machine = page.locator('[data-testid="machine-node"][data-node="dind"]');
+	const inspector = page.getByTestId('node-inspector');
+	await expect(machine).toContainText('online', { timeout: 60_000 });
+	await expect(machine).toContainText('Cordoned');
 	expect(agentLog).toContain('joined as node dind');
 
 	// a service pinned to the cordoned node still runs there
@@ -179,8 +190,9 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 
 	// neither node has a public address yet, so the mesh can't connect them
 	await page.goto('/nodes');
-	await expect(row.getByTestId('node-mesh')).toContainText('behind NAT');
-	await expect(row).toContainText("Can't reach local");
+	await machine.click();
+	await expect(inspector.getByTestId('node-mesh')).toContainText('behind NAT');
+	await expect(inspector).toContainText("Can't reach local");
 
 	// give the second node an address the first can reach: here, on the first node's mesh network
 	const nodes = (await (await page.request.get('/api/v1/nodes')).json()) as {
@@ -214,10 +226,12 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 		],
 		{ encoding: 'utf8' }
 	).trim();
-	await row.getByLabel('Mesh endpoint').fill(`${ip}:51820`);
-	await row.getByRole('button', { name: 'Save', exact: true }).click();
-	await expect(row.getByTestId('node-mesh')).toContainText(`reachable at ${ip}:51820`);
-	await expect(row).not.toContainText("Can't reach");
+	await inspector.getByRole('tab', { name: 'Settings' }).click();
+	await inspector.getByLabel('Mesh endpoint').fill(`${ip}:51820`);
+	await inspector.getByRole('button', { name: 'Save', exact: true }).click();
+	await inspector.getByRole('tab', { name: 'Overview' }).click();
+	await expect(inspector.getByTestId('node-mesh')).toContainText(`reachable at ${ip}:51820`);
+	await expect(inspector).not.toContainText("Can't reach");
 
 	// the local node is an edge, so it serves the service's domain too, over the mesh
 	const onLocal = () => viaIngress(request, INGRESS_PORT, url.hostname);
@@ -256,10 +270,11 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 
 	// draining keeps a pinned service where it is
 	await page.goto('/nodes');
-	await expect(row).toContainText('1 deployment');
-	await row.getByRole('button', { name: 'Drain' }).click();
+	await machine.click();
+	await expect(inspector).toContainText('1 deployment');
+	await inspector.getByRole('button', { name: 'Drain' }).click();
 	await expect(page.getByText('Staying: whoami')).toBeVisible();
-	await expect(row).toContainText('Draining');
+	await expect(inspector).toContainText('Draining');
 
 	// unpinned, it can't go back to a cordoned node, so it moves to the local one
 	await page.goBack();
@@ -315,18 +330,20 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	await expect.poll(async () => (await onNode2()).status, { timeout: 60_000 }).toBe(200);
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
 	await page.goto('/nodes');
-	await expect(row).toContainText('1 deployment');
-	await row.getByRole('button', { name: 'Drain' }).click();
-	await expect(row).toContainText('Draining');
+	await machine.click();
+	await expect(inspector).toContainText('1 deployment');
+	await inspector.getByRole('button', { name: 'Drain' }).click();
+	await expect(inspector).toContainText('Draining');
 	await expect.poll(() => workloads(inNode), { timeout: 300_000 }).toBe(0);
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
 
 	// an empty node can be removed, and its agent is shut out
 	await page.goto('/nodes');
-	await expect(row).toContainText('0 deployments', { timeout: 30_000 });
-	page.once('dialog', (d) => d.accept());
-	await row.getByRole('button', { name: 'Remove' }).click();
-	await expect(row).toHaveCount(0);
+	await machine.click();
+	await expect(inspector).toContainText('0 deployments', { timeout: 30_000 });
+	await inspector.getByRole('button', { name: 'Remove' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+	await expect(machine).toHaveCount(0);
 	await expect.poll(() => agentLog, { timeout: 30_000 }).toContain('no longer knows this node');
 	// alone again, the local node leaves the mesh
 	await expect
