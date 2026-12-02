@@ -14,7 +14,7 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
-    init: true
+    # no `init: true`: the image's entrypoint is tini, which must be PID 1 to reap zombies
     ports:
       - '${TRAMLINE_BIND:-0.0.0.0}:${TRAMLINE_PORT:-3000}:3000'
     env_file:
