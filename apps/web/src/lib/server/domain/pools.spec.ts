@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { registerAdapter } from '../adapters/registry';
 import { deployment, joinToken, node } from '../db/schema';
 import { reconcile } from '../nodes/reconciler';
+import { containerName } from '../nodes/names';
 import { ensureLocalNode, join, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as adapters from './adapters';
@@ -204,6 +205,46 @@ describe('node pools', () => {
 			expect.stringMatching(/^web-/),
 			expect.stringMatching(/^capped-/)
 		]);
+	});
+
+	it('waits for work that is only waiting for the services it starts after', async () => {
+		const { ctx, account, project, env, local } = setup();
+		await createPool(ctx, account.id);
+		// the database fits on the local node, where it's placed but not online yet
+		const db = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 256 } });
+		expect(db.row().nodeId).toBe(local.id);
+		const api = deploy(ctx, project.id, env.id, {
+			deploy: { memoryMb: 2048, dependsOn: [db.svc.name] }
+		});
+		expect(api.row().message).toBe(
+			`Waiting for ${db.svc.name} to be online, which it starts after`
+		);
+		await scale(ctx, later(30));
+		expect(created).toHaveLength(0);
+
+		// once it's online, the api really needs room, which only a new machine has
+		recordReport(ctx.db, local.id, {
+			revision: null,
+			containers: [
+				{
+					name: containerName(db.row().id, 0),
+					deploymentId: db.row().id,
+					replica: 0,
+					state: 'running',
+					healthy: null,
+					exitCode: null,
+					restartCount: 0,
+					error: null,
+					startedAt: new Date(Date.now() - 10_000).toISOString()
+				}
+			]
+		});
+		reconcile(ctx.db, ctx.settings);
+		expect(db.row().status).toBe('active');
+		reconcile(ctx.db, ctx.settings);
+		expect(api.row().message).toBe('Waiting for a node with 2048 MB of memory free');
+		await scale(ctx, later(60));
+		expect(created).toHaveLength(1);
 	});
 
 	it("only grows for work that fits its size, isn't tied to another node, and is in its environment", async () => {

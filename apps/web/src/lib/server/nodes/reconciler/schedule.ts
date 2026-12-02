@@ -347,7 +347,7 @@ const scanMode = (dep: DeploymentRow) => dep.config.build.scan ?? 'warn';
  * environment) whose latest deployment isn't online yet. A name that matches
  * no service doesn't hold it up.
  */
-function notOnline(db: Db, dep: DeploymentRow): string[] {
+export function notOnline(db: Db, dep: DeploymentRow): string[] {
 	const names = dep.config.deploy.dependsOn ?? [];
 	if (!names.length) return [];
 	const own = db

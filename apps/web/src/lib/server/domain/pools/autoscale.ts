@@ -14,6 +14,7 @@ import { notifyNodes } from '../../nodes/bus';
 import { gpuRequest, offerFits } from '../../nodes/gpus';
 import { mayUseSpot, replicaRequest } from '../../nodes/placement';
 import { isOnline, ONLINE_WINDOW_MS } from '../../nodes/registry';
+import { notOnline } from '../../nodes/reconciler/schedule';
 import { volumeFor } from '../../nodes/volumes';
 import type { PlatformSettings } from '../../settings';
 import { call, connect, destroyPending, provisionMachine, requireAccount } from '../adapters';
@@ -59,6 +60,8 @@ export function waitingFor(db: Db, row: PoolRow, now: number) {
 			if (now - dep.createdAt.getTime() < WAITING_MS) return false;
 			if (row.forEnvironment && dep.environmentId !== row.environmentId) return false;
 			if (dep.config.deploy.node) return false;
+			// waiting for the services it starts after, not for room: a machine wouldn't help
+			if (notOnline(db, dep).length) return false;
 			// spot machines only take work that allows them
 			if (row.spot && !mayUseSpot(dep.config)) return false;
 			if (dep.config.volume?.mountPath && volumeFor(db, dep.serviceId, dep.environmentId)?.nodeId) {
