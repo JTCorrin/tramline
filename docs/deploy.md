@@ -36,7 +36,7 @@ Make sure the SSH user you configure for Forgejo is in the `docker` group (`sudo
 
 ## 2. Forgejo Actions setup (`https://forge.purecambo.org`)
 
-The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml) runs on your local `ubuntu` Forgejo runner on every push to `main` (and via manual `workflow_dispatch`):
+The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml) runs on your local `ubuntu-latest` Forgejo runners on every push to `main` (and via manual `workflow_dispatch`):
 
 1. Runs lint, type-check, and unit/server tests.
 2. Builds `apps/web/Dockerfile` (and `apps/agent/Dockerfile` whenever `apps/agent/**` or `packages/contracts/**` changes).
@@ -44,22 +44,22 @@ The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml)
 
 ### Required Forgejo repository secrets
 
-| Secret           | Description                                              |
-| ---------------- | -------------------------------------------------------- |
-| `DEPLOY_HOST`    | Hostname or LAN IP of the Proxmox Tramline VM            |
-| `DEPLOY_USER`    | SSH username on the Proxmox VM (must have Docker access) |
-| `DEPLOY_SSH_KEY` | Private SSH key authorized on the Proxmox VM             |
+| Secret                   | Description                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `DEPLOY_HOST`            | Hostname or LAN IP of the Proxmox Tramline VM                                       |
+| `DEPLOY_USER`            | SSH username on the Proxmox VM (must have Docker access)                            |
+| `DEPLOY_SSH_KEY`         | Private SSH key authorized on the Proxmox VM                                        |
+| `DEPLOY_SSH_KNOWN_HOSTS` | The VM's host key: `ssh-keyscan -t ed25519 <host>`. The job refuses any other host. |
 
 ### Optional Forgejo repository secrets / variables
 
-| Name                     | Type     | Default               | Description                                                                                                      |
-| ------------------------ | -------- | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DEPLOY_PORT`            | Variable | `22`                  | SSH port on the Proxmox VM                                                                                       |
-| `DEPLOY_DIR`             | Variable | `/opt/tramline`       | Directory containing `.env` and `docker-compose.yml`                                                             |
-| `DEPLOY_SSH_KNOWN_HOSTS` | Secret   | _(TOFU)_              | Output of `ssh-keyscan -p <port> <host>` for strict host-key pinning                                             |
-| `DEPLOY_REGISTRY`        | Variable | _(SSH stream)_        | Optional registry prefix (e.g. `forge.purecambo.org/jtcorrin`) to push/pull instead of streaming images over SSH |
-| `DEPLOY_REGISTRY_USER`   | Secret   | `${{ github.actor }}` | Registry username when `DEPLOY_REGISTRY` is set                                                                  |
-| `DEPLOY_REGISTRY_TOKEN`  | Secret   | `${{ github.token }}` | Registry token when `DEPLOY_REGISTRY` is set                                                                     |
+| Name                    | Type     | Default               | Description                                                                                                      |
+| ----------------------- | -------- | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `DEPLOY_PORT`           | Variable | `22`                  | SSH port on the Proxmox VM                                                                                       |
+| `DEPLOY_DIR`            | Variable | `/opt/tramline`       | Directory containing `.env` and `docker-compose.yml`                                                             |
+| `DEPLOY_REGISTRY`       | Variable | _(SSH stream)_        | Optional registry prefix (e.g. `forge.purecambo.org/jtcorrin`) to push/pull instead of streaming images over SSH |
+| `DEPLOY_REGISTRY_USER`  | Secret   | `${{ github.actor }}` | Registry username when `DEPLOY_REGISTRY` is set                                                                  |
+| `DEPLOY_REGISTRY_TOKEN` | Secret   | `${{ github.token }}` | Registry token when `DEPLOY_REGISTRY` is set                                                                     |
 
 ### Pushing to both GitHub and Forgejo
 

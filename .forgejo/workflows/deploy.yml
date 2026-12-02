@@ -1,6 +1,6 @@
 name: Deploy to Proxmox
 
-# Runs on the local Forgejo runner (https://forge.purecambo.org, label: ubuntu).
+# Runs on the local Forgejo runners (https://forge.purecambo.org, label: ubuntu-latest).
 # Ignored by GitHub Actions; deploys the Tramline control plane (+ optional agent)
 # to the Proxmox Docker Compose host over SSH whenever main passes CI.
 on:
@@ -25,7 +25,7 @@ jobs:
   ci:
     name: Lint, check and unit tests
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
-    runs-on: ubuntu
+    runs-on: ubuntu-latest
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: https://github.com/pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -43,7 +43,7 @@ jobs:
     name: Build image and deploy to Proxmox
     needs: [ci]
     if: ${{ !failure() && !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
-    runs-on: ubuntu
+    runs-on: ubuntu-latest
     env:
       DOCKER_BUILDKIT: '1'
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -59,11 +59,14 @@ jobs:
       - name: Validate deploy configuration
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
         run: |
           set -eu
           [ -n "$DEPLOY_HOST" ] || { echo "Missing secret: DEPLOY_HOST" >&2; exit 1; }
           [ -n "$DEPLOY_USER" ] || { echo "Missing secret: DEPLOY_USER" >&2; exit 1; }
           [ -n "$DEPLOY_SSH_KEY" ] || { echo "Missing secret: DEPLOY_SSH_KEY" >&2; exit 1; }
+          # the job holds the deploy key, so it only ever talks to the host it expects
+          [ -n "$DEPLOY_SSH_KNOWN_HOSTS" ] || { echo "Missing secret: DEPLOY_SSH_KNOWN_HOSTS (ssh-keyscan -t ed25519 <host>)" >&2; exit 1; }
 
       - name: Decide whether to rebuild agent image
         id: changes
@@ -156,16 +159,9 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$SSH_DIR/id"
           chmod 600 "$SSH_DIR/id"
 
-          SSH_OPTS=(-i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15)
-          SCP_OPTS=(-i "$SSH_DIR/id" -P "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15)
-          if [ -n "$DEPLOY_SSH_KNOWN_HOSTS" ]; then
-            printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
-            SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
-            SCP_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
-          else
-            SSH_OPTS+=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
-            SCP_OPTS+=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
-          fi
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          SSH_OPTS=(-i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
+          SCP_OPTS=(-i "$SSH_DIR/id" -P "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
           TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
 
           ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p '$DEPLOY_DIR'"
