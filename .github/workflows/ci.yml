@@ -26,6 +26,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm check
+      - run: pnpm build
+        env:
+          TRAMLINE_SECRET_KEY: ci-build-placeholder-not-used-at-runtime
 
   unit:
     name: Unit tests and coverage

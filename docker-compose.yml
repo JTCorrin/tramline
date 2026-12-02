@@ -1,0 +1,78 @@
+# Tramline control plane (+ optional local node agent on the same host).
+#
+# Quick start:
+#   cp apps/web/.env.example .env
+#   # Set TRAMLINE_SECRET_KEY (openssl rand -base64 32) and TRAMLINE_URL in .env
+#   docker compose up -d
+#
+# To also run the built-in `local` node agent on this same machine, add
+# `COMPOSE_PROFILES=local-agent` to `.env` (or pass `--profile local-agent`).
+services:
+  web:
+    image: ${TRAMLINE_IMAGE:-ghcr.io/jtcorrin/tramline:latest}
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    init: true
+    ports:
+      - '${TRAMLINE_BIND:-0.0.0.0}:${TRAMLINE_PORT:-3000}:3000'
+    env_file:
+      - .env
+    environment:
+      TRAMLINE_DATA_DIR: /data
+      TRAMLINE_DATABASE_PATH: /data/tramline.db
+    volumes:
+      - tramline-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # Optional: runs the built-in `local` node on this same machine.
+  # Leave disabled if this host was enrolled separately with install.sh or only uses remote nodes.
+  agent:
+    profiles: ['local-agent']
+    image: ${TRAMLINE_AGENT_IMAGE:-ghcr.io/jtcorrin/tramline-agent:latest}
+    build:
+      context: .
+      dockerfile: apps/agent/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      TRAMLINE_URL: http://web:3000
+      TRAMLINE_AGENT_TOKEN_FILE: /data/local-agent.token
+      TRAMLINE_MESH_IMAGE: ${TRAMLINE_AGENT_IMAGE:-ghcr.io/jtcorrin/tramline-agent:latest}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tramline-data:/data:ro
+      - tramline-agent:/var/lib/tramline
+    cap_drop:
+      - ALL
+    # Allows reading the 0600 node-owned local-agent.token from the read-only /data mount
+    cap_add:
+      - DAC_READ_SEARCH
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    pids_limit: 512
+
+volumes:
+  tramline-data:
+  tramline-agent:

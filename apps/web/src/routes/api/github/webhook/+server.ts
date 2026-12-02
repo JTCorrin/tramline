@@ -52,7 +52,7 @@ function recordDelivery(id: string | null, now = Date.now()) {
 }
 
 /** Test seam: clear remembered webhook delivery IDs. */
-export const resetWebhookDeliveries = () => deliveries.clear();
+export const _resetWebhookDeliveries = () => deliveries.clear();
 
 /** GitHub App webhooks. Every delivery must carry a valid HMAC signature. */
 export const POST: RequestHandler = async ({ request }) => {

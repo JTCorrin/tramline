@@ -103,7 +103,7 @@ const signed = (body: object, event: string, secret = 'hook-secret') => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	resetTokenCache();
-	webhook.resetWebhookDeliveries();
+	webhook._resetWebhookDeliveries();
 });
 
 describe('webhook', () => {

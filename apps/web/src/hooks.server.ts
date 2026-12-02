@@ -171,7 +171,13 @@ export const init: ServerInit = () => {
 
 function needsSession(event: Parameters<Handle>[0]['event']) {
 	const { pathname } = event.url;
-	if (pathname.startsWith('/api/agent/v1/') || pathname === '/api/github/webhook') return false;
+	if (
+		pathname === '/api/health' ||
+		pathname.startsWith('/api/agent/v1/') ||
+		pathname === '/api/github/webhook'
+	) {
+		return false;
+	}
 	const authHeader = event.request.headers.get('authorization');
 	if (authHeader && /^Bearer\s+/i.test(authHeader)) return false;
 	return Boolean(event.request.headers.get('cookie'));

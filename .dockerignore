@@ -4,7 +4,9 @@
 **/coverage
 **/test-results
 **/playwright-report
+apps/web/build
 apps/web/data
+.claude
 .env
 .env.*
 !.env.example

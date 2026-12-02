@@ -1,0 +1,233 @@
+name: Deploy to Proxmox
+
+# Runs on the local Forgejo runner (https://forge.purecambo.org, label: ubuntu).
+# Ignored by GitHub Actions; deploys the Tramline control plane (+ optional agent)
+# to the Proxmox Docker Compose host over SSH whenever main passes CI.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: 'Skip lint/typecheck/unit tests (fast redeploy)'
+        type: boolean
+        default: false
+      build_agent:
+        description: 'Also rebuild and transfer the node agent image'
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-proxmox
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Lint, check and unit tests
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.skip_tests }}
+    runs-on: ubuntu
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: https://github.com/pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: https://github.com/actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm check
+      - run: pnpm --filter '!@tramline/web' test
+      - run: pnpm --filter @tramline/web exec vitest run --project server
+
+  deploy:
+    name: Build image and deploy to Proxmox
+    needs: [ci]
+    if: ${{ !failure() && !cancelled() && (needs.ci.result == 'success' || needs.ci.result == 'skipped') }}
+    runs-on: ubuntu
+    env:
+      DOCKER_BUILDKIT: '1'
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/tramline' }}
+      DEPLOY_REGISTRY: ${{ vars.DEPLOY_REGISTRY || '' }}
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      - name: Validate deploy configuration
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -eu
+          [ -n "$DEPLOY_HOST" ] || { echo "Missing secret: DEPLOY_HOST" >&2; exit 1; }
+          [ -n "$DEPLOY_USER" ] || { echo "Missing secret: DEPLOY_USER" >&2; exit 1; }
+          [ -n "$DEPLOY_SSH_KEY" ] || { echo "Missing secret: DEPLOY_SSH_KEY" >&2; exit 1; }
+
+      - name: Decide whether to rebuild agent image
+        id: changes
+        env:
+          INPUT_BUILD_AGENT: ${{ inputs.build_agent }}
+        run: |
+          set -eu
+          BUILD_AGENT="false"
+          if [ "$INPUT_BUILD_AGENT" = "true" ]; then
+            BUILD_AGENT="true"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            if git diff --name-only HEAD~1 HEAD -- apps/agent packages/contracts pnpm-lock.yaml | grep -q .; then
+              BUILD_AGENT="true"
+            fi
+          fi
+          echo "agent=$BUILD_AGENT" >> "$GITHUB_OUTPUT"
+
+      - name: Build Tramline web image
+        id: build
+        run: |
+          set -eu
+          SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-12)"
+          if [ -n "$DEPLOY_REGISTRY" ]; then
+            WEB_REPO="${DEPLOY_REGISTRY%/}/tramline"
+            AGENT_REPO="${DEPLOY_REGISTRY%/}/tramline-agent"
+          else
+            WEB_REPO="tramline"
+            AGENT_REPO="tramline-agent"
+          fi
+          WEB_IMAGE="${WEB_REPO}:${SHORT_SHA}"
+          WEB_LATEST="${WEB_REPO}:latest"
+          AGENT_IMAGE="${AGENT_REPO}:${SHORT_SHA}"
+          AGENT_LATEST="${AGENT_REPO}:latest"
+
+          docker build \
+            -f apps/web/Dockerfile \
+            --build-arg "VERSION=${GITHUB_SHA}" \
+            -t "$WEB_IMAGE" \
+            -t "$WEB_LATEST" \
+            .
+
+          if [ "${{ steps.changes.outputs.agent }}" = "true" ]; then
+            docker build \
+              -f apps/agent/Dockerfile \
+              --build-arg "VERSION=${GITHUB_SHA}" \
+              -t "$AGENT_IMAGE" \
+              -t "$AGENT_LATEST" \
+              .
+          fi
+
+          {
+            echo "web_image=$WEB_IMAGE"
+            echo "web_latest=$WEB_LATEST"
+            echo "agent_image=$AGENT_IMAGE"
+            echo "agent_latest=$AGENT_LATEST"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Push images to registry (when DEPLOY_REGISTRY is set)
+        if: ${{ env.DEPLOY_REGISTRY != '' }}
+        env:
+          REGISTRY_USER: ${{ secrets.DEPLOY_REGISTRY_USER || github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.DEPLOY_REGISTRY_TOKEN || github.token }}
+        run: |
+          set -eu
+          REGISTRY_HOST="${DEPLOY_REGISTRY%%/*}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY_HOST" -u "$REGISTRY_USER" --password-stdin
+          docker push "${{ steps.build.outputs.web_image }}"
+          docker push "${{ steps.build.outputs.web_latest }}"
+          if [ "${{ steps.changes.outputs.agent }}" = "true" ]; then
+            docker push "${{ steps.build.outputs.agent_image }}"
+            docker push "${{ steps.build.outputs.agent_latest }}"
+          fi
+
+      - name: Deploy to Proxmox VM over SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          REGISTRY_USER: ${{ secrets.DEPLOY_REGISTRY_USER || github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.DEPLOY_REGISTRY_TOKEN || github.token }}
+          WEB_IMAGE: ${{ steps.build.outputs.web_image }}
+          WEB_LATEST: ${{ steps.build.outputs.web_latest }}
+          AGENT_IMAGE: ${{ steps.build.outputs.agent_image }}
+          AGENT_LATEST: ${{ steps.build.outputs.agent_latest }}
+          BUILD_AGENT: ${{ steps.changes.outputs.agent }}
+        run: |
+          set -euo pipefail
+          SSH_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SSH_DIR"' EXIT
+          chmod 700 "$SSH_DIR"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$SSH_DIR/id"
+          chmod 600 "$SSH_DIR/id"
+
+          SSH_OPTS=(-i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15)
+          SCP_OPTS=(-i "$SSH_DIR/id" -P "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15)
+          if [ -n "$DEPLOY_SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+            SSH_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
+            SCP_OPTS+=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
+          else
+            SSH_OPTS+=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
+            SCP_OPTS+=(-o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
+          fi
+          TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+
+          ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p '$DEPLOY_DIR'"
+          scp "${SCP_OPTS[@]}" docker-compose.yml "${TARGET}:${DEPLOY_DIR}/docker-compose.yml"
+
+          if [ -z "$DEPLOY_REGISTRY" ]; then
+            echo "Streaming $WEB_IMAGE to $DEPLOY_HOST..."
+            docker save "$WEB_IMAGE" | gzip -1 | ssh "${SSH_OPTS[@]}" "$TARGET" \
+              "gunzip | docker load && docker tag '$WEB_IMAGE' '$WEB_LATEST'"
+            if [ "$BUILD_AGENT" = "true" ]; then
+              echo "Streaming $AGENT_IMAGE to $DEPLOY_HOST..."
+              docker save "$AGENT_IMAGE" | gzip -1 | ssh "${SSH_OPTS[@]}" "$TARGET" \
+                "gunzip | docker load && docker tag '$AGENT_IMAGE' '$AGENT_LATEST'"
+            fi
+          elif [ -n "$REGISTRY_TOKEN" ]; then
+            REGISTRY_HOST="${DEPLOY_REGISTRY%%/*}"
+            printf '%s' "$REGISTRY_TOKEN" | ssh "${SSH_OPTS[@]}" "$TARGET" \
+              "docker login '$REGISTRY_HOST' -u '$REGISTRY_USER' --password-stdin"
+          fi
+
+          ssh "${SSH_OPTS[@]}" "$TARGET" \
+            "bash -s -- $(printf '%q ' "$DEPLOY_DIR" "$DEPLOY_REGISTRY" "$WEB_IMAGE" "$AGENT_IMAGE" "$BUILD_AGENT")" \
+            <<'REMOTE'
+          set -euo pipefail
+          DEPLOY_DIR="$1"
+          DEPLOY_REGISTRY="$2"
+          WEB_IMAGE="$3"
+          AGENT_IMAGE="$4"
+          BUILD_AGENT="$5"
+          cd "$DEPLOY_DIR"
+          if [ ! -f .env ]; then
+            echo "Error: $DEPLOY_DIR/.env is missing. Create it from apps/web/.env.example first." >&2
+            exit 1
+          fi
+
+          if [ -n "$DEPLOY_REGISTRY" ]; then
+            docker pull "$WEB_IMAGE"
+            if [ "$BUILD_AGENT" = "true" ]; then
+              docker pull "$AGENT_IMAGE"
+            fi
+          fi
+
+          export TRAMLINE_IMAGE="$WEB_IMAGE"
+          if [ "$BUILD_AGENT" = "true" ]; then
+            export TRAMLINE_AGENT_IMAGE="$AGENT_IMAGE"
+          fi
+
+          docker compose up -d --remove-orphans
+
+          echo "Waiting for Tramline /api/health..."
+          for _ in $(seq 1 30); do
+            if docker compose exec -T web node -e \
+              "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" \
+              >/dev/null 2>&1; then
+              echo "Tramline is healthy ($WEB_IMAGE)."
+              docker image prune -f >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Tramline failed health check! Recent logs:" >&2
+          docker compose logs --tail=60 web >&2
+          exit 1
+          REMOTE
