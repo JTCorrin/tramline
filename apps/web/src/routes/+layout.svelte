@@ -16,7 +16,6 @@
 
 <!-- its first-paint script lives in app.html so it can carry the CSP nonce -->
 <ModeWatcher defaultMode="dark" disableHeadScriptInjection />
+{@render children()}
 <Toaster richColors position="bottom-right" />
 <ConfirmDialog />
-
-{@render children()}

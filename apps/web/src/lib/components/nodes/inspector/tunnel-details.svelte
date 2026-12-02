@@ -131,7 +131,8 @@
 
 		<form class="space-y-2" onsubmit={saveOrigin}>
 			<Field.Field>
-				<Field.Label for="inspector-tunnel-origin">Tramline’s address for the connector</Field.Label>
+				<Field.Label for="inspector-tunnel-origin">Tramline’s address for the connector</Field.Label
+				>
 				<div class="flex gap-2">
 					<Input
 						id="inspector-tunnel-origin"

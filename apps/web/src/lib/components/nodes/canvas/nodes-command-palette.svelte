@@ -89,10 +89,7 @@
 		{#if canManage}
 			{#if gateActive}
 				<Command.Group heading="Step 1 · Public Access">
-					<Command.Item
-						value="public access tunnel cloudflare"
-						onSelect={() => run(onsetupTunnel)}
-					>
+					<Command.Item value="public access tunnel cloudflare" onSelect={() => run(onsetupTunnel)}>
 						<GlobeLockIcon class="text-orange-400" />
 						<div class="flex min-w-0 flex-1 flex-col">
 							<span>Public Access Tunnel</span>
@@ -104,10 +101,7 @@
 				</Command.Group>
 				<Command.Separator />
 				<Command.Group heading="LAN or direct URL">
-					<Command.Item
-						value="skip tunnel lan direct url providers manual"
-						onSelect={onbypass}
-					>
+					<Command.Item value="skip tunnel lan direct url providers manual" onSelect={onbypass}>
 						<ArrowRightIcon class="text-muted-foreground" />
 						<span class="text-xs text-muted-foreground">
 							Running on a LAN or already have a public URL? Show providers &amp; manual machines
@@ -176,7 +170,10 @@
 				<Command.Separator />
 				<Command.Group heading="Tools">
 					{#if accounts.length}
-						<Command.Item value="compare prices where should this run" onSelect={() => run(oncomparePrices)}>
+						<Command.Item
+							value="compare prices where should this run"
+							onSelect={() => run(oncomparePrices)}
+						>
 							<CalculatorIcon /> Compare prices
 						</Command.Item>
 					{/if}
@@ -226,7 +223,8 @@
 						value="jump node machine {node.name}"
 						onSelect={() => run(() => onselect({ kind: 'machine', id: node.id }))}
 					>
-						<ServerIcon /> {node.name}
+						<ServerIcon />
+						{node.name}
 					</Command.Item>
 				{/each}
 			</Command.Group>

@@ -427,9 +427,7 @@
 							/>
 							<Button size="sm" variant="outline" type="submit">Save cost</Button>
 						</div>
-						<Field.Description>
-							Leave empty to use the provider's list price.
-						</Field.Description>
+						<Field.Description>Leave empty to use the provider's list price.</Field.Description>
 					</Field.Field>
 				</form>
 			</Tabs.Content>

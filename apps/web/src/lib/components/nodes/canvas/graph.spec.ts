@@ -234,9 +234,9 @@ describe('buildNodesGraph', () => {
 			(e) => e.source === CONTROL_PLANE_ID && e.target === TUNNEL_ID
 		);
 		expect(cpToTunnel?.class).toContain('tramline-edge-healthy');
-		expect(
-			graph.edges.some((e) => e.source === TUNNEL_ID && e.target === GHOST_PROVIDER_ID)
-		).toBe(true);
+		expect(graph.edges.some((e) => e.source === TUNNEL_ID && e.target === GHOST_PROVIDER_ID)).toBe(
+			true
+		);
 	});
 
 	it('places provider groups strictly before their nested pools, machines, and provisioning nodes', () => {

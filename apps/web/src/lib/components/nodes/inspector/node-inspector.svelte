@@ -88,20 +88,20 @@
 
 	const localNode = $derived(nodes.find((n) => n.name === 'local') ?? null);
 	const machine = $derived(
-		selection.kind === 'machine' ? nodes.find((n) => n.id === selection.id) ?? null : null
+		selection.kind === 'machine' ? (nodes.find((n) => n.id === selection.id) ?? null) : null
 	);
 	const account = $derived(
-		selection.kind === 'provider' ? accounts.find((a) => a.id === selection.id) ?? null : null
+		selection.kind === 'provider' ? (accounts.find((a) => a.id === selection.id) ?? null) : null
 	);
 	const accountAdapter = $derived(
-		account ? adapters.find((a) => a.id === account.adapter) ?? null : null
+		account ? (adapters.find((a) => a.id === account.adapter) ?? null) : null
 	);
 	const pool = $derived(
-		selection.kind === 'pool' ? pools.find((p) => p.id === selection.id) ?? null : null
+		selection.kind === 'pool' ? (pools.find((p) => p.id === selection.id) ?? null) : null
 	);
 	const pending = $derived(
 		selection.kind === 'provisioning'
-			? provisioning.find((p) => p.id === selection.id) ?? null
+			? (provisioning.find((p) => p.id === selection.id) ?? null)
 			: null
 	);
 
@@ -186,9 +186,8 @@
 				<div class="min-h-0 flex-1 overflow-y-auto">
 					<Tabs.Content value="overview" class="space-y-3 p-4 text-sm">
 						<p class="text-muted-foreground">
-							This Tramline control plane is running without a co-located <code>local</code> agent.
-							Connect a Public Access Tunnel and add compute providers or manual machines to run
-							workloads.
+							This Tramline control plane is running without a co-located <code>local</code> agent. Connect
+							a Public Access Tunnel and add compute providers or manual machines to run workloads.
 						</p>
 					</Tabs.Content>
 					{#if canManage}
@@ -302,7 +301,9 @@
 	{:else if pending}
 		<header class="flex items-center gap-3 border-b px-4 py-3">
 			<span class="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted">
-				<Loader2Icon class={cn('size-4 text-muted-foreground', !pending.expired && 'animate-spin')} />
+				<Loader2Icon
+					class={cn('size-4 text-muted-foreground', !pending.expired && 'animate-spin')}
+				/>
 			</span>
 			<div class="min-w-0 flex-1">
 				<h2 class="truncate font-semibold">{pending.name}</h2>
@@ -325,7 +326,10 @@
 			</div>
 
 			{#if slow(pending)}
-				<p class="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs" data-testid="slow">
+				<p
+					class="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
+					data-testid="slow"
+				>
 					Most machines join within 5 minutes. Check that Public Access Tunnel shows Connected and
 					the address is reachable. A size under 1 GB of memory may never finish installing; destroy
 					it and pick a bigger one.

@@ -93,10 +93,7 @@
 					computeAccounts = await api().adapters.accounts();
 				}
 			}
-			if (
-				data.canManage &&
-				nodePools.some((p) => p.provisioning || p.removing || p.nodes.length)
-			) {
+			if (data.canManage && nodePools.some((p) => p.provisioning || p.removing || p.nodes.length)) {
 				nodePools = await api().pools.getAll();
 			}
 			if (data.canManage && publicAccess?.tunnel && publicAccess.tunnel.status !== 'healthy') {

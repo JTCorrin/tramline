@@ -111,8 +111,8 @@
 					/>
 					<Field.Description>
 						A custom token with <strong>Account → Cloudflare Tunnel: Edit</strong> and
-						<strong>Zone → DNS: Edit</strong> on the domain to use. Tramline keeps it encrypted, to
-						change or remove the tunnel later.
+						<strong>Zone → DNS: Edit</strong> on the domain to use. Tramline keeps it encrypted, to change
+						or remove the tunnel later.
 					</Field.Description>
 				</Field.Field>
 				<Dialog.Footer>
@@ -148,12 +148,7 @@
 				</Field.Field>
 				<Field.Field>
 					<Field.Label for="dialog-cf-origin">Tramline’s address for the connector</Field.Label>
-					<Input
-						id="dialog-cf-origin"
-						class="font-mono text-xs"
-						bind:value={originUrl}
-						required
-					/>
+					<Input id="dialog-cf-origin" class="font-mono text-xs" bind:value={originUrl} required />
 					<Field.Description>
 						Where the connector reaches this install from the node it runs on, which shares that
 						machine’s network, e.g. http://localhost:3000.

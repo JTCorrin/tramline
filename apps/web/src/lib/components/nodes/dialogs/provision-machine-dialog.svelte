@@ -68,7 +68,7 @@
 		const target =
 			initialSource && (initialSource === MANUAL || accounts.some((a) => a.id === initialSource))
 				? initialSource
-				: accounts[0]?.id ?? MANUAL;
+				: (accounts[0]?.id ?? MANUAL);
 		void choose(target);
 	});
 

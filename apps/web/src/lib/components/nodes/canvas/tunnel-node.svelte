@@ -42,7 +42,11 @@
 	</div>
 
 	<div class="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
-		<Badge variant={status.variant} class="h-5 gap-1.5 px-2 text-[11px]" data-testid="tunnel-status">
+		<Badge
+			variant={status.variant}
+			class="h-5 gap-1.5 px-2 text-[11px]"
+			data-testid="tunnel-status"
+		>
 			<span class={cn('size-1.5 rounded-full', status.dot)}></span>
 			{status.label}
 		</Badge>

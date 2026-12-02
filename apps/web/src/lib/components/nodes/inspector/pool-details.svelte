@@ -121,7 +121,10 @@
 	</div>
 
 	{#if pool.error}
-		<p class="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-xs text-red-400" data-testid="pool-error">
+		<p
+			class="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-xs text-red-400"
+			data-testid="pool-error"
+		>
 			{pool.error}{pool.errorAt ? ` (${timeAgo(pool.errorAt)})` : ''}
 		</p>
 	{:else if pool.activity}

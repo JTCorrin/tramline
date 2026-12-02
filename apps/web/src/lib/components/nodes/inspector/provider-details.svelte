@@ -118,7 +118,10 @@
 					<h3 class="text-xs font-medium text-muted-foreground">Provisioning</h3>
 					<ul class="divide-y rounded-lg border" data-testid="provider-provisioning-list">
 						{#each accountPending as pending (pending.id)}
-							<li class="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="provisioning-node">
+							<li
+								class="flex flex-wrap items-center gap-2 px-3 py-2"
+								data-testid="provisioning-node"
+							>
 								<button
 									type="button"
 									class="font-medium hover:underline"

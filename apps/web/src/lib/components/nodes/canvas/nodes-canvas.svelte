@@ -139,17 +139,17 @@
 	const menuSelection = $derived(menuNodeId ? selectionFromNodeId(menuNodeId) : null);
 	const menuMachine = $derived(
 		menuSelection?.kind === 'machine'
-			? infraNodes.find((n) => n.id === menuSelection.id) ?? null
+			? (infraNodes.find((n) => n.id === menuSelection.id) ?? null)
 			: null
 	);
 	const menuAccount = $derived(
 		menuSelection?.kind === 'provider'
-			? accounts.find((a) => a.id === menuSelection.id) ?? null
+			? (accounts.find((a) => a.id === menuSelection.id) ?? null)
 			: null
 	);
 	const menuPending = $derived(
 		menuSelection?.kind === 'provisioning'
-			? provisioning.find((p) => p.id === menuSelection.id) ?? null
+			? (provisioning.find((p) => p.id === menuSelection.id) ?? null)
 			: null
 	);
 	const connectable = $derived(adapters.filter((a) => a.id !== 'manual'));

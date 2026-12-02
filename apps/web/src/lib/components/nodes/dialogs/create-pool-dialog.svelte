@@ -10,12 +10,7 @@
 	import { reportError } from '#lib/forms.js';
 	import { defaultOffer, formatMemory, tooSmall } from '#lib/offers.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
-	import type {
-		AdapterAccount,
-		AdapterOffer,
-		AdapterRegion,
-		NodePool
-	} from '@tramline/contracts';
+	import type { AdapterAccount, AdapterOffer, AdapterRegion, NodePool } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
 
 	let {
@@ -73,7 +68,7 @@
 		const target =
 			initialAccountId && accounts.some((a) => a.id === initialAccountId)
 				? initialAccountId
-				: accounts[0]?.id ?? '';
+				: (accounts[0]?.id ?? '');
 		if (target) void chooseAccount(target);
 		if (!envs.length) void loadEnvs();
 	});
@@ -175,7 +170,10 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="max-h-[90svh] overflow-y-auto sm:max-w-lg" data-testid="create-pool-dialog">
+	<Dialog.Content
+		class="max-h-[90svh] overflow-y-auto sm:max-w-lg"
+		data-testid="create-pool-dialog"
+	>
 		<Dialog.Header>
 			<Dialog.Title>New node pool</Dialog.Title>
 			<Dialog.Description>

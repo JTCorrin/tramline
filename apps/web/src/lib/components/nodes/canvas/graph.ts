@@ -253,8 +253,8 @@ function buildProviderGroup(
 		}))
 	];
 
-	let contentW = 0;
-	let contentH = 0;
+	let contentW: number;
+	let contentH: number;
 
 	if (accountPools.length === 0 && machineItems.length === 0) {
 		const width = LAYOUT.GROUP_EMPTY_W;
@@ -670,9 +670,7 @@ export function buildNodesGraph(input: NodesGraphInput): NodesGraphResult {
 			target: manual.id,
 			animated: manual.data.node.status === 'online',
 			class:
-				manual.data.node.status === 'error'
-					? 'tramline-edge tramline-edge-error'
-					: 'tramline-edge'
+				manual.data.node.status === 'error' ? 'tramline-edge tramline-edge-error' : 'tramline-edge'
 		});
 	}
 

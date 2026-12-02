@@ -111,16 +111,16 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 
 ## Everything in the box today
 
-| Area           | What you get                                                                                                          |
-| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Area           | What you get                                                                                                            |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines |
-| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, cron services              |
-| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                    |
-| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                   |
-| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma), wired up with generated, sealed secrets                          |
-| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                  |
-| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                  |
-| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)    |
+| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, cron services                |
+| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                      |
+| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                     |
+| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma), wired up with generated, sealed secrets                            |
+| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                    |
+| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                    |
+| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)      |
 
 Want the details? [SECURITY.md](SECURITY.md) explains exactly how each protection works.
 
