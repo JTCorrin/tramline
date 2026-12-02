@@ -4,35 +4,20 @@ Tramline's control plane builds into a standalone Alpine container via [`apps/we
 
 ## 1. One-time Proxmox VM setup
 
-On the Proxmox VM where Tramline runs (requires Docker Engine + Docker Compose plugin):
+The VM needs Docker Engine with the Compose plugin, and a user for deploys that's in the `docker` group and accepts your deploy key:
 
 ```sh
-sudo mkdir -p /opt/tramline
-sudo chown "$USER:$USER" /opt/tramline
-cd /opt/tramline
+sudo useradd --create-home --groups docker deploy
+sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+echo '<deploy public key>' | sudo tee /home/deploy/.ssh/authorized_keys
+sudo install -d -m 750 -o deploy -g deploy /opt/tramline
 ```
 
-Create `/opt/tramline/.env` (based on [`apps/web/.env.example`](../apps/web/.env.example)):
+That's all. The first deploy writes `/opt/tramline/.env` itself, with a new `TRAMLINE_SECRET_KEY` (made on the VM and never printed) and `TRAMLINE_URL=http://<DEPLOY_HOST>:3000`. Edit `TRAMLINE_URL` there if you reach Tramline at another address. Other settings from [`apps/web/.env.example`](../apps/web/.env.example) go in the same file.
 
-```dotenv
-# Required: at least 32 characters (`openssl rand -base64 32`)
-TRAMLINE_SECRET_KEY=replace-with-random-secret
+The stack runs Tramline and the agent of its built-in `local` node, so a fresh install can deploy services and run the Cloudflare tunnel's connector on this VM straight away. To keep services off it, cordon `local` on the Nodes page.
 
-# Public or LAN URL where you open Tramline (also sets cookie/CSRF protocol)
-TRAMLINE_URL=http://<proxmox-vm-ip>:3000
-
-# Optional: address remote Proxmox VMs use to reach Tramline (if different from TRAMLINE_URL)
-# TRAMLINE_AGENT_URL=http://<proxmox-vm-ip>:3000
-
-# Optional: host port (defaults to 3000)
-# TRAMLINE_PORT=3000
-
-# Optional: also run the built-in `local` Docker node inside this Compose stack.
-# Leave unset if you enrolled this machine with install.sh or only use remote Proxmox VMs.
-# COMPOSE_PROFILES=local-agent
-```
-
-Make sure the SSH user you configure for Forgejo is in the `docker` group (`sudo usermod -aG docker <user>`) and has an authorized key matching your deploy key.
+**Claiming the install:** until someone does, each deploy's log ends with a notice holding the setup token: sign up, open **Nodes**, and paste it. Only people who can see the repository's Actions can read it.
 
 ## 2. Forgejo Actions setup (`https://forge.purecambo.org`)
 

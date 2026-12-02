@@ -68,6 +68,19 @@ jobs:
           # the job holds the deploy key, so it only ever talks to the host it expects
           [ -n "$DEPLOY_SSH_KNOWN_HOSTS" ] || { echo "Missing secret: DEPLOY_SSH_KNOWN_HOSTS (ssh-keyscan -t ed25519 <host>)" >&2; exit 1; }
 
+      - name: Set up SSH to the VM
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          SSH_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/deploy-ssh.XXXXXX")"
+          chmod 700 "$SSH_DIR"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$SSH_DIR/id"
+          chmod 600 "$SSH_DIR/id"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          echo "SSH_DIR=$SSH_DIR" >> "$GITHUB_ENV"
+
       - name: Decide whether to rebuild agent image
         id: changes
         env:
@@ -79,6 +92,15 @@ jobs:
             BUILD_AGENT="true"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             if git diff --name-only HEAD~1 HEAD -- apps/agent packages/contracts pnpm-lock.yaml | grep -q .; then
+              BUILD_AGENT="true"
+            fi
+          fi
+          # the stack runs the local node's agent, so a VM without its image (a first deploy) gets one
+          if [ "$BUILD_AGENT" = "false" ] && [ -z "$DEPLOY_REGISTRY" ]; then
+            if ! ssh -i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 \
+              -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts" \
+              "${DEPLOY_USER}@${DEPLOY_HOST}" 'docker image inspect tramline-agent:latest' >/dev/null 2>&1; then
+              echo "The VM has no agent image yet; building it."
               BUILD_AGENT="true"
             fi
           fi
@@ -142,8 +164,6 @@ jobs:
 
       - name: Deploy to Proxmox VM over SSH
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
           REGISTRY_USER: ${{ secrets.DEPLOY_REGISTRY_USER || github.actor }}
           REGISTRY_TOKEN: ${{ secrets.DEPLOY_REGISTRY_TOKEN || github.token }}
           WEB_IMAGE: ${{ steps.build.outputs.web_image }}
@@ -153,13 +173,6 @@ jobs:
           BUILD_AGENT: ${{ steps.changes.outputs.agent }}
         run: |
           set -euo pipefail
-          SSH_DIR="$(mktemp -d)"
-          trap 'rm -rf "$SSH_DIR"' EXIT
-          chmod 700 "$SSH_DIR"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$SSH_DIR/id"
-          chmod 600 "$SSH_DIR/id"
-
-          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
           SSH_OPTS=(-i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
           SCP_OPTS=(-i "$SSH_DIR/id" -P "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$SSH_DIR/known_hosts")
           TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
@@ -183,7 +196,7 @@ jobs:
           fi
 
           ssh "${SSH_OPTS[@]}" "$TARGET" \
-            "bash -s -- $(printf '%q ' "$DEPLOY_DIR" "$DEPLOY_REGISTRY" "$WEB_IMAGE" "$AGENT_IMAGE" "$BUILD_AGENT")" \
+            "bash -s -- $(printf '%q ' "$DEPLOY_DIR" "$DEPLOY_REGISTRY" "$WEB_IMAGE" "$AGENT_IMAGE" "$BUILD_AGENT" "$AGENT_LATEST" "$DEPLOY_HOST")" \
             <<'REMOTE'
           set -euo pipefail
           DEPLOY_DIR="$1"
@@ -191,10 +204,15 @@ jobs:
           WEB_IMAGE="$3"
           AGENT_IMAGE="$4"
           BUILD_AGENT="$5"
+          AGENT_LATEST="$6"
+          DEPLOY_HOST="$7"
           cd "$DEPLOY_DIR"
           if [ ! -f .env ]; then
-            echo "Error: $DEPLOY_DIR/.env is missing. Create it from apps/web/.env.example first." >&2
-            exit 1
+            # a first deploy: a new secret, made here and never printed, and the VM's own address
+            umask 077
+            printf '# written by the first deploy (%s); edit TRAMLINE_URL if you reach Tramline elsewhere\nTRAMLINE_SECRET_KEY=%s\nTRAMLINE_URL=http://%s:3000\n' \
+              "$(date -u +%F)" "$(openssl rand -base64 32)" "$DEPLOY_HOST" > .env
+            echo "Created $DEPLOY_DIR/.env with a new TRAMLINE_SECRET_KEY and TRAMLINE_URL=http://$DEPLOY_HOST:3000"
           fi
 
           if [ -n "$DEPLOY_REGISTRY" ]; then
@@ -204,9 +222,13 @@ jobs:
             fi
           fi
 
+          # both images pinned on every deploy, so a plain `docker compose up -d` later doesn't
+          # fall back to the compose file's public defaults
           export TRAMLINE_IMAGE="$WEB_IMAGE"
           if [ "$BUILD_AGENT" = "true" ]; then
             export TRAMLINE_AGENT_IMAGE="$AGENT_IMAGE"
+          else
+            export TRAMLINE_AGENT_IMAGE="$AGENT_LATEST"
           fi
 
           docker compose up -d --remove-orphans
@@ -217,6 +239,11 @@ jobs:
               "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" \
               >/dev/null 2>&1; then
               echo "Tramline is healthy ($WEB_IMAGE)."
+              # until someone claims the install, the deploy log says how (only people who can
+              # see this repository's Actions can read it)
+              if TOKEN="$(docker compose exec -T web cat /data/setup-token 2>/dev/null)" && [ -n "$TOKEN" ]; then
+                echo "::notice::This install has no admin yet. Sign up, open Nodes, and claim it with: $TOKEN"
+              fi
               docker image prune -f >/dev/null 2>&1 || true
               exit 0
             fi
@@ -227,3 +254,7 @@ jobs:
           docker compose logs --tail=60 web >&2
           exit 1
           REMOTE
+
+      - name: Remove the SSH key
+        if: ${{ always() }}
+        run: '[ -z "${SSH_DIR:-}" ] || rm -rf "$SSH_DIR"'

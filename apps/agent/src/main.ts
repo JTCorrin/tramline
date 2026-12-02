@@ -123,7 +123,9 @@ const agent = new Agent({
 		process.env.TRAMLINE_SSH_WATCH === 'off'
 			? undefined
 			: { image: self?.id ?? process.env.TRAMLINE_MESH_IMAGE ?? DEFAULT_MESH_IMAGE },
-	selfUpdate: self ? new SelfUpdater(runtime, { stateDir, image: self }) : undefined
+	// an agent Docker Compose runs is updated by redeploying the stack, not by replacing itself
+	selfUpdate:
+		self && !self.compose ? new SelfUpdater(runtime, { stateDir, image: self }) : undefined
 });
 
 try {

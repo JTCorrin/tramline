@@ -67,8 +67,22 @@ describe('ownImage', () => {
 			containerId: ID,
 			reference: REF,
 			id: OLD,
-			socketBind: '/run/docker.sock:/var/run/docker.sock'
+			socketBind: '/run/docker.sock:/var/run/docker.sock',
+			compose: null
 		});
+	});
+
+	it('says which Docker Compose project started it', async () => {
+		const found = await ownImage(
+			docker(async () => ({
+				Id: ID,
+				Image: OLD,
+				Config: { Image: REF, Labels: { 'com.docker.compose.project': 'tramline' } },
+				HostConfig: { Binds: ['/var/run/docker.sock:/var/run/docker.sock'] }
+			})),
+			ID
+		);
+		expect(found?.compose).toBe('tramline');
 	});
 
 	it('is null without a container, the socket, or a working Docker', async () => {

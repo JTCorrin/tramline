@@ -1,12 +1,14 @@
-# Tramline control plane (+ optional local node agent on the same host).
+# Tramline control plane, and the agent of its built-in `local` node.
 #
 # Quick start:
 #   cp apps/web/.env.example .env
 #   # Set TRAMLINE_SECRET_KEY (openssl rand -base64 32) and TRAMLINE_URL in .env
 #   docker compose up -d
 #
-# To also run the built-in `local` node agent on this same machine, add
-# `COMPOSE_PROFILES=local-agent` to `.env` (or pass `--profile local-agent`).
+# The agent makes this machine Tramline's first node, so a fresh install can deploy
+# services and run the Cloudflare tunnel's connector straight away. To keep services
+# off this machine, cordon `local` on the Nodes page; to not run the agent at all,
+# `docker compose up -d --scale agent=0`.
 services:
   web:
     image: ${TRAMLINE_IMAGE:-ghcr.io/jtcorrin/tramline:latest}
@@ -41,10 +43,8 @@ services:
       start_period: 15s
       retries: 3
 
-  # Optional: runs the built-in `local` node on this same machine.
-  # Leave disabled if this host was enrolled separately with install.sh or only uses remote nodes.
+  # The built-in `local` node's agent. Redeploying the stack updates it.
   agent:
-    profiles: ['local-agent']
     image: ${TRAMLINE_AGENT_IMAGE:-ghcr.io/jtcorrin/tramline-agent:latest}
     build:
       context: .

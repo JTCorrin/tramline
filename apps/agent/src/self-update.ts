@@ -33,6 +33,11 @@ export interface OwnImage {
 	id: string;
 	/** The host's Docker socket, as mounted into this container (`/host/path:/var/run/docker.sock`). */
 	socketBind: string;
+	/**
+	 * The Docker Compose project that started it, if any. Compose owns such a
+	 * container (a deploy updates it), so the agent doesn't replace itself.
+	 */
+	compose?: string | null;
 }
 
 interface UpdateRecord {
@@ -76,7 +81,13 @@ export async function ownImage(
 		const info = await docker.getContainer(containerId).inspect();
 		const socketBind = (info.HostConfig.Binds ?? []).find((b) => b.split(':')[1] === SOCKET);
 		if (!socketBind) return null;
-		return { containerId: info.Id, reference: info.Config.Image, id: info.Image, socketBind };
+		return {
+			containerId: info.Id,
+			reference: info.Config.Image,
+			id: info.Image,
+			socketBind,
+			compose: info.Config.Labels?.['com.docker.compose.project'] ?? null
+		};
 	} catch {
 		return null;
 	}
