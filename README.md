@@ -113,7 +113,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 
 | Area           | What you get                                                                                                          |
 | -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| **Canvas**     | Projects as a live canvas of services, environments (with one-click duplication), shared variables and staged changes |
+| **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines |
 | **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, cron services              |
 | **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                    |
 | **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                   |
@@ -139,6 +139,12 @@ pnpm dev
 ```
 
 Open **http://localhost:5173**, create an account, right-click the canvas and deploy your first service. It'll be live at `http://<service>-<id>.localhost` within moments.
+
+When you're ready to connect more machines, open **Nodes** from the account menu (top right). On a fresh install, the Nodes canvas starts with just your **Tramline Control Plane** node:
+
+1. Click **+ Add** (or the **+** button on the Control Plane node, or press <kbd>⌘K</kbd>) and choose **Public Access Tunnel** to link a Cloudflare tunnel (API token → domain dropdown). If Tramline is already reachable on your LAN or has a public `TRAMLINE_AGENT_URL`, you can skip straight to providers or manual machines from the same menu.
+2. Once the **Control Plane → Public Access Tunnel** link is connected, click **+** on the tunnel node to add a compute provider (**Proxmox VE**, **AWS**, **Azure**, **Google Cloud**, **Hetzner Cloud**, **Lambda**) or a manual Docker host. Each provider appears as a group container holding its pools and machines.
+3. Click any node on the canvas to open its inspector (metrics, cordon/drain, mesh, cost, or install admins), or switch to **List** view in the toolbar whenever you want a flat overview.
 
 ## Start from a template
 
@@ -199,9 +205,9 @@ cat /etc/pve/pve-root-ca.pem
 
 Keep the token's value, which is shown once, and the certificate that `cat` prints.
 
-**3. Let the VMs reach Tramline.** VMs can't reach `localhost`. Run Tramline on a LAN address (with the dev server, add `--host`), and set `TRAMLINE_AGENT_URL=http://<lan-ip>:5173` in `apps/web/.env`. **Nodes → Public access** then shows that address.
+**3. Let the VMs reach Tramline.** VMs can't reach `localhost`. Run Tramline on a LAN address (with the dev server, add `--host`), and set `TRAMLINE_AGENT_URL=http://<lan-ip>:5173` in `apps/web/.env`. Clicking the **Tramline Control Plane** node on **Nodes** shows that address.
 
-**4. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Proxmox VE**:
+**4. Connect the account.** On **Nodes**, click **+ Add** (or press <kbd>⌘K</kbd>). If you haven't set up a Cloudflare tunnel, click the **Running on a LAN or already have a public URL?** option at the bottom of the menu, then choose **Proxmox VE**:
 
 | Field            | Value                                                           |
 | ---------------- | --------------------------------------------------------------- |
@@ -211,13 +217,13 @@ Keep the token's value, which is shown once, and the certificate that `cat` prin
 | CA certificate   | the PEM from step 2                                             |
 | Template VM ID   | `9000`                                                          |
 
-Click **Connect**, then **Test connection**. It should say _connected_.
+Click **Connect**. Your Proxmox account appears as a provider group on the canvas; click its header to open **Settings → Test connection**. It should say _connected_.
 
-**5. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick a host under **Region** and **Small** under **Size**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**5. Add a node.** Click **+** (or **Add machine**) inside your Proxmox provider group, name it, pick a host under **Region** and **Small** under **Size**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
-Creating it can take a minute or two while Proxmox clones the template. The node then shows _Waiting to enroll_ while it boots, and moves to the node list once it joins.
+Creating it can take a minute or two while Proxmox clones the template. The node appears inside the provider group as _Waiting to enroll_ while it boots, and switches to _online_ once it joins.
 
-**6. Clean up.** Click **Remove** on the node. Tramline destroys the VM. It only ever destroys VMs tagged `tramline`.
+**6. Clean up.** Click the machine on the canvas (or right-click it) and choose **Remove**. Tramline destroys the VM. It only ever destroys VMs tagged `tramline`.
 
 **If it goes wrong**
 
@@ -247,7 +253,7 @@ More: [docs/adapters/proxmox.md](docs/adapters/proxmox.md)
 
 - **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
   1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
-  2. In Tramline, go to **Nodes → Public access → Set up a Cloudflare tunnel**. Paste the token and click **Next**.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
   3. Choose a subdomain (e.g. `tramline`) and your domain.
   4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
   5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
@@ -256,16 +262,16 @@ More: [docs/adapters/proxmox.md](docs/adapters/proxmox.md)
 
 - **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
 
-Either way, **Public access** should now say _New nodes connect to https://…_.
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
 
-**4. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Google Cloud**. Load the JSON file into **Service account key (JSON)**. That's the only field you need:
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Google Cloud**. Load the JSON file into **Service account key (JSON)**. That's the only field you need:
 
 - **Project ID**, **Network**, **Image** and **Disk size** can stay empty or as they are. Tramline takes the project from the key, and uses the `default` network, Ubuntu 24.04 and a 20 GB disk.
 - Leave **Open the mesh port** on. It lets your nodes reach each other over Tramline's encrypted WireGuard network (UDP 51820), and opens nothing else.
 
 Click **Connect**, then **Test connection**. Then delete the downloaded file.
 
-**5. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick **us-central1** and **e2-micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**5. Add a node.** Click **+** (or **Add machine**) inside your Google Cloud provider group on the canvas, name it, pick **us-central1** and **e2-micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
 **Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **Compute Engine → VM instances** with the label `tramline=node`.
 
@@ -300,7 +306,7 @@ More: [docs/adapters/gcp.md](docs/adapters/gcp.md)
 
 - **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
   1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
-  2. In Tramline, go to **Nodes → Public access → Set up a Cloudflare tunnel**. Paste the token and click **Next**.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
   3. Choose a subdomain (e.g. `tramline`) and your domain.
   4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
   5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
@@ -309,16 +315,16 @@ More: [docs/adapters/gcp.md](docs/adapters/gcp.md)
 
 - **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
 
-Either way, **Public access** should now say _New nodes connect to https://…_.
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
 
-**4. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Microsoft Azure**, and fill in the tenant ID, client ID, client secret and subscription ID. That's all you need:
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Microsoft Azure**, and fill in the tenant ID, client ID, client secret and subscription ID. That's all you need:
 
 - **Resource group**, **Image** and **Disk size** can stay as they are: a `tramline` group (created for you), Ubuntu 24.04 and a 30 GB disk.
 - Leave **Open the mesh port** on. It lets your nodes reach each other over Tramline's encrypted WireGuard network (UDP 51820), and opens nothing else.
 
 Click **Connect**, then **Test connection**.
 
-**5. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick a region such as **eastus (East US)** and the **Standard_B1s** size, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**5. Add a node.** Click **+** (or **Add machine**) inside your Azure provider group on the canvas, name it, pick a region such as **eastus (East US)** and the **Standard_B1s** size, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
 **Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the portal, everything is in the resource group `tramline`.
 
@@ -353,7 +359,7 @@ More: [docs/adapters/azure.md](docs/adapters/azure.md)
 
 - **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
   1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
-  2. In Tramline, go to **Nodes → Public access → Set up a Cloudflare tunnel**. Paste the token and click **Next**.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
   3. Choose a subdomain (e.g. `tramline`) and your domain.
   4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
   5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
@@ -362,16 +368,16 @@ More: [docs/adapters/azure.md](docs/adapters/azure.md)
 
 - **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
 
-Either way, **Public access** should now say _New nodes connect to https://…_.
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
 
-**4. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Amazon Web Services**, and enter the key ID and secret. That's all you need:
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Amazon Web Services**, and enter the key ID and secret. That's all you need:
 
 - **Disk size** can stay at 20 GB.
 - Leave **Open the mesh port** on. It lets your nodes reach each other over Tramline's encrypted WireGuard network (UDP 51820), and opens nothing else.
 
 Click **Connect**, then **Test connection**.
 
-**5. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick a region such as **us-east-1** and **t3.micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**5. Add a node.** Click **+** (or **Add machine**) inside your AWS provider group on the canvas, name it, pick a region such as **us-east-1** and **t3.micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
 **Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **EC2 → Instances** with the tag `tramline=node`.
 
@@ -401,7 +407,7 @@ More: [docs/adapters/aws.md](docs/adapters/aws.md)
 
 - **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
   1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
-  2. In Tramline, go to **Nodes → Public access → Set up a Cloudflare tunnel**. Paste the token and click **Next**.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
   3. Choose a subdomain (e.g. `tramline`) and your domain.
   4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
   5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
@@ -410,13 +416,13 @@ More: [docs/adapters/aws.md](docs/adapters/aws.md)
 
 - **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
 
-Either way, **Public access** should now say _New nodes connect to https://…_.
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
 
-**3. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Hetzner Cloud**, and paste the token. That's all you need: **Image** can stay as Ubuntu 24.04.
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Hetzner Cloud**, and paste the token. That's all you need: **Image** can stay as Ubuntu 24.04.
 
 Click **Connect**, then **Test connection**.
 
-**4. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick a location such as **fsn1 (Falkenstein)** and **cx23**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**4. Add a node.** Click **+** (or **Add machine**) inside your Hetzner provider group on the canvas, name it, pick a location such as **fsn1 (Falkenstein)** and **cx23**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
 **Create machine** takes up to a minute while Hetzner creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **Servers** with the label `tramline=node`, behind the firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network.
 
@@ -446,7 +452,7 @@ More: [docs/adapters/hetzner.md](docs/adapters/hetzner.md)
 
 - **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
   1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
-  2. In Tramline, go to **Nodes → Public access → Set up a Cloudflare tunnel**. Paste the token and click **Next**.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
   3. Choose a subdomain (e.g. `tramline`) and your domain.
   4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
   5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
@@ -455,15 +461,15 @@ More: [docs/adapters/hetzner.md](docs/adapters/hetzner.md)
 
 - **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
 
-Either way, **Public access** should now say _New nodes connect to https://…_.
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
 
-**3. Connect the account.** Go to **Nodes → Compute accounts → Connect an account → Lambda**, and paste the key. That's all you need:
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Lambda**, and paste the key. That's all you need:
 
 - Leave **Open the mesh port** on. It adds one rule to your Lambda firewall allowing UDP 51820, so your nodes can reach each other over Tramline's encrypted WireGuard network. Lambda's firewall rules apply to all your instances; the rules you already have stay.
 
 Click **Connect**, then **Test connection**.
 
-**4. Add a node.** Under **Add a node**, set **Machine** to _New machine on (your account)_, name it, pick a region, and pick a size such as **gpu_1x_a10**. Only sizes Lambda has free in that region right now are listed, with their GPU and hourly price. Then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+**4. Add a node.** Click **+** (or **Add machine**) inside your Lambda provider group on the canvas, name it, pick a region, and pick a size such as **gpu_1x_a10**. Only sizes Lambda has free in that region right now are listed, with their GPU and hourly price. Then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
 
 The node shows _Waiting to enroll_ while the instance boots, and moves to the node list once it joins. GPU instances can take longer to boot than small VMs, but Lambda's image already has the NVIDIA driver, Docker and the NVIDIA container toolkit, so nothing big is installed. If it's still waiting after 15 minutes, check that the tunnel says **Connected**. In the Lambda dashboard it appears under **Instances** with the node's name.
 
@@ -482,11 +488,11 @@ More: [docs/adapters/lambda.md](docs/adapters/lambda.md)
 
 ## Grow and shrink automatically
 
-On **Nodes → Node pools**, click **New pool** and pick a compute account, a region and a size, with a minimum and a maximum. When a deployment has nowhere to run, the pool creates a machine for it; once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
+On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. When a deployment has nowhere to run, the pool creates a machine for it; once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
 
 ## Compare where to run something
 
-On **Nodes**, **Where should this run?** takes what a workload needs (vCPUs, memory, GPUs, architecture) and lists where it fits. Nodes with room come first, since they cost nothing more. After them come machine sizes from every compute account, ranked by monthly price, with spot prices if you ask for them. Say how much traffic it sends out a month and each size's price includes what its provider charges for that, at the provider's first-tier rate without free allowances (Hetzner doesn't give a rate, so its sizes say "+ traffic"). Add the regions you want to compare; regions your node pools use are always included. Prices come from each provider (AWS's Price List, Google's Cloud Billing catalog, Azure's Retail Prices, Hetzner's and Lambda's APIs) and are refreshed daily. **Create node** on any size makes that machine, after saying what it costs.
+On **Nodes**, click **Compare prices** in the toolbar to open **Where should this run?**: enter what a workload needs (vCPUs, memory, GPUs, architecture) and see where it fits. Nodes with room come first, since they cost nothing more. After them come machine sizes from every compute account, ranked by monthly price, with spot prices if you ask for them. Say how much traffic it sends out a month and each size's price includes what its provider charges for that, at the provider's first-tier rate without free allowances (Hetzner doesn't give a rate, so its sizes say "+ traffic"). Add the regions you want to compare; regions your node pools use are always included. Prices come from each provider (AWS's Price List, Google's Cloud Billing catalog, Azure's Retail Prices, Hetzner's and Lambda's APIs) and are refreshed daily. **Create node** on any size makes that machine, after saying what it costs.
 
 ### What services cost
 
@@ -515,7 +521,7 @@ GPUs come from a node with NVIDIA GPUs and the NVIDIA container toolkit, such as
 
 Agents keep themselves up to date. Every 6 hours Tramline asks each node's agent to pull its image again, and the agent restarts only if there's a newer one. Deployments keep running; the mesh and TCP proxies on the node restart with it, which takes a few seconds. Nodes update one at a time, and never while a build or backup runs on them. If a node goes offline within an hour of updating, the others wait, so a broken image doesn't reach every node.
 
-To update a node now, click **Update agent** on **Nodes**. Set `TRAMLINE_AGENT_UPDATE_HOURS` to check more or less often, or to `0` to update only from that button.
+To update a node now, click it on **Nodes** to open its inspector and click **Update agent**. Set `TRAMLINE_AGENT_UPDATE_HOURS` to check more or less often, or to `0` to update only from that button.
 
 Agents installed before November 2026 can't update themselves yet. Run this once on the machine, and the button works from then on:
 
@@ -525,7 +531,7 @@ curl -fsSL <your Tramline URL>/install.sh | sudo sh -s -- --update
 
 ## Make a service public
 
-With a Cloudflare tunnel set up under **Nodes → Public access**, and its connector running on a node:
+With a **Public Access Tunnel** set up on **Nodes**, and its connector running on a node:
 
 1. Open the service, then **Settings → Networking**, and make sure it has a **port**.
 2. Under **Custom domains**, leave **Through the tunnel** selected, enter a name under your domain (e.g. `api.example.com`), and click **Publish**.
