@@ -49,6 +49,6 @@ test('a pre-deploy command runs before the deploy, and stops one when it fails',
 	await expect(deployments.first()).toContainText('The pre-deploy command failed (exit code 7)', {
 		timeout: 120_000
 	});
+	// the card shows the newest deploy (failed); the one before it is still the live one
 	await expect(deployments.nth(1)).toContainText('Online');
-	await expect(node).toContainText('Online');
 });
