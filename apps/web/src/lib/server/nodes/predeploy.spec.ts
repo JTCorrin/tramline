@@ -132,6 +132,28 @@ describe('the pre-deploy command', () => {
 		expect(runs()).toHaveLength(1);
 	});
 
+	it('never takes the finished command for a replica that exited', () => {
+		// restart policy never: a replica that exits fails the deploy, but the command exiting is fine
+		const { deploy, latest, runs, report, tick } = setup({
+			deploy: { preDeployCommand: 'npm run migrate', restartPolicy: 'never' }
+		});
+		deploy();
+		tick();
+		const dep = latest();
+		const command = {
+			name: runContainerName(runs()[0]!.id),
+			deploymentId: dep.id,
+			state: 'exited' as const,
+			exitCode: 0
+		};
+		report([command]);
+		tick();
+		// the node still lists the finished command beside the new replica for a moment
+		report([command, { name: containerName(dep.id, 0), deploymentId: dep.id, state: 'running' }]);
+		tick(Date.now() + 10_000);
+		expect(latest()).toMatchObject({ status: 'active', message: null });
+	});
+
 	it('fails the deploy when it fails, and nothing of it starts', () => {
 		const { deploy, latest, runs, desired, report, tick, log } = setup();
 		deploy();
