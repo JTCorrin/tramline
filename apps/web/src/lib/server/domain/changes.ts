@@ -273,7 +273,7 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 		])
 	);
 	// a verified custom domain is the public address, ahead of the generated one
-	const custom = publicHosts(ctx.db, env.id);
+	const custom = publicHosts(ctx.db, ctx.secrets, env.id);
 	const sealed = sealedIds(ctx.db, env.id, state.services);
 	const after = resolveVariables({
 		shared: state.shared.effective,

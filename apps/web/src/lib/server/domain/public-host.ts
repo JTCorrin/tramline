@@ -1,4 +1,5 @@
-import { and, asc, eq, max } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import { customDomain, deployment } from '../db/schema';
 
@@ -8,35 +9,36 @@ import { customDomain, deployment } from '../db/schema';
  * tunnel or DNS you manage), which is how people actually reach it. A service
  * without one keeps the domain Tramline generated for it.
  *
- * `deployed` is what its last deploy used: a domain verified since then isn't
- * in its containers yet, so it shows as a change to deploy.
+ * `deployed` is the value its latest deployment actually runs with (read from
+ * that deployment, not guessed from timestamps), so a domain verified since
+ * shows as a change to deploy. Only services with a custom domain are read.
  */
-export function publicHosts(db: DbOrTx, environmentId: string) {
-	const lastDeploy = new Map(
-		db
-			.select({ serviceId: deployment.serviceId, at: max(deployment.createdAt) })
-			.from(deployment)
-			.where(eq(deployment.environmentId, environmentId))
-			.groupBy(deployment.serviceId)
-			.all()
-			.map((row) => [row.serviceId, row.at])
-	);
+export function publicHosts(db: DbOrTx, secrets: Pick<Secrets, 'decrypt'>, environmentId: string) {
 	const current = new Map<string, string>();
-	const deployed = new Map<string, string>();
 	for (const row of db
-		.select({
-			serviceId: customDomain.serviceId,
-			hostname: customDomain.hostname,
-			verifiedAt: customDomain.verifiedAt
-		})
+		.select({ serviceId: customDomain.serviceId, hostname: customDomain.hostname })
 		.from(customDomain)
 		.where(and(eq(customDomain.environmentId, environmentId), eq(customDomain.status, 'verified')))
 		.orderBy(asc(customDomain.verifiedAt), asc(customDomain.hostname))
 		.all()) {
 		if (!current.has(row.serviceId)) current.set(row.serviceId, row.hostname);
-		const at = lastDeploy.get(row.serviceId);
-		const before = at && row.verifiedAt && row.verifiedAt.getTime() <= new Date(at).getTime();
-		if (before && !deployed.has(row.serviceId)) deployed.set(row.serviceId, row.hostname);
+	}
+	const deployed = new Map<string, string>();
+	for (const serviceId of current.keys()) {
+		const latest = db
+			.select({ variables: deployment.variables })
+			.from(deployment)
+			.where(and(eq(deployment.serviceId, serviceId), eq(deployment.environmentId, environmentId)))
+			.orderBy(desc(deployment.createdAt), desc(deployment.id))
+			.get();
+		if (!latest?.variables) continue;
+		try {
+			const host = (JSON.parse(secrets.decrypt(latest.variables)) as Record<string, string>)
+				.TRAMLINE_PUBLIC_DOMAIN;
+			if (host) deployed.set(serviceId, host);
+		} catch {
+			// unreadable: treat it as the generated domain, so a deploy writes it again
+		}
 	}
 	return { current, deployed };
 }

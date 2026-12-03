@@ -134,7 +134,7 @@ export function deployCommit(
 ): Deployment {
 	const env = db.select().from(environment).where(eq(environment.id, target.environmentId)).get()!;
 	const state = loadEnvironmentState(db, secrets, env);
-	const custom = publicHosts(db, env.id);
+	const custom = publicHosts(db, secrets, env.id);
 	const { variables, sensitive } = resolveVariables({
 		shared: state.shared.applied,
 		sealed: sealedIds(db, env.id, state.services),

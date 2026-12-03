@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Db } from '../db/client';
 import {
 	customDomain,
@@ -174,6 +174,11 @@ describe('custom domains', () => {
 	});
 
 	it('makes a verified domain the service’s TRAMLINE_PUBLIC_DOMAIN, from its next deploy', async () => {
+		// one frozen instant: deploying and verifying can share a timestamp (a fast CI runner did)
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-03T10:00:00Z') });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
 		const { ctx, env, svc } = setup();
 		const publicDomain = (deploymentId: string) => {
 			const row = ctx.db.select().from(deployment).where(eq(deployment.id, deploymentId)).get()!;
