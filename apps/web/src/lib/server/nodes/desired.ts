@@ -230,7 +230,8 @@ export function buildDesiredState(
 					tls: null,
 					...gpusFor(dep, 0),
 					...privateFor(config),
-					...filesFor(config, env)
+					...filesFor(config, env),
+					...argsFor(config)
 				});
 			}
 			continue;
@@ -259,7 +260,8 @@ export function buildDesiredState(
 				tls,
 				...gpusFor(dep, replica),
 				...privateFor(config),
-				...filesFor(config, env)
+				...filesFor(config, env),
+				...argsFor(config)
 			});
 		}
 
@@ -374,6 +376,10 @@ const filesFor = (
 	}));
 	return files.length ? { files } : {};
 };
+
+/** The image's arguments, when the service has some; others keep their spec hash. */
+const argsFor = (config: { deploy: { args?: string[] } }) =>
+	config.deploy.args?.length ? { args: config.deploy.args } : {};
 
 /**
  * The private ranges a service may reach past containment, as plain blocks;

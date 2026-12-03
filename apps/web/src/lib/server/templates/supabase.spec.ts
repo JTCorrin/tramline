@@ -30,7 +30,7 @@ describe('the Supabase template', () => {
 	it('parses', () => {
 		expect(template.id).toBe('supabase');
 		expect([...services.keys()].sort()).toEqual(
-			['auth', 'db', 'kong', 'meta', 'realtime', 'rest', 'storage', 'studio'].sort()
+			['auth', 'db', 'functions', 'kong', 'meta', 'realtime', 'rest', 'storage', 'studio'].sort()
 		);
 		for (const s of template.services) expect(s.name).toBe(s.key);
 	});
@@ -86,6 +86,7 @@ describe('the Supabase template', () => {
 		expect([...used].sort()).toEqual(
 			[
 				'AUTH_HOST',
+				'FUNCTIONS_HOST',
 				'REALTIME_HOST',
 				'REST_HOST',
 				'STORAGE_HOST',
@@ -131,6 +132,35 @@ describe('the Supabase template', () => {
 		const hosts = stringVariables(kong).filter(([key]) => key.endsWith('_HOST'));
 		for (const [, value] of hosts) expect(value).not.toMatch(/\b(studio|meta)\./);
 		expect(config).not.toMatch(/\/pg\/|:8080/);
+	});
+
+	it('runs Edge Functions behind Kong, with the router outside the functions', () => {
+		const functions = services.get('functions')!;
+		const deploy = functions.config.deploy!;
+		// edge-runtime is the image's entrypoint: it gets arguments, not a shell command
+		expect(deploy.args).toEqual(['start', '--main-service', '/home/deno/main']);
+		expect(deploy.startCommand ?? null).toBeNull();
+		expect(functions.image).toMatch(/^supabase\/edge-runtime:v[\d.]+@sha256:[0-9a-f]{64}$/);
+		expect(deploy.files!.map((f) => f.path)).toEqual([
+			'/home/deno/main/index.ts',
+			'/home/deno/functions/hello/index.ts'
+		]);
+		// the router checks keys against the stack's own secret, and needs nothing downloaded
+		const router = deploy.files![0]!.content;
+		expect(router).not.toMatch(/https?:\/\/|jsr:|npm:/);
+		expect(functions.variables.JWT_SECRET).toBe('${{ auth.JWT_SECRET }}');
+		expect(functions.variables.VERIFY_JWT).toBe('true');
+		expect(deploy.healthcheckPath).toBe('/_health');
+		expect(functions.config.networking).toMatchObject({ port: 9000 });
+		expect(functions.config.networking?.publicDomain).toBeFalsy();
+		// Kong routes /functions/v1/ to it, and leaves the key to the router
+		const kong = services.get('kong')!;
+		expect(kong.variables.FUNCTIONS_HOST).toBe('${{ functions.TRAMLINE_PRIVATE_DOMAIN }}');
+		const config = kong.config.deploy!.files![0]!.content;
+		const route = config.slice(config.indexOf('- name: functions-v1\n'));
+		expect(route).toMatch(
+			/^- name: functions-v1\n.*\n\s+url: http:\/\/\$\{\{ FUNCTIONS_HOST \}\}:9000\/\n\s+routes:\n\s+- name: functions-v1-all\n\s+strip_path: true\n\s+paths:\n\s+- \/functions\/v1\/\n\s+plugins:\n\s+- name: cors\n\n/
+		);
 	});
 
 	it('keeps the database private, with the superuser backups run as', () => {

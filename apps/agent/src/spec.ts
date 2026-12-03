@@ -32,7 +32,8 @@ export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec 
 	return {
 		name: container.name,
 		image: container.image,
-		cmd: container.command ? ['/bin/sh', '-c', container.command] : undefined,
+		// arguments for the image's own entrypoint, or a command run in a shell behind it
+		cmd: container.args ?? (container.command ? ['/bin/sh', '-c', container.command] : undefined),
 		env: container.env,
 		network: container.network,
 		volumes: container.volumes,

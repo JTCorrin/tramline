@@ -18,8 +18,11 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * control plane can tell an old agent from a new one. Agents installed
  * before features were reported send none.
  */
-/** `files`: it writes a service's config files (`DesiredContainer.files`) into its containers. */
-export const AGENT_FEATURES = ['tunnel', 'tunnel-routes', 'self-update', 'files'] as const;
+/**
+ * `files`: it writes a service's config files (`DesiredContainer.files`) into its containers.
+ * `args`: it runs an image with arguments for its entrypoint (`DesiredContainer.args`).
+ */
+export const AGENT_FEATURES = ['tunnel', 'tunnel-routes', 'self-update', 'files', 'args'] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
 /** Where other nodes reach a node's WireGuard mesh: `host:port` or `[ipv6]:port`, port 1–65535. */
@@ -97,6 +100,11 @@ export const DesiredContainer = z.object({
 	image: z.string(),
 	/** Run through `/bin/sh -c` when set. */
 	command: z.string().nullable(),
+	/**
+	 * The container's command as it is, after the image's entrypoint, without a
+	 * shell; instead of `command`. Only sent when set.
+	 */
+	args: z.array(z.string()).min(1).max(64).optional(),
 	env: z.record(z.string(), z.string()),
 	network: z.string(),
 	/** DNS names on `network`: the service's private domain and a per-deployment alias. */

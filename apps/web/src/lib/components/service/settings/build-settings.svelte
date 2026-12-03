@@ -1,4 +1,6 @@
 <script lang="ts">
+	import SourceDialog from '#lib/components/canvas/source-dialog.svelte';
+	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { Textarea } from '#lib/components/ui/textarea/index.js';
@@ -33,6 +35,8 @@
 		off: 'Off'
 	};
 	const scanMode = $derived(config.build.scan ?? 'warn');
+	/** Open while connecting a repository in place of the image. */
+	let connecting = $state<'repo' | undefined>(undefined);
 </script>
 
 <section class="space-y-4">
@@ -94,8 +98,23 @@
 				onsave={(v) => onstage({ source: v ? { type: 'image', image: v } : null })}
 			/>
 		</Setting>
+		<div class="flex items-center justify-between gap-3">
+			<p class="text-xs text-muted-foreground">
+				Or build it from a repository instead, deploying every new commit. Its variables, files and
+				settings stay.
+			</p>
+			<Button variant="outline" size="sm" onclick={() => (connecting = 'repo')}>
+				Connect a repository
+			</Button>
+		</div>
 	{/if}
 </section>
+
+<SourceDialog
+	bind:kind={connecting}
+	submitLabel="Connect"
+	oncreate={async (source) => onstage({ source })}
+/>
 
 {#if config.source?.type === 'repo'}
 	<section class="space-y-4">
