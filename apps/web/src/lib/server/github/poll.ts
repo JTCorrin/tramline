@@ -16,6 +16,10 @@ const heads = new Map<string, { etag: string | null; sha: string }>();
 const seen = new Map<string, string>();
 /** When each anonymously polled branch was last checked. */
 const checked = new Map<string, number>();
+/** The last error logged per branch, and when: the same one is logged again only hourly. */
+const reported = new Map<string, { message: string; at: number }>();
+/** How often the same polling error is logged again. */
+export const REPEAT_LOG_MS = 60 * 60_000;
 
 /**
  * Without the GitHub App, public repositories are polled anonymously, which
@@ -77,6 +81,7 @@ export async function pollRepositories(
 			const head = await branchHead(repo, branch, { token, etag: previous?.etag, fetcher });
 			const sha = head.changed ? head.sha! : previous!.sha;
 			heads.set(key, { etag: head.etag, sha });
+			reported.delete(key);
 
 			for (const target of targets) {
 				const id = await consider(target, sha, repo, token);
@@ -87,9 +92,13 @@ export async function pollRepositories(
 				error instanceof GitHubError && error.status === 404
 					? ' (a private repository? connect the GitHub App in Settings)'
 					: '';
-			log(
-				`[github] polling ${repo}#${branch}: ${error instanceof Error ? error.message : error}${hint}`
-			);
+			const message = `[github] polling ${repo}#${branch}: ${error instanceof Error ? error.message : error}${hint}`;
+			// a broken key or a private repo fails the same way on every poll; say so hourly, not every minute
+			const last = reported.get(key);
+			if (!last || last.message !== message || now - last.at >= REPEAT_LOG_MS) {
+				reported.set(key, { message, at: now });
+				log(message);
+			}
 		}
 	}
 
@@ -97,6 +106,7 @@ export async function pollRepositories(
 	const activeInstances = new Set(tracked.map((t) => `${t.serviceId}:${t.environmentId}`));
 	for (const key of heads.keys()) if (!groups.has(key)) heads.delete(key);
 	for (const key of checked.keys()) if (!groups.has(key)) checked.delete(key);
+	for (const key of reported.keys()) if (!groups.has(key)) reported.delete(key);
 	for (const key of seen.keys()) if (!activeInstances.has(key)) seen.delete(key);
 
 	return deployed;
@@ -134,4 +144,5 @@ export function resetPollState() {
 	heads.clear();
 	seen.clear();
 	checked.clear();
+	reported.clear();
 }
