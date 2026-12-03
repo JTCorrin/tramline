@@ -7,6 +7,14 @@ import { test as base, expect, type APIRequestContext, type Page } from '@playwr
 export { expect };
 
 /** Every UI test fails if the browser reports a Content Security Policy violation. */
+/*
+ * Expected flake: Chromium aborts in-flight requests with `net::ERR_NETWORK_CHANGED`
+ * when the machine's network configuration changes, and the Docker tests change it
+ * constantly (each environment's network, the mesh, the second node). A page that
+ * was loading then shows SvelteKit's "500 Internal Error" with nothing in the server
+ * log. CI's one retry covers it; a failure trace whose requests end in
+ * ERR_NETWORK_CHANGED is this, not a Tramline bug.
+ */
 export const test = base.extend<{ cspGuard: void }>({
 	cspGuard: [
 		async ({ page }, use) => {
