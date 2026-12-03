@@ -2,7 +2,14 @@ import Database from 'better-sqlite3';
 import { createHmac } from 'node:crypto';
 import path from 'node:path';
 import { createSecrets } from '../src/lib/server/crypto';
-import { becomeInstallAdmin, createProject, expect, signUp, test } from './helpers';
+import {
+	becomeInstallAdmin,
+	createProject,
+	expect,
+	openAccountMenu,
+	signUp,
+	test
+} from './helpers';
 
 // must match playwright.config.ts
 const secrets = createSecrets('e2e-only-secret-key-not-for-production-use');
@@ -33,8 +40,7 @@ function seedGitHubApp(orgName?: string) {
 
 test('create the GitHub App by posting its manifest to GitHub', async ({ page }) => {
 	await becomeInstallAdmin(page);
-	await page.getByRole('button', { name: 'Account menu' }).click();
-	await page.getByRole('menuitem', { name: 'Settings' }).click();
+	await openAccountMenu(page, 'Settings');
 	const card = page.getByTestId('github-settings');
 	await expect(card).toContainText('read-only access');
 

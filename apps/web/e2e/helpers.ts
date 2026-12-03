@@ -48,6 +48,22 @@ const INSTALL_ADMIN = { email: 'install-admin@tramline.test', password: 'e2e-pas
  * install with the server's setup token the first time. Safe to call from
  * tests running in parallel: whoever loses a race just signs in.
  */
+/**
+ * Opens the account menu and clicks `item`. Right after a navigation the
+ * button can be clicked before the page has hydrated, when it does nothing,
+ * so the click is retried until the menu is really open.
+ */
+export async function openAccountMenu(page: Page, item: string) {
+	const menuItem = page.getByRole('menuitem', { name: item });
+	await expect(async () => {
+		if (!(await menuItem.isVisible())) {
+			await page.getByRole('button', { name: 'Account menu' }).click({ timeout: 1_000 });
+		}
+		await expect(menuItem).toBeVisible({ timeout: 1_000 });
+	}).toPass({ timeout: 15_000 });
+	await menuItem.click();
+}
+
 export async function becomeInstallAdmin(page: Page) {
 	const signIn = async () => {
 		await page.goto('/sign-in');
