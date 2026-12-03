@@ -98,13 +98,27 @@ function withTunnel() {
 		})
 		.run();
 	const records = new Map<string, string>();
-	const state = { records, ingress: [] as { hostname?: string; service: string }[], fail: false };
+	const state = {
+		records,
+		ingress: [] as { hostname?: string; service: string }[],
+		fail: false,
+		/** Requests to the address itself, and how many it answers 404 before the edge has it. */
+		probes: [] as string[],
+		lateBy: 0
+	};
 	let next = 1;
 	const ok = (result: unknown) => Response.json({ success: true, result });
 	const fetcher = (async (input: string | URL, init?: RequestInit) => {
 		if (state.fail) throw new Error('connection refused');
 		const url = new URL(String(input));
 		const method = init?.method ?? 'GET';
+		// the address itself, through Cloudflare: its Open page once the edge has the route
+		if (url.hostname !== 'api.cloudflare.com') {
+			state.probes.push(url.href);
+			const served =
+				[...records.values()].includes(url.hostname) && state.probes.length > state.lateBy;
+			return new Response(served ? 'Opening…' : 'Not found', { status: served ? 200 : 404 });
+		}
 		const p = url.pathname.replace('/client/v4', '');
 		if (p === '/zones/zone_1/dns_records' && method === 'GET') {
 			const name = url.searchParams.get('name');
@@ -136,7 +150,7 @@ const keyOf = (url: string) => url.split('#')[1]!;
 describe('opening a private service', () => {
 	it('gives it an address through the tunnel, and lets in only the keys handed out', async () => {
 		const { ctx, env, svc, ingress, state, fetcher } = withTunnel();
-		const opened = await open.open(ctx, svc.id, env.id, fetcher);
+		const opened = await open.open(ctx, svc.id, env.id, { fetcher });
 		expect(opened.hostname).toMatch(/^studio-[0-9a-f]{6}\.home\.example$/);
 		expect(opened.url).toBe(`https://${opened.hostname}/.tramline/open#${keyOf(opened.url)}`);
 		expect(keyOf(opened.url)).toMatch(/^[0-9a-f]{64}$/);
@@ -158,7 +172,7 @@ describe('opening a private service', () => {
 		expect(stored.key).not.toContain(keyOf(opened.url));
 
 		// opening it again keeps the address, and adds a key
-		const again = await open.open(ctx, svc.id, env.id, fetcher);
+		const again = await open.open(ctx, svc.id, env.id, { fetcher });
 		expect(again.hostname).toBe(opened.hostname);
 		expect(ingress().tunnel!.routes[0]!.gate!.keys.sort()).toEqual(
 			[keyOf(opened.url), keyOf(again.url)].sort()
@@ -166,9 +180,30 @@ describe('opening a private service', () => {
 		expect(state.records.size).toBe(1);
 	});
 
+	it('hands out an address through the tunnel only once the edge serves it', async () => {
+		const { ctx, env, svc, state, fetcher } = withTunnel();
+		state.lateBy = 2;
+		const opened = await open.open(ctx, svc.id, env.id, { fetcher, pollMs: 1 });
+		expect(state.probes).toEqual(Array(3).fill(`https://${opened.hostname}/.tramline/open`));
+		// and gives up quietly: the page the browser lands on looks again by itself
+		state.probes = [];
+		state.lateBy = Infinity;
+		const late = await open.open(ctx, svc.id, env.id, { fetcher, readyMs: 20, pollMs: 5 });
+		expect(late.hostname).toBe(opened.hostname);
+		expect(state.probes.length).toBeGreaterThan(1);
+		// one that can't be reached at all is the same
+		const unreachable = (async (input: string | URL, init?: RequestInit) =>
+			new URL(String(input)).hostname === 'api.cloudflare.com'
+				? fetcher(input, init)
+				: Promise.reject(new Error('getaddrinfo ENOTFOUND'))) as typeof fetch;
+		await expect(
+			open.open(ctx, svc.id, env.id, { fetcher: unreachable, readyMs: 10, pollMs: 5 })
+		).resolves.toMatchObject({ hostname: opened.hostname });
+	});
+
 	it("isn't one of the service's domains, nor its public one", async () => {
 		const { ctx, env, svc, fetcher } = withTunnel();
-		await open.open(ctx, svc.id, env.id, fetcher);
+		await open.open(ctx, svc.id, env.id, { fetcher });
 		expect(domains.list(ctx, svc.id, env.id)).toEqual([]);
 		const hosts = publicHosts(ctx.db, ctx.secrets, env.id);
 		expect(hosts.current.get(svc.id)).toBeUndefined();
@@ -198,14 +233,14 @@ describe('opening a private service', () => {
 	it('never gives the address to an agent that would serve it to anyone', async () => {
 		const { ctx, env, svc, ingress, features, fetcher } = withTunnel();
 		features(['tunnel', 'tunnel-routes']);
-		await expect(open.open(ctx, svc.id, env.id, fetcher)).rejects.toMatchObject({
+		await expect(open.open(ctx, svc.id, env.id, { fetcher })).rejects.toMatchObject({
 			code: 'conflict',
 			message:
 				"To open private services, update the agent on local, which runs the tunnel's connector."
 		});
 		// made while the agent could, then the agent went back to an older one
 		features(hello.features!);
-		const opened = await open.open(ctx, svc.id, env.id, fetcher);
+		const opened = await open.open(ctx, svc.id, env.id, { fetcher });
 		features(['tunnel', 'tunnel-routes']);
 		expect(JSON.stringify(ingress())).not.toContain(opened.hostname);
 	});
@@ -247,9 +282,9 @@ describe('opening a private service', () => {
 
 	it('makes the address again when the tunnel it went through is gone', async () => {
 		const { ctx, env, svc, fetcher } = withTunnel();
-		const first = await open.open(ctx, svc.id, env.id, fetcher);
+		const first = await open.open(ctx, svc.id, env.id, { fetcher });
 		ctx.db.update(publicTunnel).set({ nodeId: null }).run();
-		const after = await open.open(ctx, svc.id, env.id, fetcher);
+		const after = await open.open(ctx, svc.id, env.id, { fetcher });
 		expect(after.hostname).not.toBe(first.hostname);
 		expect(after.hostname).toMatch(/\.apps\.example\.com$/);
 	});
@@ -264,7 +299,9 @@ describe('opening a private service', () => {
 			}
 			return fetcher(input, init);
 		}) as typeof fetch;
-		await expect(open.open(ctx, svc.id, env.id, flaky)).rejects.toThrow('connection reset');
+		await expect(open.open(ctx, svc.id, env.id, { fetcher: flaky })).rejects.toThrow(
+			'connection reset'
+		);
 		expect(ctx.db.select().from(openKey).all()).toEqual([]);
 		// the record it made goes again with the reconcile after it
 		expect(state.records.size).toBe(0);

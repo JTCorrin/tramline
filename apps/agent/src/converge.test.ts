@@ -149,7 +149,10 @@ describe('Converger', () => {
 		};
 		await converger.run(desiredState(undefined, [route]));
 		await converger.run(desiredState([], []));
-		expect(routes().apps.http.servers.tramline.routes).toHaveLength(1); // only the 404 fallback
+		// only the fallbacks: Open's waiting page, then the 404; nothing reaches a service
+		const left = routes().apps.http.servers.tramline.routes;
+		expect(left).toHaveLength(2);
+		expect(JSON.stringify(left)).not.toContain('reverse_proxy');
 	});
 
 	it('refuses to run before it knows its node', async () => {

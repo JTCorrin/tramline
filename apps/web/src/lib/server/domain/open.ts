@@ -1,6 +1,7 @@
 import type { OpenedService } from '@tramline/contracts';
 import { and, eq, gt, lte } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { AppError } from '../api/errors';
 import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
@@ -19,6 +20,15 @@ import * as services from './services';
 export const OPEN_KEY_MS = 12 * 60 * 60_000;
 /** The path on a private address that turns a key into a cookie (the agent serves it). */
 export const OPEN_PATH = '/.tramline/open';
+/** How long Open waits for an address through the tunnel to answer before handing it out. */
+export const TUNNEL_READY_MS = 30_000;
+
+export interface OpenOptions {
+	fetcher?: typeof fetch;
+	/** How long to wait for an address through the tunnel to answer, and how often to look. */
+	readyMs?: number;
+	pollMs?: number;
+}
 
 const hasFeature = (row: { info: { features?: string[] } | null }, feature: string) =>
 	!!row.info?.features?.includes(feature);
@@ -34,7 +44,7 @@ export async function open(
 	ctx: Ctx,
 	serviceId: string,
 	environmentId: string,
-	fetcher?: typeof fetch
+	{ fetcher, readyMs = TUNNEL_READY_MS, pollMs = 1_000 }: OpenOptions = {}
 ): Promise<OpenedService> {
 	const { service: svc } = requireInstance(ctx, serviceId, environmentId);
 	const config = services.getConfig(ctx, serviceId, environmentId);
@@ -68,11 +78,40 @@ export async function open(
 		address.route === 'tunnel'
 			? `https://${address.hostname}`
 			: publicUrl(ctx.settings, address.hostname);
+	// through the tunnel, DNS, Cloudflare and its connector can all learn of a new address a
+	// moment late, and they don't answer in a way that retries: wait until the edge itself
+	// serves the address. (Under the base domain only the edge can lag, and its page waits.)
+	if (address.route === 'tunnel') {
+		await untilServed(`${origin}${OPEN_PATH}`, fetcher ?? fetch, readyMs, pollMs);
+	}
 	return {
 		url: `${origin}${OPEN_PATH}#${key}`,
 		hostname: address.hostname,
 		expiresAt: expiresAt.toISOString()
 	};
+}
+
+/**
+ * Waits until the address's own Open page answers, which only the edge
+ * serving its route does (anywhere else answers 404). Gives up quietly: the
+ * page the browser lands on then looks again by itself.
+ */
+async function untilServed(url: string, fetcher: typeof fetch, readyMs: number, pollMs: number) {
+	const deadline = Date.now() + readyMs;
+	for (;;) {
+		try {
+			const response = await fetcher(url, {
+				redirect: 'manual',
+				signal: AbortSignal.timeout(5_000)
+			});
+			await response.body?.cancel();
+			if (response.status === 200) return true;
+		} catch {
+			// not resolvable or reachable yet
+		}
+		if (Date.now() + pollMs > deadline) return false;
+		await sleep(pollMs);
+	}
 }
 
 /** The service's private address, made the first time it's opened. */

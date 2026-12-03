@@ -113,10 +113,14 @@ describe('GPU placement', () => {
 		const [a, b, plain] = created.map((d) => row(ctx, d.id));
 		expect([a!.nodeId, b!.nodeId, plain!.nodeId]).toEqual([box.id, box.id, local.id]);
 		expect([a!.replicaGpus, b!.replicaGpus]).toEqual([[['0']], [['1']]]);
-		expect(desired(ctx, box.id)).toEqual([
-			{ deploymentId: a!.id, gpus: ['0'] },
-			{ deploymentId: b!.id, gpus: ['1'] }
-		]);
+		// in any order: the two deployments' IDs can be made in the same millisecond
+		expect(desired(ctx, box.id)).toEqual(
+			expect.arrayContaining([
+				{ deploymentId: a!.id, gpus: ['0'] },
+				{ deploymentId: b!.id, gpus: ['1'] }
+			])
+		);
+		expect(desired(ctx, box.id)).toHaveLength(2);
 		// containers without GPUs don't carry the field, so their spec hash doesn't change
 		expect(
 			buildDesiredState(ctx.db, testSecrets, ctx.settings, local.id).containers[0]

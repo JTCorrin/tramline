@@ -70,6 +70,11 @@
 	async function openPrivate() {
 		// the tab opens on the click itself, so it isn't taken for a popup
 		const tab = window.open('', '_blank');
+		try {
+			if (tab) tab.document.title = tab.document.body.textContent = 'Opening…';
+		} catch {
+			// not ours to write to: it fills in when the address arrives
+		}
 		opening = true;
 		try {
 			const { url } = await client.services.open(service.id, workspace.environmentId);

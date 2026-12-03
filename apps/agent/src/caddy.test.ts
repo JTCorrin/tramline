@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { caddyConfig, GATE_COOKIE, GATE_OPEN_PATH } from './caddy';
 
 const KEY_A = 'a'.repeat(64);
-const KEY_B = '0123456789abcdef'.repeat(4);
+const KEY_B = 'b'.repeat(64);
 
 type Handler = Record<string, unknown> & { handler: string };
 type CaddyRoute = { match?: Record<string, unknown>[]; handle: Handler[]; terminal?: boolean };
@@ -34,13 +34,15 @@ function gatedRoutes(gate: { keys: string[]; signIn: string | null }) {
 	return subroute.routes;
 }
 
-const scriptOf = (body: string) => /<script>(.*)<\/script>/s.exec(body)![1]!;
+/** The page's one inline script, between the tags the agent writes. */
+const scriptOf = (body: string) =>
+	body.slice(body.indexOf('<script>') + '<script>'.length, body.lastIndexOf('</script>'));
 const hashOf = (script: string) => createHash('sha256').update(script).digest('base64');
 
 /** Runs a page's script against a pretend browser; returns what it did. */
 function runScript(
 	script: string,
-	{ hash = '', cookie = '', protocol = 'https:', checks = '0' } = {}
+	{ hash = '', cookie = '', protocol = 'https:', checks = '0', waits = '0' } = {}
 ) {
 	const did = {
 		cookie: null as string | null,
@@ -48,7 +50,7 @@ function runScript(
 		historyUrl: null as string | null,
 		reloads: 0,
 		text: null as string | null,
-		storage: { 'tramline-checks': checks } as Record<string, string>
+		storage: { 'tramline-checks': checks, 'tramline-waits': waits } as Record<string, string>
 	};
 	const document = {
 		get cookie() {
@@ -171,6 +173,43 @@ describe('a private route', () => {
 	});
 });
 
+describe('an address this node doesn’t serve yet', () => {
+	const catchAll = () => {
+		const routes = serverRoutes();
+		return routes.slice(-2);
+	};
+
+	it('answers Open with a page that looks again, and anything else with a plain 404', () => {
+		const [wait, notFound] = catchAll();
+		expect(wait!.match).toEqual([{ path: [GATE_OPEN_PATH] }]);
+		const response = wait!.handle[0] as unknown as {
+			status_code: number;
+			headers: Record<string, string[]>;
+			body: string;
+		};
+		expect(response.status_code).toBe(404);
+		expect(response.headers['Content-Security-Policy']![0]).toContain(
+			`'sha256-${hashOf(scriptOf(response.body))}'`
+		);
+		expect(notFound!.match).toEqual([]);
+		expect(notFound!.handle[0]).toMatchObject({ status_code: 404 });
+	});
+
+	it('looks again for half a minute, then says to open it again', () => {
+		const [wait] = catchAll();
+		const script = scriptOf((wait!.handle[0] as unknown as { body: string }).body);
+		const first = runScript(script);
+		expect(first.reloads).toBe(1);
+		expect(first.storage['tramline-waits']).toBe('1');
+		expect(runScript(script, { waits: '29' }).reloads).toBe(1);
+		const gaveUp = runScript(script, { waits: '30' });
+		expect(gaveUp.reloads).toBe(0);
+		expect(gaveUp.text).toBe('This address isn’t ready. Open it again from Tramline.');
+		// so a later Open waits afresh
+		expect(gaveUp.storage['tramline-waits']).toBeUndefined();
+	});
+});
+
 describe("a private route's pages", () => {
 	const openScript = scriptOf(
 		(gatedRoutes({ keys: [], signIn: null })[0]!.handle[0] as unknown as { body: string }).body
@@ -184,8 +223,9 @@ describe("a private route's pages", () => {
 		expect(did.cookie).toBe(`${GATE_COOKIE}=${KEY_A}; Path=/; Max-Age=43200; SameSite=Lax; Secure`);
 		expect(did.historyUrl).toBe(GATE_OPEN_PATH);
 		expect(did.replacedWith).toBe('/');
-		// a new key gets its own checks
+		// a new key gets its own checks and waits
 		expect(did.storage['tramline-checks']).toBeUndefined();
+		expect(did.storage['tramline-waits']).toBeUndefined();
 		// a plain-HTTP address (a local install) can't have a Secure cookie
 		expect(runScript(openScript, { hash: `#${KEY_A}`, protocol: 'http:' }).cookie).not.toContain(
 			'Secure'
