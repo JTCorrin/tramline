@@ -1,6 +1,7 @@
 import type { TemplateInput } from '@tramline/contracts';
 import kong from './supabase/kong.yml?raw';
 import supabaseDb from './supabase/_supabase.sql?raw';
+import functionsMain from './supabase/functions-main.ts?raw';
 import jwtSql from './supabase/jwt.sql?raw';
 import realtimeSql from './supabase/realtime.sql?raw';
 import rolesSql from './supabase/roles.sql?raw';
@@ -9,7 +10,7 @@ import webhooksSql from './supabase/webhooks.sql?raw';
 /**
  * Supabase, after its official self-hosting compose (docker/docker-compose.yml),
  * with the Kong gateway of the releases before Envoy. Left out: imgproxy, the
- * analytics stack (Logflare, Vector), Supavisor and Edge Functions.
+ * analytics stack (Logflare, Vector) and Supavisor.
  */
 
 const DB = '${{ db.TRAMLINE_PRIVATE_DOMAIN }}';
@@ -19,6 +20,15 @@ const JWT_SECRET = '${{ auth.JWT_SECRET }}';
 const ANON_KEY = '${{ auth.ANON_KEY }}';
 const SERVICE_ROLE_KEY = '${{ auth.SERVICE_ROLE_KEY }}';
 const JWT_EXPIRY = '3600';
+
+/** An example function, so /functions/v1/hello answers from the start. */
+const HELLO = `// An example Edge Function: POST /functions/v1/hello with {"name": "…"}, sending
+// the anon key (or a signed-in user's JWT) as "Authorization: Bearer <key>".
+Deno.serve(async (req) => {
+  const { name = 'world' } = await req.json().catch(() => ({}));
+  return Response.json({ message: \`Hello \${name}!\` });
+});
+`;
 
 /** Postgres' init scripts, where Supabase's compose mounts them. */
 const INITDB = '/docker-entrypoint-initdb.d';
@@ -37,13 +47,13 @@ const DB_START =
 
 export const supabase: TemplateInput = {
 	id: 'supabase',
-	version: 2,
+	version: 3,
 	name: 'Supabase',
-	tagline: 'Postgres with auth, a REST API, realtime, storage and Studio',
+	tagline: 'Postgres with auth, a REST API, realtime, storage, Edge Functions and Studio',
 	description:
-		'Self-hosted Supabase, after its official Docker setup: Supabase’s Postgres, Auth (GoTrue), PostgREST, Realtime, Storage (files kept on a volume), postgres-meta and Studio, behind a Kong gateway on a public domain. The anon and service_role keys and the JWT secret are generated for each environment. Studio stays private. Left out: image transformations (imgproxy), logs and analytics (Logflare, Vector), the Supavisor pooler and Edge Functions.',
+		'Self-hosted Supabase, after its official Docker setup: Supabase’s Postgres, Auth (GoTrue), PostgREST, Realtime, Storage (files kept on a volume), Edge Functions, postgres-meta and Studio, behind a Kong gateway on a public domain. The anon and service_role keys and the JWT secret are generated for each environment. Studio stays private. Left out: image transformations (imgproxy), logs and analytics (Logflare, Vector) and the Supavisor pooler.',
 	icon: 'supabase',
-	tags: ['backend', 'postgres', 'auth', 'api', 'realtime', 'storage'],
+	tags: ['backend', 'postgres', 'auth', 'api', 'realtime', 'storage', 'functions'],
 	docsUrl: 'https://supabase.com/docs/guides/self-hosting/docker',
 	questions: [
 		{
@@ -121,7 +131,8 @@ export const supabase: TemplateInput = {
 				AUTH_HOST: '${{ auth.TRAMLINE_PRIVATE_DOMAIN }}',
 				REST_HOST: '${{ rest.TRAMLINE_PRIVATE_DOMAIN }}',
 				REALTIME_HOST: '${{ realtime.TRAMLINE_PRIVATE_DOMAIN }}',
-				STORAGE_HOST: '${{ storage.TRAMLINE_PRIVATE_DOMAIN }}'
+				STORAGE_HOST: '${{ storage.TRAMLINE_PRIVATE_DOMAIN }}',
+				FUNCTIONS_HOST: '${{ functions.TRAMLINE_PRIVATE_DOMAIN }}'
 			},
 			position: { x: 0, y: 210 }
 		},
@@ -308,6 +319,43 @@ export const supabase: TemplateInput = {
 			position: { x: 320, y: 420 }
 		},
 		{
+			key: 'functions',
+			name: 'functions',
+			icon: 'zap',
+			image:
+				'supabase/edge-runtime:v1.79.2@sha256:24e7dcf98a5da18ee8bbb2f7ed9de8852bdc482a276d07a4a28312fc12b91deb',
+			config: {
+				deploy: {
+					restartPolicy: 'always',
+					memoryRequestMb: 192,
+					cpuRequest: 0.1,
+					healthcheckPath: '/_health',
+					// the image's entrypoint is edge-runtime itself, which needs these
+					args: ['start', '--main-service', '/home/deno/main'],
+					files: [
+						// outside the functions, so a repository's functions can't replace it
+						{ path: '/home/deno/main/index.ts', content: functionsMain },
+						{ path: '/home/deno/functions/hello/index.ts', content: HELLO }
+					]
+				},
+				networking: { port: 9000 }
+			},
+			variables: {
+				JWT_SECRET: JWT_SECRET,
+				// what functions call Supabase with: Kong on the private network
+				SUPABASE_URL: 'http://${{ kong.TRAMLINE_PRIVATE_DOMAIN }}:8000',
+				SUPABASE_PUBLIC_URL: PUBLIC_URL,
+				SUPABASE_ANON_KEY: ANON_KEY,
+				SUPABASE_SERVICE_ROLE_KEY: SERVICE_ROLE_KEY,
+				SUPABASE_DB_URL: `postgresql://postgres:${DB_PASSWORD}@${DB}:5432/postgres`,
+				// callers send the anon key or a user's JWT, as on Supabase's platform
+				VERIFY_JWT: 'true',
+				// functions anyone may call, separated by commas, e.g. a payment provider's webhook
+				FUNCTIONS_WITHOUT_JWT: ''
+			},
+			position: { x: 320, y: 560 }
+		},
+		{
 			key: 'db',
 			name: 'db',
 			database: 'postgres',
@@ -425,7 +473,8 @@ export const supabase: TemplateInput = {
 		'The API is on the kong service’s public domain: use https://<that domain> as your Supabase URL, with the anon key (ANON_KEY on the auth service). SERVICE_ROLE_KEY there bypasses row level security: keep it on servers only.',
 		'Studio is private: it has no login, and anyone who reaches it can do anything to the database. Reach it from the environment’s private network, or give it a public domain only briefly.',
 		'Until SMTP is set up, sign-ups are confirmed without an email (MAILER_AUTOCONFIRM). Set the GOTRUE_SMTP_* variables on auth and GOTRUE_MAILER_AUTOCONFIRM to false to send confirmations.',
-		'Files are stored on the storage service’s volume. Image transformations, logs and analytics, the Supavisor pooler and Edge Functions aren’t included.',
+		'Edge Functions are at https://<kong’s domain>/functions/v1/<name>, with an example, hello. To publish your own, connect the functions service to your repository (Settings → Source) with a Dockerfile that copies your supabase/functions folder into the edge-runtime image; every push then deploys them. Callers send the anon key or a user’s JWT; list functions anyone may call (webhooks) in FUNCTIONS_WITHOUT_JWT.',
+		'Files are stored on the storage service’s volume. Image transformations, logs and analytics, and the Supavisor pooler aren’t included.',
 		'The database isn’t reachable from outside Tramline. Turn on the TCP proxy on db for TLS connections as postgres, with POSTGRES_PASSWORD from db.',
 		'The services start in any order: until the database is ready the others fail and restart, so give the stack a minute or two after the first deploy.'
 	]

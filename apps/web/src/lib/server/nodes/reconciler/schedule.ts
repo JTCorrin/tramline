@@ -113,6 +113,18 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		candidates = capable;
 	}
 
+	// arguments for the image: an agent from before them would start it without them
+	if (dep.config.deploy.args?.length && candidates.length) {
+		const capable = candidates.filter((n) => n.info?.features?.includes('args'));
+		if (!capable.length) {
+			const names = candidates.map((n) => n.name).join(', ');
+			return {
+				message: `Waiting for a node whose agent can start this service's image with its arguments: update the agent on ${names}`
+			};
+		}
+		candidates = capable;
+	}
+
 	// GPUs: only nodes that have enough of the right ones, and can hand them to containers
 	const gpus = gpuRequest(dep.config);
 	if (gpus && candidates.length) {

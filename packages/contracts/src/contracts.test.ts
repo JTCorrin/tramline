@@ -422,6 +422,13 @@ describe('contract hardening', () => {
 				deploy: { readOnlyRootFilesystem: true, files: [{ path: '/a', content: 'x' }] }
 			}).success
 		).toBe(false);
+		// an image's arguments, or a command in a shell: not both
+		expect(
+			ServiceConfigPatch.safeParse({ deploy: { args: ['start'], startCommand: 'node a.js' } })
+				.success
+		).toBe(false);
+		expect(ServiceConfigPatch.safeParse({ deploy: { args: ['start', '--x'] } }).success).toBe(true);
+		expect(ServiceConfigPatch.safeParse({ deploy: { args: [] } }).success).toBe(false);
 		expect(ServiceConfigPatch.safeParse({ deploy: { healthcheckPath: 'health' } }).success).toBe(
 			false
 		);

@@ -11,10 +11,12 @@
 
 	let {
 		kind = $bindable(),
+		submitLabel = 'Add service',
 		oncreate
 	}: {
 		/** Open while set. */
 		kind: 'image' | 'repo' | undefined;
+		submitLabel?: string;
 		oncreate: (source: ServiceSource) => Promise<unknown>;
 	} = $props();
 
@@ -141,7 +143,7 @@
 				{/if}
 			</Field.Group>
 			<Dialog.Footer>
-				<Button type="submit" disabled={pending}>Add service</Button>
+				<Button type="submit" disabled={pending}>{submitLabel}</Button>
 			</Dialog.Footer>
 		</form>
 	</Dialog.Content>

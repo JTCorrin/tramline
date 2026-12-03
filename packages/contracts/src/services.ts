@@ -148,6 +148,14 @@ const healthcheckPath = optionalText.refine(
 
 const DeployConfigShape = z.object({
 	startCommand: optionalText,
+	/**
+	 * Arguments for the image's own entrypoint, as they are, without a shell:
+	 * for an image whose entrypoint is a program that needs them (e.g.
+	 * `edge-runtime start …`), which a start command can't do, as it runs in a
+	 * shell behind that entrypoint. Not with a start command. Missing means the
+	 * image's own.
+	 */
+	args: z.array(z.string().max(4096)).min(1).max(64).optional(),
 	replicas: z.number().int().min(1).max(20),
 	healthcheckPath,
 	restartPolicy: z.enum(RESTART_POLICIES),
@@ -198,6 +206,8 @@ const DeployConfigShape = z.object({
 
 function checkDeployInvariants(
 	deploy: {
+		startCommand?: string | null;
+		args?: string[];
 		memoryMb?: number | null;
 		memoryRequestMb?: number | null;
 		readOnlyRootFilesystem?: boolean;
@@ -221,6 +231,13 @@ function checkDeployInvariants(
 			code: 'custom',
 			path: ['files'],
 			message: "Config files can't be used with a read-only root filesystem"
+		});
+	}
+	if (deploy.startCommand && deploy.args?.length) {
+		ctx.addIssue({
+			code: 'custom',
+			path: ['startCommand'],
+			message: 'This service runs its image with arguments of its own, so it has no start command'
 		});
 	}
 }

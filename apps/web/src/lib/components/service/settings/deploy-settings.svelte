@@ -51,15 +51,27 @@
 
 <section class="space-y-4">
 	<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Deploy</h3>
-	<Setting label="Start command" for="deploy-start" staged={staged('startCommand')}>
-		<CommitInput
-			id="deploy-start"
-			mono
-			placeholder="Image or build default"
-			value={config.deploy.startCommand}
-			onsave={(v) => stage({ startCommand: v })}
-		/>
-	</Setting>
+	{#if config.deploy.args?.length}
+		<!-- set by a template, for an image whose entrypoint needs arguments -->
+		<Setting
+			label="Start command"
+			description="The image runs with these arguments to its own entrypoint, set by the template it came from."
+		>
+			<code class="block rounded-md border bg-muted px-3 py-2 font-mono text-xs break-all"
+				>{config.deploy.args.join(' ')}</code
+			>
+		</Setting>
+	{:else}
+		<Setting label="Start command" for="deploy-start" staged={staged('startCommand')}>
+			<CommitInput
+				id="deploy-start"
+				mono
+				placeholder="Image or build default"
+				value={config.deploy.startCommand}
+				onsave={(v) => stage({ startCommand: v })}
+			/>
+		</Setting>
+	{/if}
 	<div class="grid grid-cols-2 gap-3">
 		<Setting label="Replicas" for="deploy-replicas" staged={staged('replicas')}>
 			<CommitInput

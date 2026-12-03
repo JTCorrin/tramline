@@ -6,13 +6,13 @@
 # - `$VAR` placeholders (filled in by an `eval echo` entrypoint) replaced by
 #   Tramline references to the kong service's own variables, filled in when
 #   it deploys, so Kong runs with its stock entrypoint;
-# - upstream hosts (auth, rest, realtime-dev.supabase-realtime, storage) replaced
+# - upstream hosts (auth, rest, realtime-dev.supabase-realtime, storage, functions) replaced
 #   by the services' private domains, through the *_HOST variables;
 # - Studio taken off the gateway: no dashboard catch-all route, no DASHBOARD
 #   basic-auth consumer, no /mcp routes. Studio is private;
 # - the /pg/ (postgres-meta) route removed: Studio talks to meta directly, and
 #   it would put SQL access to the database on the public domain;
-# - the Edge Functions and Analytics routes removed (not in the stack);
+# - the Analytics routes removed (not in the stack);
 # - from later Supabase releases: the open auth routes (JWKS, OpenID/OAuth
 #   discovery, SAML), Realtime's tenants/OpenAPI endpoints blocked, and the
 #   PostgREST OpenAPI root (/rest/v1/) limited to the service_role key.
@@ -294,6 +294,18 @@ services:
           allow:
             - admin
             - anon
+
+  ## Edge Functions routes: the functions' router checks the JWT itself
+  - name: functions-v1
+    _comment: 'Edge Functions: /functions/v1/* -> http://functions:9000/*'
+    url: http://${{ FUNCTIONS_HOST }}:9000/
+    routes:
+      - name: functions-v1-all
+        strip_path: true
+        paths:
+          - /functions/v1/
+    plugins:
+      - name: cors
 
   ## Storage routes: the storage server manages its own auth
   - name: storage-v1
