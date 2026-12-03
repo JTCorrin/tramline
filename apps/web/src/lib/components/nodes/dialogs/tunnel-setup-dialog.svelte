@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -37,18 +38,22 @@
 	let nodeId = $state(HAND);
 	const zone = $derived(zones?.find((z) => z.id === zoneId));
 
+	// only on opening: the page refreshes its props while the dialog is open, and reading them
+	// here would reset the form (and what was typed into it) on every refresh
 	$effect(() => {
 		if (!open) return;
-		apiToken = '';
-		zones = null;
-		zoneId = '';
-		subdomain = 'tramline';
-		originUrl = page.url.origin;
-		nodeId =
-			(
-				nodes.find((n) => n.name === 'local' && n.status === 'online' && canRun(n)) ??
-				nodes.find((n) => n.status === 'online' && canRun(n))
-			)?.id ?? HAND;
+		untrack(() => {
+			apiToken = '';
+			zones = null;
+			zoneId = '';
+			subdomain = 'tramline';
+			originUrl = page.url.origin;
+			nodeId =
+				(
+					nodes.find((n) => n.name === 'local' && n.status === 'online' && canRun(n)) ??
+					nodes.find((n) => n.status === 'online' && canRun(n))
+				)?.id ?? HAND;
+		});
 	});
 
 	async function findZones(event: SubmitEvent) {

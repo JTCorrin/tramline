@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { copyText } from '#lib/clipboard.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -60,16 +61,20 @@
 		return null;
 	});
 
+	// only on opening: the page refreshes its props while the dialog is open, and reading them
+	// here would reset the form (and what was typed into it) on every refresh
 	$effect(() => {
 		if (!open) return;
-		name = '';
-		startCordoned = false;
-		joining = null;
-		const target =
-			initialSource && (initialSource === MANUAL || accounts.some((a) => a.id === initialSource))
-				? initialSource
-				: (accounts[0]?.id ?? MANUAL);
-		void choose(target);
+		untrack(() => {
+			name = '';
+			startCordoned = false;
+			joining = null;
+			const target =
+				initialSource && (initialSource === MANUAL || accounts.some((a) => a.id === initialSource))
+					? initialSource
+					: (accounts[0]?.id ?? MANUAL);
+			void choose(target);
+		});
 	});
 
 	async function choose(value: string) {
