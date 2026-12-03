@@ -14,6 +14,7 @@ import { notifyNodes } from '../nodes/bus';
 import { systemLog } from '../nodes/logs';
 import type { PlatformSettings } from '../settings';
 import { toDto } from './deployments';
+import { publicHosts } from './public-host';
 import { builtinVariables, resolveVariables } from './resolve';
 import { loadEnvironmentState } from './state';
 import { sealedIds } from './variables';
@@ -133,6 +134,7 @@ export function deployCommit(
 ): Deployment {
 	const env = db.select().from(environment).where(eq(environment.id, target.environmentId)).get()!;
 	const state = loadEnvironmentState(db, secrets, env);
+	const custom = publicHosts(db, env.id);
 	const { variables, sensitive } = resolveVariables({
 		shared: state.shared.applied,
 		sealed: sealedIds(db, env.id, state.services),
@@ -146,7 +148,7 @@ export function deployCommit(
 					svc.service,
 					env,
 					config.networking.port,
-					svc.domain,
+					custom.current.get(svc.service.id) ?? svc.domain,
 					config.volume?.mountPath ?? null
 				)
 			};

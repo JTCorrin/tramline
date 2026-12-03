@@ -160,12 +160,27 @@ The gallery today:
 | Template        | What it is                                                                                              |
 | --------------- | ------------------------------------------------------------------------------------------------------- |
 | **Supabase**    | Postgres, Auth, the REST API, Realtime, Storage and Studio, behind its API gateway on one public domain |
+| **Convex**      | Self-hosted reactive backend, HTTP actions and dashboard                                                |
 | **n8n**         | Workflow automation, with its own Postgres                                                              |
 | **Uptime Kuma** | Uptime monitoring with a status page                                                                    |
 
 Every image is pinned by digest and scanned like any other. Generated secrets (passwords, keys, signed JWTs) are new in each environment and sealed, so they're never shown, only used. A template can't ask for anything a service you build by hand couldn't: no host mounts and no privileges. Templates can also write config files into a container (Supabase's gateway config and its database setup, say), with `${{ KEY }}` in them filled in from the service's variables when it deploys.
 
 The API has `GET /templates` and `POST /projects/:id/templates`, and the MCP server has `list_templates` and `add_template`.
+
+### Using the Supabase template
+
+Supabase has three addresses, and it helps to keep them apart:
+
+| What                                        | Where                                        | Used by                                                                    |
+| ------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
+| **The API** (Auth, REST, Realtime, Storage) | The `kong` service's public domain           | Your app: it's the URL you give `createClient(url, anonKey)`               |
+| **Studio**, the dashboard                   | No public domain: it has no login of its own | You, through the canvas (a sign-in-gated way to open it is on the roadmap) |
+| **Your app**                                | Wherever you run it, on Tramline or not      | Your users                                                                 |
+
+**Site URL** (asked when you install it) is the third one: **your own app**, the one your users sign in to, not Supabase's API or Studio. Auth's emails (confirm your address, reset your password, magic links) send people back there. Keep the default (`http://localhost:3000`) while you try it out, then change `SITE_URL` on the `auth` service and deploy. Put any other addresses Auth may send people to (a staging site, say) in **Other redirect URLs**.
+
+The keys are on the `auth` service: `ANON_KEY` is safe in a browser; `SERVICE_ROLE_KEY` (sealed) bypasses row-level security, so keep it on servers. To give the API a name of your own, publish one on `kong` (see [Reach a service](#reach-a-service)) and deploy: Supabase's URLs follow it.
 
 ## Add machines
 
@@ -529,7 +544,18 @@ Agents installed before November 2026 can't update themselves yet. Run this once
 curl -fsSL <your Tramline URL>/install.sh | sudo sh -s -- --update
 ```
 
-## Make a service public
+## Reach a service
+
+Each service in an environment can be reached in a few ways:
+
+- **From other services:** its private name, `<service>.<environment>.tramline.internal`, on its port. Use a reference rather than typing it: `${{ api.TRAMLINE_PRIVATE_DOMAIN }}`. Nothing outside the environment can reach it.
+- **A generated public domain:** in **Settings → Networking**, give the service a **port** and turn on **Public domain**. It's served at `<service>-<id>.<base domain>`, over HTTPS once `TRAMLINE_BASE_DOMAIN` is a real domain pointed at your edge nodes. Without one, it's a `*.localhost` name that only works on the machine Tramline runs on.
+- **A domain of your own** (below), through the tunnel or through DNS you manage.
+- **Databases from outside:** Postgres can have a TLS-only **TCP proxy**, open only to the addresses you allow.
+
+Inside the service, `TRAMLINE_PUBLIC_DOMAIN` is the address the public uses: its first verified custom domain if it has one, else its generated domain. Publishing a domain shows as a change on the changes bar; deploy it and the service's containers get the new address.
+
+### Publish a domain of your own
 
 With a **Public Access Tunnel** set up on **Nodes**, and its connector running on a node:
 

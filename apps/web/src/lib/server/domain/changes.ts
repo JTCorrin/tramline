@@ -14,6 +14,7 @@ import type { PlatformSettings } from '../settings';
 import { requireEnvironment } from './access';
 import type { Ctx } from './context';
 import { toDto as deploymentDto } from './deployments';
+import { publicHosts } from './public-host';
 import { builtinVariables, resolveVariables } from './resolve';
 import { describeConfigChanges, scopeOf } from './staging';
 import { pruneSeals, sealedIds } from './variables';
@@ -271,6 +272,8 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 					: null)
 		])
 	);
+	// a verified custom domain is the public address, ahead of the generated one
+	const custom = publicHosts(ctx.db, env.id);
 	const sealed = sealedIds(ctx.db, env.id, state.services);
 	const after = resolveVariables({
 		shared: state.shared.effective,
@@ -283,7 +286,7 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 				svc.service,
 				env,
 				svc.effective.networking.port,
-				domains.get(svc.service.id) ?? null,
+				custom.current.get(svc.service.id) ?? domains.get(svc.service.id) ?? null,
 				svc.effective.volume?.mountPath ?? null
 			)
 		}))
@@ -300,7 +303,7 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 					svc.service,
 					env,
 					svc.applied?.networking.port ?? null,
-					svc.domain,
+					custom.deployed.get(svc.service.id) ?? svc.domain,
 					svc.applied?.volume?.mountPath ?? null
 				)
 			}))

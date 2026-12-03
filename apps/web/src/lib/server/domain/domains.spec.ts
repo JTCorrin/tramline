@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Db } from '../db/client';
 import {
 	customDomain,
+	deployment,
 	installAdmin,
 	node as nodeTable,
 	publicTunnel,
@@ -170,6 +171,29 @@ describe('custom domains', () => {
 		expect(added.status).toBe('verified');
 		expect(resolveTxt).not.toHaveBeenCalled();
 		expect(routes().map((r) => r.host)).toContain('shop.localhost');
+	});
+
+	it('makes a verified domain the service’s TRAMLINE_PUBLIC_DOMAIN, from its next deploy', async () => {
+		const { ctx, env, svc } = setup();
+		const publicDomain = (deploymentId: string) => {
+			const row = ctx.db.select().from(deployment).where(eq(deployment.id, deploymentId)).get()!;
+			return JSON.parse(testSecrets.decrypt(row.variables)).TRAMLINE_PUBLIC_DOMAIN;
+		};
+		const first = ctx.db.select().from(deployment).where(eq(deployment.serviceId, svc.id)).get()!;
+		expect(publicDomain(first.id)).toMatch(/\.apps\.example\.com$/);
+		expect(changes.summary(ctx, env.id).count).toBe(0);
+
+		ctx.settings = { ...ctx.settings, baseDomain: 'localhost' };
+		await domains.add(ctx, {
+			serviceId: svc.id,
+			environmentId: env.id,
+			hostname: 'shop.localhost'
+		});
+		// what's running still has the generated name: the change waits for a deploy
+		expect(changes.summary(ctx, env.id).count).toBe(1);
+		const [next] = changes.deploy(ctx, env.id);
+		expect(publicDomain(next!.id)).toBe('shop.localhost');
+		expect(changes.summary(ctx, env.id).count).toBe(0);
 	});
 
 	it('refuses generated names, Tramline itself, and names already in use', async () => {
