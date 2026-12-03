@@ -243,6 +243,7 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 		(c) => c.services.deploy('svc_1', { environmentId: 'env_1', commit: 'abc1234' }),
 		'POST /services/svc_1/deploy'
 	],
+	['services.open', (c) => c.services.open('svc_1', 'env_1'), 'POST /services/svc_1/open'],
 	['tokens.getAll', (c) => c.tokens.getAll(), 'GET /tokens'],
 	[
 		'tokens.create',

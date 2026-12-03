@@ -21,8 +21,16 @@ export const AGENT_PROTOCOL_VERSION = 1;
 /**
  * `files`: it writes a service's config files (`DesiredContainer.files`) into its containers.
  * `args`: it runs an image with arguments for its entrypoint (`DesiredContainer.args`).
+ * `private-routes`: its ingress lets only holders of a key through (`IngressRoute.gate`).
  */
-export const AGENT_FEATURES = ['tunnel', 'tunnel-routes', 'self-update', 'files', 'args'] as const;
+export const AGENT_FEATURES = [
+	'tunnel',
+	'tunnel-routes',
+	'self-update',
+	'files',
+	'args',
+	'private-routes'
+] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
 /** Where other nodes reach a node's WireGuard mesh: `host:port` or `[ipv6]:port`, port 1–65535. */
@@ -271,7 +279,19 @@ export const IngressRoute = z.object({
 	upstreams: z.array(z.string()),
 	network: z.string(),
 	/** A user's own domain: HSTS covers this host only, never the domain's other subdomains. */
-	custom: z.boolean().optional()
+	custom: z.boolean().optional(),
+	/**
+	 * A private service's address: only requests carrying one of these keys in
+	 * the `tramline_open` cookie reach it. Only ever sent to agents with the
+	 * `private-routes` feature; an older one would serve the route to anyone.
+	 */
+	gate: z
+		.object({
+			keys: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(1000),
+			/** Tramline's own address, which the page for visitors without a key links to. */
+			signIn: z.string().nullable()
+		})
+		.optional()
 });
 
 export type IngressRoute = z.infer<typeof IngressRoute>;

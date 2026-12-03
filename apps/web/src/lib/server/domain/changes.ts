@@ -338,13 +338,18 @@ function describeVariables(before: Record<string, string>, after: Record<string,
 
 /** e.g. `whoami-k3f9x2.localhost` */
 function generateDomain(serviceName: string, settings: PlatformSettings) {
+	return generatedName(serviceName, settings.baseDomain);
+}
+
+/** A service's name with a random suffix, under `parent`: e.g. `whoami-k3f9x2.example.com`. */
+export function generatedName(serviceName: string, parent: string) {
 	const slug = serviceName
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-|-$/g, '')
 		.slice(0, 40);
 	const suffix = randomBytes(4).toString('hex').slice(0, 6);
-	return `${slug || 'service'}-${suffix}.${settings.baseDomain}`;
+	return `${slug || 'service'}-${suffix}.${parent}`;
 }
 
 /** The first edge port for TCP proxies; ports are kept once assigned. */

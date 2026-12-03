@@ -52,6 +52,7 @@ import {
 } from './names';
 import { backupJobs } from '../domain/backups';
 import { verifiedHostnames } from '../domain/domains';
+import { openGates } from '../domain/open';
 import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain/public-access';
 import type { AgentUpdate } from '../db/schema/nodes';
 import { agentUpdateState } from './registry';
@@ -136,6 +137,17 @@ export function buildDesiredState(
 	const builds: DesiredBuild[] = [];
 	const scans: DesiredScan[] = [];
 	const routes: IngressRoute[] = [];
+	// private addresses: only an agent that lets in nothing but their keys may serve them
+	const gates = openGates(db, secrets);
+	const gatesHere = !!db
+		.select({ info: node.info })
+		.from(node)
+		.where(eq(node.id, nodeId))
+		.get()
+		?.info?.features?.includes('private-routes');
+	const gate = (domainId: string) => ({
+		gate: { keys: gates.get(domainId) ?? [], signIn: settings.publicUrl ?? null }
+	});
 	// served through the Cloudflare tunnel, by the node that runs its connector
 	const tunnelRoutes: IngressRoute[] = [];
 	const servesTunnel = tunnelIngressNode(db) === nodeId;
@@ -278,11 +290,13 @@ export function buildDesiredState(
 		if (live && config.networking.port) {
 			for (const custom of hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []) {
 				if (custom.route === 'tunnel' && !servesTunnel) continue;
+				if (custom.private && !gatesHere) continue;
 				(custom.route === 'tunnel' ? tunnelRoutes : routes).push({
 					host: custom.hostname,
 					upstreams: [`${deploymentAlias(dep.id)}:${config.networking.port}`],
 					network,
-					custom: true
+					custom: true,
+					...(custom.private ? gate(custom.id) : {})
 				});
 			}
 		}
@@ -313,14 +327,16 @@ export function buildDesiredState(
 		for (const e of exports) {
 			const port = ports.get(`${e.environmentId}:${e.serviceId}`)!;
 			if (!relays || e.nodeIds.includes(nodeId) || !forwarded.has(port)) continue;
-			for (const { host, custom, tunnel } of e.hosts) {
+			for (const { host, custom, tunnel, gate: gateId } of e.hosts) {
 				// tunnel domains only ever go through the tunnel, and other domains never do
 				if (tunnel ? !servesTunnel : !self?.edge) continue;
+				if (gateId && !gatesHere) continue;
 				(tunnel ? tunnelRoutes : routes).push({
 					host,
 					upstreams: [`${meshAlias(nodeId)}:${port}`],
 					network: meshNetworkName(nodeId),
-					...(custom ? { custom: true } : {})
+					...(custom ? { custom: true } : {}),
+					...(gateId ? gate(gateId) : {})
 				});
 			}
 		}

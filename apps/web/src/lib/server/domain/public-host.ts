@@ -18,7 +18,13 @@ export function publicHosts(db: DbOrTx, secrets: Pick<Secrets, 'decrypt'>, envir
 	for (const row of db
 		.select({ serviceId: customDomain.serviceId, hostname: customDomain.hostname })
 		.from(customDomain)
-		.where(and(eq(customDomain.environmentId, environmentId), eq(customDomain.status, 'verified')))
+		.where(
+			and(
+				eq(customDomain.environmentId, environmentId),
+				eq(customDomain.status, 'verified'),
+				eq(customDomain.private, false)
+			)
+		)
 		.orderBy(asc(customDomain.verifiedAt), asc(customDomain.hostname))
 		.all()) {
 		if (!current.has(row.serviceId)) current.set(row.serviceId, row.hostname);

@@ -12,6 +12,7 @@ export * as invites from './invites';
 export * as metrics from './metrics';
 export * as nodes from './nodes';
 export * as oidc from './oidc';
+export * as open from './open';
 export * as organizations from './organizations';
 export * as pools from './pools';
 export * as projects from './projects';

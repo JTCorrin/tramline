@@ -157,12 +157,12 @@ Each template says what it adds (its services, which ones get a public domain or
 
 The gallery today:
 
-| Template        | What it is                                                                                              |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| **Supabase**    | Postgres, Auth, the REST API, Realtime, Storage and Studio, behind its API gateway on one public domain |
-| **Convex**      | Self-hosted reactive backend, HTTP actions and dashboard                                                |
-| **n8n**         | Workflow automation, with its own Postgres                                                              |
-| **Uptime Kuma** | Uptime monitoring with a status page                                                                    |
+| Template        | What it is                                                                                                              |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| **Supabase**    | Postgres, Auth, the REST API, Realtime, Storage, Edge Functions and Studio, behind its API gateway on one public domain |
+| **Convex**      | Self-hosted reactive backend, HTTP actions and dashboard                                                                |
+| **n8n**         | Workflow automation, with its own Postgres                                                                              |
+| **Uptime Kuma** | Uptime monitoring with a status page                                                                                    |
 
 Every image is pinned by digest and scanned like any other. Generated secrets (passwords, keys, signed JWTs) are new in each environment and sealed, so they're never shown, only used. A template can't ask for anything a service you build by hand couldn't: no host mounts and no privileges. Templates can also write config files into a container (Supabase's gateway config and its database setup, say), with `${{ KEY }}` in them filled in from the service's variables when it deploys.
 
@@ -172,11 +172,11 @@ The API has `GET /templates` and `POST /projects/:id/templates`, and the MCP ser
 
 Supabase has three addresses, and it helps to keep them apart:
 
-| What                                                        | Where                                        | Used by                                                                    |
-| ----------------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
-| **The API** (Auth, REST, Realtime, Storage, Edge Functions) | The `kong` service's public domain           | Your app: it's the URL you give `createClient(url, anonKey)`               |
-| **Studio**, the dashboard                                   | No public domain: it has no login of its own | You, through the canvas (a sign-in-gated way to open it is on the roadmap) |
-| **Your app**                                                | Wherever you run it, on Tramline or not      | Your users                                                                 |
+| What                                                        | Where                                        | Used by                                                                                             |
+| ----------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **The API** (Auth, REST, Realtime, Storage, Edge Functions) | The `kong` service's public domain           | Your app: it's the URL you give `createClient(url, anonKey)`                                        |
+| **Studio**, the dashboard                                   | No public domain: it has no login of its own | You: click **Open** on the `studio` service (see [Open a private service](#open-a-private-service)) |
+| **Your app**                                                | Wherever you run it, on Tramline or not      | Your users                                                                                          |
 
 **Site URL** (asked when you install it) is the third one: **your own app**, the one your users sign in to, not Supabase's API or Studio. Auth's emails (confirm your address, reset your password, magic links) send people back there. Keep the default (`http://localhost:3000`) while you try it out, then change `SITE_URL` on the `auth` service and deploy. Put any other addresses Auth may send people to (a staging site, say) in **Other redirect URLs**.
 
@@ -574,8 +574,19 @@ Each service in an environment can be reached in a few ways:
 - **A generated public domain:** in **Settings → Networking**, give the service a **port** and turn on **Public domain**. It's served at `<service>-<id>.<base domain>`, over HTTPS once `TRAMLINE_BASE_DOMAIN` is a real domain pointed at your edge nodes. Without one, it's a `*.localhost` name that only works on the machine Tramline runs on.
 - **A domain of your own** (below), through the tunnel or through DNS you manage.
 - **Databases from outside:** Postgres can have a TLS-only **TCP proxy**, open only to the addresses you allow.
+- **Just for you and your team:** **Open** on a private service (below).
 
 Inside the service, `TRAMLINE_PUBLIC_DOMAIN` is the address the public uses: its first verified custom domain if it has one, else its generated domain. Publishing a domain shows as a change on the changes bar; deploy it and the service's containers get the new address.
+
+### Open a private service
+
+A service with a port but no public domain (Supabase's Studio, an admin panel, a queue's dashboard) has an **Open** button at the top of its panel. It opens the service in a new tab, at an address of its own, for the person who clicked and nobody else:
+
+- **The address** is made the first time anyone opens the service: `<service>-<id>.<your tunnel's domain>` through the Cloudflare tunnel when there is one (Tramline makes the DNS record), else under the base domain, through the edge nodes.
+- **Who gets in:** each click gives that person a key of their own, good for 12 hours. It travels after the `#` in the address, which browsers never send anywhere, and becomes a cookie for that address alone. The edge lets in only requests carrying a key; anything else gets a page saying the service is private, and never reaches it.
+- **Who can open it:** anyone in the organization. Someone who leaves it loses their keys within half a minute.
+
+Opening needs an agent that keeps the address private (the one running the tunnel's connector, or an edge node); Tramline says which to update if one is too old, and never gives the address to an older agent, which would serve it to anyone.
 
 ### Publish a domain of your own
 
