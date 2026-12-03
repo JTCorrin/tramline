@@ -1,4 +1,4 @@
-import { becomeInstallAdmin, expect, test } from './helpers';
+import { becomeInstallAdmin, expect, openAccountMenu, test } from './helpers';
 
 test('fresh install guides through Public Access Tunnel then unlocks providers in grouped containers', async ({
 	page
@@ -109,8 +109,7 @@ test('fresh install guides through Public Access Tunnel then unlocks providers i
 
 	// Navigate client-side from the dashboard so browser route intercepts apply to +page.ts load
 	await page.goto('/');
-	await page.getByRole('button', { name: 'Account menu' }).click();
-	await page.getByRole('menuitem', { name: 'Nodes' }).click();
+	await openAccountMenu(page, 'Nodes');
 	await expect(page).toHaveURL(/\/nodes$/);
 
 	// Fresh install shows only the Tramline Control Plane node + Public Access Tunnel prompt

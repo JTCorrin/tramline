@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { createHmac } from 'node:crypto';
-import { expect, test } from './helpers';
+import { expect, openAccountMenu, test } from './helpers';
 
 const PASSWORD = 'e2e-password-1234';
 
@@ -33,8 +33,7 @@ async function signUp(page: Page) {
 }
 
 async function signOut(page: Page) {
-	await page.getByRole('button', { name: 'Account menu' }).click();
-	await page.getByRole('menuitem', { name: 'Sign out' }).click();
+	await openAccountMenu(page, 'Sign out');
 	await expect(page).toHaveURL(/\/sign-in$/);
 }
 
