@@ -37,7 +37,7 @@ const DB_START =
 
 export const supabase: TemplateInput = {
 	id: 'supabase',
-	version: 1,
+	version: 2,
 	name: 'Supabase',
 	tagline: 'Postgres with auth, a REST API, realtime, storage and Studio',
 	description:
@@ -50,7 +50,7 @@ export const supabase: TemplateInput = {
 			key: 'SITE_URL',
 			label: 'Site URL',
 			description:
-				'Where the app that uses Supabase lives. Auth sends people back here after they sign in or confirm their email.',
+				'The address of your own app, the one your users sign in to (not Supabase’s API or Studio). Auth links in emails (confirm, reset password, magic link) send people back here. Keep the default while you try it out, and change SITE_URL on the auth service later.',
 			placeholder: 'https://app.example.com',
 			default: 'http://localhost:3000'
 		},
@@ -130,7 +130,7 @@ export const supabase: TemplateInput = {
 			name: 'auth',
 			icon: 'key-round',
 			image:
-				'supabase/gotrue:v2.197.0@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b',
+				'supabase/gotrue:v2.199.0@sha256:85c8323c05854ba911a8b2968c513e7e1b4cf7ebf75a30124ae923e7127cf01f',
 			config: {
 				deploy: {
 					dependsOn: ['db'],
@@ -160,6 +160,9 @@ export const supabase: TemplateInput = {
 				API_EXTERNAL_URL: `${PUBLIC_URL}/auth/v1`,
 				GOTRUE_DB_DRIVER: 'postgres',
 				GOTRUE_DB_DATABASE_URL: `postgres://supabase_auth_admin:${DB_PASSWORD}@${DB}:5432/postgres`,
+				// without an idle pool, Auth opens a new database connection for every query
+				GOTRUE_DB_MAX_POOL_SIZE: '10',
+				GOTRUE_DB_MAX_IDLE_POOL_SIZE: '10',
 				GOTRUE_SITE_URL: '${{ answers.SITE_URL }}',
 				GOTRUE_URI_ALLOW_LIST: '${{ answers.ADDITIONAL_REDIRECT_URLS }}',
 				GOTRUE_DISABLE_SIGNUP: 'false',
@@ -222,7 +225,7 @@ export const supabase: TemplateInput = {
 			name: 'realtime',
 			icon: 'radio',
 			image:
-				'supabase/realtime:v2.148.3@sha256:25cf375b9b7cb71d90cdf6e04a1a30996e39a8df866ebd0525bba1d959edc8d6',
+				'supabase/realtime:v2.177.1@sha256:d7592d8b5dc9dff915ffe4494b32b55cd3e3453f8a60a36ca24e0a97d46b600d',
 			config: {
 				deploy: {
 					dependsOn: ['db'],
@@ -247,6 +250,10 @@ export const supabase: TemplateInput = {
 				SECRET_KEY_BASE: { generate: 'secret', length: 64 },
 				METRICS_JWT_SECRET: JWT_SECRET,
 				ERL_AFLAGS: '-proto_dist inet_tcp',
+				// one Realtime node: its internal RPC listens on loopback only, and it looks for no
+				// cluster peers (RELEASE_COOKIE stays unset, so the container makes a random one)
+				GEN_RPC_SOCKET_IP: '127.0.0.1',
+				CLUSTER_STRATEGIES: '',
 				DNS_NODES: "''",
 				RLIMIT_NOFILE: '10000',
 				APP_NAME: 'realtime',
@@ -264,7 +271,7 @@ export const supabase: TemplateInput = {
 			name: 'storage',
 			icon: 'hard-drive',
 			image:
-				'supabase/storage-api:v1.89.12@sha256:8526956cb462e9f7d392e9848ec77133b2769982ed614e9753cc687e8e4339a6',
+				'supabase/storage-api:v1.98.7@sha256:4d72e2a446855a8c5e9c91b5772b39a28e9f492ef032bb30f2bb9e9749efca6f',
 			config: {
 				deploy: {
 					dependsOn: ['db', 'rest'],
@@ -285,6 +292,7 @@ export const supabase: TemplateInput = {
 				STORAGE_PUBLIC_URL: PUBLIC_URL,
 				REQUEST_ALLOW_X_FORWARDED_PATH: 'true',
 				FILE_SIZE_LIMIT: '52428800',
+				UPLOAD_SIGNED_URL_EXPIRATION_TIME: '7200',
 				STORAGE_BACKEND: 'file',
 				// the directory name under FILE_STORAGE_BACKEND_PATH with the file backend
 				GLOBAL_S3_BUCKET: 'stub',
@@ -346,7 +354,7 @@ export const supabase: TemplateInput = {
 			name: 'meta',
 			icon: 'table',
 			image:
-				'supabase/postgres-meta:v0.100.0@sha256:145325b7e39f8ef4931d6e8cfd3f6f4d655de09d72a2ccc96d9513542c2202bd',
+				'supabase/postgres-meta:v0.100.1@sha256:fb86956e979d155e44db9ab3a410177de84030472f71ef9119969c2cd50cc025',
 			config: {
 				deploy: {
 					dependsOn: ['db'],
@@ -373,7 +381,7 @@ export const supabase: TemplateInput = {
 			name: 'studio',
 			icon: 'layout-dashboard',
 			image:
-				'supabase/studio:2026.11.02-sha-a05e7ec@sha256:727a7f37b15f4c76c44e0d765e6be231d8d71c67f2933b2df8c6cbcc9b04c5d0',
+				'supabase/studio:2026.11.30-sha-2135b29@sha256:4f8a96d736c1bfb5a5459c4027961b40ea5d58c8326cf7ccdd161a8f9a818925',
 			config: {
 				deploy: {
 					dependsOn: ['meta'],
