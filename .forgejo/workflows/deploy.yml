@@ -54,7 +54,8 @@ jobs:
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          # the whole history, so a push of several commits can be compared with what was there before
+          fetch-depth: 0
 
       - name: Validate deploy configuration
         env:
@@ -85,16 +86,27 @@ jobs:
         id: changes
         env:
           INPUT_BUILD_AGENT: ${{ inputs.build_agent }}
+          # what main pointed to before this push (empty for a manual run)
+          PUSHED_FROM: ${{ github.event.before }}
         run: |
           set -eu
           BUILD_AGENT="false"
-          if [ "$INPUT_BUILD_AGENT" = "true" ]; then
-            BUILD_AGENT="true"
+          # everything this push brought, not just its last commit: a push of several commits
+          # can change the agent in any of them
+          if [ -n "$PUSHED_FROM" ] && [ "$PUSHED_FROM" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${PUSHED_FROM}^{commit}" 2>/dev/null; then
+            BASE="$PUSHED_FROM"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            if git diff --name-only HEAD~1 HEAD -- apps/agent packages/contracts pnpm-lock.yaml | grep -q .; then
-              BUILD_AGENT="true"
-            fi
+            BASE="HEAD~1"
+          else
+            BASE=""
           fi
+          if [ "$INPUT_BUILD_AGENT" = "true" ] || [ -z "$BASE" ]; then
+            BUILD_AGENT="true"
+          elif git diff --name-only "$BASE" HEAD -- apps/agent packages/contracts pnpm-lock.yaml | grep -q .; then
+            BUILD_AGENT="true"
+          fi
+          echo "Comparing with ${BASE:-nothing}: rebuild the agent? $BUILD_AGENT"
           # the stack runs the local node's agent, so a VM without its image (a first deploy) gets one
           if [ "$BUILD_AGENT" = "false" ] && [ -z "$DEPLOY_REGISTRY" ]; then
             if ! ssh -i "$SSH_DIR/id" -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=15 \
