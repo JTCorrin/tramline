@@ -44,6 +44,19 @@ fail() { echo "tramline: $1" >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || fail "Docker isn't installed. Install Docker Engine first: https://docs.docker.com/engine/install/"
 docker info >/dev/null 2>&1 || fail "Can't reach the Docker daemon. Is it running, and are you root (or in the docker group)?"
 
+# Builds and image scans run in rootless BuildKit, which needs unprivileged user
+# namespaces. Ubuntu 23.10 and later block them by default (Debian and most other
+# distributions don't), and BuildKit then exits as soon as it starts. Allow them
+# again, as on those other distributions; this survives reboots.
+if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ]; then
+	if [ -w /etc/sysctl.d ] && sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; then
+		echo 'kernel.apparmor_restrict_unprivileged_userns = 0' > /etc/sysctl.d/60-tramline-builds.conf
+		echo "tramline: allowed unprivileged user namespaces, which builds and image scans need"
+	else
+		echo "tramline: builds and image scans need unprivileged user namespaces; run as root, or set kernel.apparmor_restrict_unprivileged_userns=0" >&2
+	fi
+fi
+
 # Starts the agent. The agent needs the Docker socket to run workloads, so it is
 # as powerful as root on this machine. Everything else is locked down: no
 # capabilities, no privilege escalation, a read-only filesystem, and a volume

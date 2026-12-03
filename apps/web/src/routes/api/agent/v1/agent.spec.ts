@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { db } from '#lib/server/db/index.js';
 import { readLogs } from '#lib/server/nodes/logs.js';
 import { ensureLocalNode } from '#lib/server/nodes/registry.js';
@@ -443,5 +444,11 @@ describe('agent API', () => {
 		expect(script).toMatch(/^#!\/bin\/sh/);
 		expect(script).toContain('--cap-drop ALL');
 		expect(script).toContain('TRAMLINE_JOIN_TOKEN');
+		// Ubuntu 23.10+ blocks the user namespaces rootless BuildKit (builds and scans) needs
+		expect(script).toContain('kernel.apparmor_restrict_unprivileged_userns = 0');
+		// it's POSIX sh, as dash (Debian's and Ubuntu's sh) runs it
+		const checked = spawnSync('sh', ['-n'], { input: script, encoding: 'utf8' });
+		expect(checked.stderr).toBe('');
+		expect(checked.status).toBe(0);
 	});
 });
