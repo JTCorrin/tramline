@@ -58,7 +58,16 @@ export function appJwt(appId: string, privateKey: string, now = Date.now()) {
 	const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
 	// backdated a minute to tolerate clock drift
 	const payload = base64url(JSON.stringify({ iat: seconds - 60, exp: seconds + 540, iss: appId }));
-	const signature = createSign('RSA-SHA256').update(`${header}.${payload}`).sign(privateKey);
+	let signature: Buffer;
+	try {
+		signature = createSign('RSA-SHA256').update(`${header}.${payload}`).sign(privateKey);
+	} catch {
+		// OpenSSL's own error (e.g. "DECODER routines::unsupported") says nothing useful here
+		throw new GitHubError(
+			0,
+			"The GitHub App's private key can't be read. Reconnect the GitHub App in Settings."
+		);
+	}
 	return `${header}.${payload}.${base64url(signature)}`;
 }
 

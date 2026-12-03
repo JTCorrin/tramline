@@ -52,7 +52,9 @@ export default defineConfig({
 		{
 			// fresh database and data directory per run so tests never depend on leftover state. It runs
 			// the production server, over plain HTTP like a LAN install
-			command: 'rm -rf data/e2e data/e2e.db* && pnpm build && PORT=4173 pnpm start',
+			// its output goes to a file CI keeps (with the agent's), to explain a flaky test afterwards
+			command:
+				'rm -rf data/e2e data/e2e.db* data/e2e-logs && mkdir -p data/e2e-logs && pnpm build && PORT=4173 pnpm start > data/e2e-logs/server.log 2>&1',
 			port: 4173,
 			reuseExistingServer: false,
 			env: {
@@ -76,7 +78,7 @@ export default defineConfig({
 		...(docker
 			? [
 					{
-						command: 'pnpm --filter @tramline/agent start',
+						command: `mkdir -p ${import.meta.dirname}/data/e2e-logs && pnpm --filter @tramline/agent start > ${import.meta.dirname}/data/e2e-logs/agent.log 2>&1`,
 						url: 'http://127.0.0.1:7172',
 						reuseExistingServer: false,
 						env: {

@@ -29,7 +29,7 @@ import {
 	status,
 	tokenForSource
 } from './app';
-import { ANONYMOUS_POLL_MS, pollRepositories, resetPollState } from './poll';
+import { ANONYMOUS_POLL_MS, pollRepositories, REPEAT_LOG_MS, resetPollState } from './poll';
 import { handlePush } from './push';
 import { eq } from 'drizzle-orm';
 
@@ -684,6 +684,30 @@ describe('polling', () => {
 		});
 		expect(await pollRepositories(ctx.db, testSecrets, testSettings, fetcher)).toEqual([]);
 		expect(compare).toHaveBeenCalledOnce();
+	});
+
+	it('says plainly when the app’s key is unreadable, and only once an hour', async () => {
+		const { ctx } = deployedRepo({ installationId: '99' });
+		ctx.db
+			.update(githubApp)
+			.set({ privateKey: testSecrets.encrypt('not-a-real-key') })
+			.run();
+		const log = vi.fn();
+		const fetcher = github({});
+		const at = (ms: number) =>
+			pollRepositories(ctx.db, testSecrets, testSettings, fetcher, log, ms);
+		await at(0);
+		expect(log).toHaveBeenCalledOnce();
+		expect(log.mock.calls[0]![0]).toContain(
+			"The GitHub App's private key can't be read. Reconnect the GitHub App in Settings."
+		);
+		expect(log.mock.calls[0]![0]).not.toContain('DECODER');
+		// the same failure on every poll isn't repeated
+		await at(60_000);
+		await at(REPEAT_LOG_MS - 1);
+		expect(log).toHaveBeenCalledOnce();
+		await at(REPEAT_LOG_MS);
+		expect(log).toHaveBeenCalledTimes(2);
 	});
 
 	it('logs GitHub errors and carries on', async () => {
