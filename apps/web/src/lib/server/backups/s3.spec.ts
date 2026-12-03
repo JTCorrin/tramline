@@ -38,6 +38,23 @@ describe('S3 endpoint safety', () => {
 		expect(isBlockedS3Ip('169.254.169.254', true)).toBe(true);
 	});
 
+	it('allows loopback only for a local install (a MinIO next to Tramline in development)', async () => {
+		const local = { allowPrivate: true, allowLoopback: true };
+		expect(isBlockedS3Ip('127.0.0.1', true, true)).toBe(false);
+		expect(isBlockedS3Ip('::1', true, true)).toBe(false);
+		// metadata and the mesh stay out of reach even then
+		expect(isBlockedS3Ip('169.254.169.254', true, true)).toBe(true);
+		expect(isBlockedS3Ip('10.231.0.1', true, true)).toBe(true);
+		expect(assertSafeS3Endpoint('http://localhost:9000', local).port).toBe('9000');
+		expect(assertSafeS3Endpoint('http://127.0.0.1:9000', local).hostname).toBe('127.0.0.1');
+		expect((await assertSafeS3Destination('http://localhost:9000', local)).hostname).toBe(
+			'localhost'
+		);
+		expect(() => assertSafeS3Endpoint('http://localhost:9000', { allowPrivate: true })).toThrow(
+			'localhost'
+		);
+	});
+
 	it('checks an endpoint URL before anything is sent to it', () => {
 		expect(assertSafeS3Endpoint('https://s3.eu-west-2.amazonaws.com').hostname).toBe(
 			's3.eu-west-2.amazonaws.com'

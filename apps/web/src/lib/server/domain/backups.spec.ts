@@ -145,17 +145,26 @@ describe('backup storage', () => {
 
 	it('rejects SSRF targets (loopback, metadata, mesh, and non-admin private LAN) on S3 endpoints', () => {
 		const { ctx } = setup();
+		// metadata, the mesh and embedded credentials, even on a local install
 		for (const endpoint of [
-			'http://127.0.0.1:9000',
-			'http://localhost:9000',
 			'http://169.254.169.254',
 			'http://10.231.0.1:9000',
 			'https://user:pass@s3.example.com'
 		]) {
 			expect(() => backups.saveStorage(ctx, { ...STORAGE, endpoint })).toThrow();
 		}
-		// Non-install-admin on non-local install cannot target private LAN
+		// a local install may keep its backups on a MinIO next to it
+		expect(
+			backups.saveStorage(ctx, { ...STORAGE, endpoint: 'http://localhost:9000' })
+		).toMatchObject({
+			endpoint: 'http://localhost:9000'
+		});
+		// a real install never sends them to its own machine
 		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.com' };
+		for (const endpoint of ['http://127.0.0.1:9000', 'http://localhost:9000']) {
+			expect(() => backups.saveStorage(ctx, { ...STORAGE, endpoint })).toThrow();
+		}
+		// Non-install-admin on non-local install cannot target private LAN
 		expect(() =>
 			backups.saveStorage(ctx, { ...STORAGE, endpoint: 'http://192.168.1.50:9000' })
 		).toThrow('cannot point at 192.168.1.50');

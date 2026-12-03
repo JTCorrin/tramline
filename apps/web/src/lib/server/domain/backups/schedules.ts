@@ -21,7 +21,18 @@ export const DRILL_INTERVAL_MS = 7 * 24 * 3600_000;
 export async function runBackupSchedules(
 	db: DbOrTx,
 	secrets: Secrets,
-	{ now = Date.now(), fetcher = fetch, log = console.warn } = {}
+	{
+		now = Date.now(),
+		fetcher = fetch,
+		log = console.warn,
+		allowLoopback = false
+	}: {
+		now?: number;
+		fetcher?: typeof fetch;
+		log?: (...args: unknown[]) => void;
+		/** A local install, whose backup storage may be on loopback. */
+		allowLoopback?: boolean;
+	} = {}
 ) {
 	let created = 0;
 	let drilled = 0;
@@ -121,7 +132,7 @@ export async function runBackupSchedules(
 		const old = [...finished('succeeded'), ...finished('failed')];
 		for (const row of old) {
 			try {
-				await deleteObject(db, secrets, row, fetcher);
+				await deleteObject(db, secrets, row, fetcher, allowLoopback);
 				db.delete(backup).where(eq(backup.id, row.id)).run();
 			} catch (error) {
 				log(`[backups] could not delete ${row.objectKey}: ${(error as Error).message}`);

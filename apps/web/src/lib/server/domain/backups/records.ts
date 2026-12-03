@@ -10,6 +10,7 @@ import { newId } from '../../ids';
 import { notifyNodes } from '../../nodes/bus';
 import { requireInstance } from '../access';
 import type { Ctx } from '../context';
+import { isLocal } from '../domains';
 import { deleteObject, loadTarget } from './storage';
 
 export type VolumeRow = typeof volume.$inferSelect;
@@ -296,7 +297,7 @@ export async function removeBackup(ctx: Ctx, id: string, fetcher: typeof fetch =
 	if (row.status === 'pending' || row.status === 'running') {
 		throw new AppError('conflict', 'Wait for the backup to finish');
 	}
-	await deleteObject(ctx.db, ctx.secrets, row, fetcher);
+	await deleteObject(ctx.db, ctx.secrets, row, fetcher, isLocal(ctx.settings.baseDomain));
 	ctx.db.delete(backup).where(eq(backup.id, id)).run();
 	publish({ type: 'backups', projectId });
 }

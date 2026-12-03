@@ -11,7 +11,9 @@ test('a new project from a template lands on its canvas, staged, with its notes'
 	await page.getByRole('button', { name: 'From a template', exact: true }).click();
 	const dialog = page.getByTestId('template-dialog');
 	const gallery = dialog.getByTestId('template-gallery');
-	await expect(gallery.getByTestId('template-card')).toHaveCount(3);
+	for (const name of ['Supabase', 'Convex', 'n8n', 'Uptime Kuma']) {
+		await expect(gallery.getByTestId('template-card').filter({ hasText: name })).toHaveCount(1);
+	}
 	await gallery.getByTestId('template-card').filter({ hasText: 'n8n' }).click();
 
 	// what it adds, before it's added

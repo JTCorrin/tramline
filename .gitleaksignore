@@ -3,3 +3,7 @@
 343818dce192fbed6868e4062147815b72109af4:apps/web/e2e/security.e2e.ts:jwt:137
 1aed65bb6ef33996be0c96ac27d9525d89c038eb:apps/web/src/lib/server/nodes/nodes.spec.ts:generic-api-key:355
 1aed65bb6ef33996be0c96ac27d9525d89c038eb:apps/web/src/lib/server/nodes/nodes.spec.ts:generic-api-key:377
+
+# Test fixtures, not secrets: fake hex secrets used to build Convex admin keys in tests.
+f73276de53f689a2e3b72f10cf000a781ec339aa:apps/web/src/lib/server/templates/convex-key.spec.ts:generic-api-key:67
+f73276de53f689a2e3b72f10cf000a781ec339aa:apps/web/src/lib/server/templates/convex-key.spec.ts:generic-api-key:85
