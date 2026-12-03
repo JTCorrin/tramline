@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -33,17 +34,21 @@
 	let busy = $state(false);
 	const adapter = $derived(adapters.find((a) => a.id === adapterId));
 
+	// only on opening: the page refreshes its props while the dialog is open, and reading them
+	// here would reset the form (and what was typed into it) on every refresh
 	$effect(() => {
 		if (!open) return;
-		if (editing) {
-			adapterId = editing.adapter;
-			name = editing.name;
-			values = { ...(editing.credentials as Record<string, string | number | boolean>) };
-		} else {
-			adapterId = initialAdapterId ?? connectable[0]?.id ?? '';
-			name = '';
-			values = {};
-		}
+		untrack(() => {
+			if (editing) {
+				adapterId = editing.adapter;
+				name = editing.name;
+				values = { ...(editing.credentials as Record<string, string | number | boolean>) };
+			} else {
+				adapterId = initialAdapterId ?? connectable[0]?.id ?? '';
+				name = '';
+				values = {};
+			}
+		});
 	});
 
 	async function save(event: SubmitEvent) {

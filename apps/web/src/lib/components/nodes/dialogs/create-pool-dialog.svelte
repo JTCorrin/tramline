@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
@@ -56,21 +57,25 @@
 		return max === null ? null : cap !== null ? Math.min(max, cap) : max;
 	});
 
+	// only on opening: the page refreshes its props while the dialog is open, and reading them
+	// here would reset the form (and what was typed into it) on every refresh
 	$effect(() => {
 		if (!open) return;
-		name = '';
-		scope = ALL;
-		minNodes = 0;
-		maxNodes = 3;
-		idleMinutes = 15;
-		monthlyCap = '';
-		spot = false;
-		const target =
-			initialAccountId && accounts.some((a) => a.id === initialAccountId)
-				? initialAccountId
-				: (accounts[0]?.id ?? '');
-		if (target) void chooseAccount(target);
-		if (!envs.length) void loadEnvs();
+		untrack(() => {
+			name = '';
+			scope = ALL;
+			minNodes = 0;
+			maxNodes = 3;
+			idleMinutes = 15;
+			monthlyCap = '';
+			spot = false;
+			const target =
+				initialAccountId && accounts.some((a) => a.id === initialAccountId)
+					? initialAccountId
+					: (accounts[0]?.id ?? '');
+			if (target) void chooseAccount(target);
+			if (!envs.length) void loadEnvs();
+		});
 	});
 
 	async function loadEnvs() {
