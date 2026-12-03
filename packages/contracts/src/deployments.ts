@@ -41,7 +41,8 @@ export type DeploymentQuery = { serviceId: string; environmentId: string };
 export const CronRun = z.object({
 	id: z.string(),
 	deploymentId: z.string(),
-	trigger: z.enum(['schedule', 'manual']),
+	/** `predeploy`: a deploy's pre-deploy command. */
+	trigger: z.enum(['schedule', 'manual', 'predeploy']),
 	/** `skipped` when the previous run was still going. */
 	status: z.enum(['running', 'succeeded', 'failed', 'skipped']),
 	exitCode: z.number().int().nullable(),

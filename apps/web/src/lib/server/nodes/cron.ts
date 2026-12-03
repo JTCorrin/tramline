@@ -10,6 +10,8 @@ type RunRow = typeof cronRun.$inferSelect;
 
 /** A run that hasn't finished after this long is stopped and failed. */
 export const RUN_TIMEOUT_MS = 24 * 3600_000;
+/** A pre-deploy command gets less: its deploy waits for it. */
+export const PRE_DEPLOY_TIMEOUT_MS = 30 * 60_000;
 
 export const runContainerName = (runId: string) => `tl-${runId}`;
 
@@ -69,7 +71,9 @@ export function startRun(
 		dep.id,
 		busy
 			? `Skipped the run for ${scheduledFor.toISOString()}: the previous run is still going`
-			: `Run ${row.id} started${trigger === 'manual' ? ' by hand' : ''}`
+			: trigger === 'predeploy'
+				? 'Running the pre-deploy command'
+				: `Run ${row.id} started${trigger === 'manual' ? ' by hand' : ''}`
 	);
 	return row;
 }
@@ -113,6 +117,14 @@ export function runCronSchedules(db: DbOrTx, dataDir: string, now = new Date()) 
 				)
 			)
 			.get();
+		const predeploy = run.trigger === 'predeploy';
+		const owner = predeploy
+			? db
+					.select({ status: deployment.status })
+					.from(deployment)
+					.where(eq(deployment.id, run.deploymentId))
+					.get()
+			: undefined;
 		const finished =
 			reported && (reported.state === 'exited' || reported.state === 'error')
 				? {
@@ -120,20 +132,29 @@ export function runCronSchedules(db: DbOrTx, dataDir: string, now = new Date()) 
 						exitCode: reported.exitCode,
 						error: reported.error
 					}
-				: now.getTime() - run.scheduledFor.getTime() > RUN_TIMEOUT_MS
+				: now.getTime() - run.scheduledFor.getTime() >
+					  (predeploy ? PRE_DEPLOY_TIMEOUT_MS : RUN_TIMEOUT_MS)
 					? { status: 'failed' as const, exitCode: null, error: 'Timed out' }
-					: null;
+					: // a deploy replaced or removed while its command ran: its container is gone
+						predeploy && owner?.status !== 'deploying'
+						? {
+								status: 'failed' as const,
+								exitCode: null,
+								error: 'Stopped: the deploy didn’t go ahead'
+							}
+						: null;
 		if (!finished) continue;
 		db.update(cronRun)
 			.set({ ...finished, finishedAt: now })
 			.where(eq(cronRun.id, run.id))
 			.run();
+		const what = predeploy ? 'The pre-deploy command' : `Run ${run.id}`;
 		systemLog(
 			dataDir,
 			run.deploymentId,
 			finished.status === 'succeeded'
-				? `Run ${run.id} finished`
-				: `Run ${run.id} failed${finished.exitCode !== null ? ` (exit code ${finished.exitCode})` : `: ${finished.error}`}`
+				? `${what} finished`
+				: `${what} failed${finished.exitCode !== null ? ` (exit code ${finished.exitCode})` : `: ${finished.error}`}`
 		);
 		const dep = db.select().from(deployment).where(eq(deployment.id, run.deploymentId)).get();
 		if (dep) changed.set(dep.id, dep);

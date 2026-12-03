@@ -72,6 +72,20 @@
 			/>
 		</Setting>
 	{/if}
+	<Setting
+		label="Pre-deploy command"
+		for="deploy-predeploy"
+		staged={staged('preDeployCommand')}
+		description="Runs once before each deploy starts, in the new version with this service's variables but no volume: database migrations, say. If it fails, nothing is deployed and the current version keeps running."
+	>
+		<CommitInput
+			id="deploy-predeploy"
+			mono
+			placeholder="npx supabase db push --db-url &quot;$DATABASE_URL&quot; --yes"
+			value={config.deploy.preDeployCommand ?? null}
+			onsave={(v) => stage({ preDeployCommand: v })}
+		/>
+	</Setting>
 	<div class="grid grid-cols-2 gap-3">
 		<Setting label="Replicas" for="deploy-replicas" staged={staged('replicas')}>
 			<CommitInput

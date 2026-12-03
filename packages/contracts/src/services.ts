@@ -149,6 +149,14 @@ const healthcheckPath = optionalText.refine(
 const DeployConfigShape = z.object({
 	startCommand: optionalText,
 	/**
+	 * Run once for each deploy, in a container of the new image with the
+	 * service's variables (no volume), before any replica starts: e.g.
+	 * database migrations. The deploy goes ahead only if it exits 0; until then
+	 * the running version keeps serving. Missing on services saved before it,
+	 * which means none.
+	 */
+	preDeployCommand: optionalText.optional(),
+	/**
 	 * Arguments for the image's own entrypoint, as they are, without a shell:
 	 * for an image whose entrypoint is a program that needs them (e.g.
 	 * `edge-runtime start …`), which a start command can't do, as it runs in a
@@ -364,6 +372,7 @@ export const DEFAULT_SERVICE_CONFIG: ServiceConfig = {
 	},
 	deploy: {
 		startCommand: null,
+		preDeployCommand: null,
 		replicas: 1,
 		healthcheckPath: null,
 		restartPolicy: 'on_failure',

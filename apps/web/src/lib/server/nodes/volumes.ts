@@ -77,10 +77,15 @@ const LIVE: DeploymentRow['status'][] = ['deploying', 'active', 'crashed'];
  *
  * `withContainers` holds the deployments whose containers a node still reports.
  */
-export function recreatePlan(deployments: DeploymentRow[], withContainers: Set<string>) {
+export function recreatePlan(
+	deployments: DeploymentRow[],
+	withContainers: Set<string>,
+	/** Deploys still running their pre-deploy command: what they replace keeps running meanwhile. */
+	preparing = new Set<string>()
+) {
 	const stopped = new Map<string, string>();
 	const waiting = new Set<string>();
-	const live = deployments.filter((d) => LIVE.includes(d.status));
+	const live = deployments.filter((d) => LIVE.includes(d.status) && !preparing.has(d.id));
 	const plan = (
 		group: DeploymentRow[],
 		mustStop: (older: DeploymentRow, newest: DeploymentRow) => boolean
