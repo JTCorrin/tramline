@@ -67,6 +67,14 @@ describe('reading the auth log', () => {
 		}
 	});
 
+	it('dates a classic syslog line by the clock when no other is given', () => {
+		const found = parseAuthLine(
+			'Jan 15 09:00:00 node-1 sshd[7]: Invalid user x from 203.0.113.9 port 1'
+		);
+		expect(found).toMatchObject({ user: 'x', client: '203.0.113.9' });
+		expect(new Date(found!.ts).getUTCFullYear()).toBeGreaterThanOrEqual(2026);
+	});
+
 	it("reads OpenSSH 9.8's sshd-session, and the classic syslog format at the time it's read", () => {
 		const now = new Date('2027-01-15T09:00:00Z');
 		expect(

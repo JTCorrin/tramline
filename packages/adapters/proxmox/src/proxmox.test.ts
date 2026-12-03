@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ProxmoxClient } from './client';
+import { isBlockedProxmoxIp, ProxmoxClient } from './client';
 import { proxmoxAdapter, type ProxmoxCredentials } from './index';
 
 /**
@@ -33,6 +33,8 @@ interface Vm {
 
 let vms: Vm[];
 let failNext: string | null;
+/** Answers the next request whose path ends with `path` with this status and body. */
+let rawNext: { path: string; status: number; message: string; body: string } | null;
 let taskStatus: { status: string; exitstatus?: string };
 let requests: string[];
 
@@ -60,6 +62,7 @@ function reset() {
 		}
 	];
 	failNext = null;
+	rawNext = null;
 	taskStatus = { status: 'stopped', exitstatus: 'OK' };
 	requests = [];
 }
@@ -189,6 +192,12 @@ beforeAll(async () => {
 			requests.push(`${req.method} ${target.pathname}`);
 			if (req.headers.authorization !== `PVEAPIToken=${TOKEN}=${SECRET}`) {
 				res.writeHead(401, 'authentication failure').end('{"data":null}');
+				return;
+			}
+			if (rawNext && target.pathname.endsWith(rawNext.path)) {
+				const { status, message, body } = rawNext;
+				rawNext = null;
+				res.writeHead(status, message).end(body);
 				return;
 			}
 			if (failNext && target.pathname.endsWith(failNext)) {
@@ -389,7 +398,7 @@ describe('the Proxmox adapter', () => {
 		await expect(adapter.validate(creds({ url: 'https://127.0.0.1:1' }))).rejects.toThrow(
 			"Couldn't reach 127.0.0.1:1"
 		);
-		expect(() => adapter.validate(creds({ url: 'http://pve.test' }))).rejects.toThrow('https://');
+		await expect(adapter.validate(creds({ url: 'http://pve.test' }))).rejects.toThrow('https://');
 		vms = vms.filter((v) => v.vmid !== 9000);
 		await expect(adapter.createNode(creds(), spec())).rejects.toThrow('There is no VM 9000');
 	});
@@ -452,9 +461,35 @@ describe('VMs and tasks', () => {
 		expect(() => new ProxmoxClient(creds({ url: 'https://user:pass@pve.lan:8006' }))).toThrow(
 			'embedded credentials'
 		);
+		expect(() => new ProxmoxClient(creds({ url: 'https://localhost:8006' }))).toThrow(
+			'cannot point at localhost'
+		);
+		expect(() => new ProxmoxClient(creds({ url: 'https://pve.localhost:8006' }))).toThrow(
+			'cannot point at localhost'
+		);
+		expect(() => new ProxmoxClient(creds({ url: 'https://[fe80::1]:8006' }))).toThrow(
+			'cannot point at [fe80::1]'
+		);
 		await expect(
 			adapter.createNode(creds(), spec({ seedUrl: 'https://t.test/seed;extra=1' }))
 		).rejects.toThrow('Invalid cloud-init seed URL');
+	});
+
+	it('says what Proxmox answered, with its error details or without', async () => {
+		const api = new ProxmoxClient(creds(), { allowLoopback: true });
+		rawNext = {
+			path: '/version',
+			status: 400,
+			message: 'Parameter verification failed',
+			body: JSON.stringify({ errors: { memory: 'value too low', cores: 'not a number' } })
+		};
+		await expect(api.get('version')).rejects.toThrow(
+			'Proxmox answered 400 Parameter verification failed: value too low; not a number'
+		);
+		rawNext = { path: '/version', status: 500, message: '', body: '<html>proxy error</html>' };
+		await expect(api.get('version')).rejects.toThrow(/^Proxmox answered 500$/);
+		rawNext = { path: '/version', status: 200, message: 'OK', body: 'not json' };
+		await expect(api.get('version')).rejects.toThrow('isn’t valid JSON');
 	});
 
 	it("passes on Proxmox's own error details", async () => {
@@ -488,4 +523,36 @@ describe.skipIf(!process.env.TRAMLINE_PROXMOX_URL)('against a real Proxmox', () 
 		},
 		15 * 60_000
 	);
+});
+
+describe('blocked addresses', () => {
+	it.each([
+		['0.0.0.0', true],
+		['169.254.169.254', true],
+		['168.63.129.16', true],
+		['127.0.0.1', true],
+		['::ffff:127.0.0.1', true],
+		['::ffff:7f00:1', true],
+		['::ffff:a9fe:a9fe', true],
+		['::', true],
+		['::1', true],
+		['0:0:0:0:0:0:0:1', true],
+		['fe80::1%eth0', true],
+		['[fe80::abcd]', true],
+		['fd00:ec2::254', true],
+		['192.168.5.3', false],
+		['10.0.0.1', false],
+		['::ffff:192.168.5.3', false],
+		['::ffff:zz', false],
+		['2001:db8::1', false],
+		['pve.lan', false]
+	])('%s → %s', (address, blocked) => {
+		expect(isBlockedProxmoxIp(address)).toBe(blocked);
+	});
+
+	it('allows loopback only when asked to, for tests', () => {
+		expect(isBlockedProxmoxIp('127.0.0.1', true)).toBe(false);
+		expect(isBlockedProxmoxIp('::1', true)).toBe(false);
+		expect(isBlockedProxmoxIp('169.254.169.254', true)).toBe(true);
+	});
 });

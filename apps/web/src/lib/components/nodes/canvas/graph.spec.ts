@@ -6,7 +6,7 @@ import type {
 	ProvisioningNode,
 	PublicAccess
 } from '@tramline/contracts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	buildNodesGraph,
 	CONTROL_PLANE_ID,
@@ -14,11 +14,15 @@ import {
 	GHOST_TUNNEL_ID,
 	isPublicEnvUrl,
 	isTunnelGateActive,
+	loadSavedPositions,
+	loadViewMode,
 	machineNodeId,
 	nodeIdFromSelection,
 	poolNodeId,
 	providerNodeId,
 	provisioningNodeId,
+	savePositions,
+	saveViewMode,
 	selectionFromNodeId,
 	TUNNEL_ID,
 	type NodesGraphInput
@@ -371,5 +375,66 @@ describe('buildNodesGraph', () => {
 			expect(nodeIdFromSelection(selectionFromNodeId(id))).toBe(id);
 		}
 		expect(selectionFromNodeId(GHOST_TUNNEL_ID)).toBeNull();
+	});
+});
+
+describe('saved positions and view mode', () => {
+	/** A storage like the browser's, kept in a map; `broken` makes every call throw. */
+	function fakeStorage(broken = false) {
+		const items = new Map<string, string>();
+		const guard = () => {
+			if (broken) throw new Error('QuotaExceededError');
+		};
+		return {
+			items,
+			getItem: (key: string) => (guard(), items.get(key) ?? null),
+			setItem: (key: string, value: string) => (guard(), void items.set(key, value)),
+			removeItem: (key: string) => (guard(), void items.delete(key))
+		};
+	}
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('keeps nothing where there is no storage (on the server)', () => {
+		expect(loadSavedPositions()).toEqual({});
+		expect(loadViewMode()).toBe('canvas');
+		savePositions({ cp: { x: 1, y: 2 } });
+		saveViewMode('list');
+	});
+
+	it('round-trips positions and the view mode, and forgets positions when there are none', () => {
+		const storage = fakeStorage();
+		vi.stubGlobal('localStorage', storage);
+		expect(loadSavedPositions()).toEqual({});
+		savePositions({ cp: { x: 10, y: 20 }, 'node:a': { x: -5, y: 0 } });
+		expect(loadSavedPositions()).toEqual({ cp: { x: 10, y: 20 }, 'node:a': { x: -5, y: 0 } });
+		savePositions({});
+		expect(storage.items.size).toBe(0);
+
+		expect(loadViewMode()).toBe('canvas');
+		saveViewMode('list');
+		expect(loadViewMode()).toBe('list');
+	});
+
+	it('drops what was saved badly, and never throws', () => {
+		const storage = fakeStorage();
+		vi.stubGlobal('localStorage', storage);
+		const key = [...(savePositions({ cp: { x: 1, y: 1 } }), storage.items.keys())][0]!;
+		// as stored text: JSON can't hold Infinity, but 1e999 parses to it
+		storage.items.set(
+			key,
+			'{"cp":{"x":1,"y":2},"bad":{"x":"a","y":1},"inf":{"x":1e999,"y":0},"nul":null}'
+		);
+		expect(loadSavedPositions()).toEqual({ cp: { x: 1, y: 2 } });
+		storage.items.set(key, '"just a string"');
+		expect(loadSavedPositions()).toEqual({});
+		storage.items.set(key, '{not json');
+		expect(loadSavedPositions()).toEqual({});
+
+		vi.stubGlobal('localStorage', fakeStorage(true));
+		expect(loadSavedPositions()).toEqual({});
+		expect(loadViewMode()).toBe('canvas');
+		expect(() => savePositions({ cp: { x: 1, y: 1 } })).not.toThrow();
+		expect(() => savePositions({})).not.toThrow();
+		expect(() => saveViewMode('list')).not.toThrow();
 	});
 });

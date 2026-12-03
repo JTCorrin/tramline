@@ -447,6 +447,11 @@ describe('ControlPlane client', () => {
 			if (u.includes('/desired?revision=r1')) return new Response(null, { status: 204 });
 			if (u.endsWith('/desired')) return Response.json(desiredState());
 			if (u.endsWith('/report')) return new Response(null, { status: 204 });
+			if (u.endsWith('/queries/q%2F1') || u.endsWith('/access')) {
+				return new Response(null, { status: 204 });
+			}
+			// a proxy in the way answers with something that isn't Tramline's JSON
+			if (u.endsWith('/logs')) return new Response('<html>Bad gateway</html>', { status: 502 });
 			return Response.json(
 				{ error: { code: 'unauthenticated', message: 'Unknown agent token' } },
 				{ status: 401 }
@@ -461,10 +466,15 @@ describe('ControlPlane client', () => {
 		await expect(
 			cp.metrics({ at: new Date(0).toISOString(), node: null, containers: [] })
 		).rejects.toMatchObject({ status: 401 });
-		await expect(cp.logs([])).rejects.toMatchObject({
-			status: 401,
-			message: 'Unknown agent token'
-		});
+		await expect(cp.logs([])).rejects.toMatchObject({ status: 502, message: 'HTTP 502' });
+		await cp.answer('q/1', { columns: [], rows: [], truncated: false } as never);
+		await cp.access([]);
+		expect(fetch.mock.calls.map(([u]) => String(u))).toEqual(
+			expect.arrayContaining([
+				'http://cp.test/api/agent/v1/queries/q%2F1',
+				'http://cp.test/api/agent/v1/access'
+			])
+		);
 
 		const [url, init] = fetch.mock.calls[0]!;
 		expect(url).toBe('http://cp.test/api/agent/v1/hello');
