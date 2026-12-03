@@ -36,7 +36,10 @@ export function saveStorage(ctx: Ctx, input: SaveBackupStorage): BackupStorage {
 	const parsed = SaveSchema.parse(input);
 	const allowPrivate = isInstallAdmin(ctx) || isLocal(ctx.settings.baseDomain);
 	try {
-		assertSafeS3Endpoint(parsed.endpoint, { allowPrivate });
+		assertSafeS3Endpoint(parsed.endpoint, {
+			allowPrivate,
+			allowLoopback: isLocal(ctx.settings.baseDomain)
+		});
 	} catch (error) {
 		throw new AppError(
 			'validation_failed',
@@ -93,6 +96,7 @@ export async function testStorage(ctx: Ctx, fetcher: typeof fetch = fetch) {
 	try {
 		await assertSafeS3Destination(target.endpoint, {
 			allowPrivate,
+			allowLoopback: isLocal(ctx.settings.baseDomain),
 			resolve: fetcher === fetch
 		});
 		const put = await fetcher(presign(target, 'PUT', key, { expiresIn: 60 }), {
@@ -125,7 +129,9 @@ export async function deleteObject(
 	db: DbOrTx,
 	secrets: Secrets,
 	row: BackupRow,
-	fetcher: typeof fetch
+	fetcher: typeof fetch,
+	/** A local install, whose storage may be on loopback (a MinIO next to Tramline). */
+	allowLoopback = false
 ) {
 	if (row.status !== 'succeeded') return;
 	const target = loadTarget(db, secrets, row.organizationId);
@@ -134,6 +140,7 @@ export async function deleteObject(
 	// while still enforcing loopback/metadata/mesh SSRF blocking.
 	await assertSafeS3Destination(target.endpoint, {
 		allowPrivate: true,
+		allowLoopback,
 		resolve: fetcher === fetch
 	});
 	const response = await fetcher(presign(target, 'DELETE', row.objectKey, { expiresIn: 60 }), {

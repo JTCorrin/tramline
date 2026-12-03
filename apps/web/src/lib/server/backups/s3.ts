@@ -29,7 +29,11 @@ function extractMappedIpv4(ip: string): string | null {
 	return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
 }
 
-export function isBlockedS3Ip(address: string, allowPrivate = false): boolean {
+export function isBlockedS3Ip(
+	address: string,
+	allowPrivate = false,
+	allowLoopback = false
+): boolean {
 	const clean = address
 		.replace(/^\[|\]$/g, '')
 		.split('%')[0]!
@@ -39,7 +43,7 @@ export function isBlockedS3Ip(address: string, allowPrivate = false): boolean {
 	if (family === 4) {
 		const [a, b, c, d] = target.split('.').map(Number) as [number, number, number, number];
 		if (a === 0) return true; // 0.0.0.0/8 unspecified
-		if (a === 127) return true; // 127.0.0.0/8 loopback
+		if (a === 127 && !allowLoopback) return true; // 127.0.0.0/8 loopback
 		if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / IMDS
 		if (a === 168 && b === 63 && c === 129 && d === 16) return true; // Azure WireServer
 		if (a === 10 && b === 231) return true; // 10.231.0.0/16 Tramline WireGuard mesh
@@ -53,7 +57,7 @@ export function isBlockedS3Ip(address: string, allowPrivate = false): boolean {
 	}
 	if (family === 6) {
 		if (target === '::' || /^0(:0)*$/.test(target)) return true; // unspecified
-		if (target === '::1' || /^(0:){7}0*1$/.test(target)) return true; // loopback
+		if (!allowLoopback && (target === '::1' || /^(0:){7}0*1$/.test(target))) return true; // loopback
 		if (/^fe[89ab][0-9a-f]:/.test(target)) return true; // fe80::/10 link-local
 		if (target === 'fd00:ec2::254') return true; // AWS IPv6 IMDS
 		if (!allowPrivate && /^f[cd][0-9a-f]{2}:/.test(target)) return true; // fc00::/7 ULA
@@ -62,8 +66,18 @@ export function isBlockedS3Ip(address: string, allowPrivate = false): boolean {
 	return false;
 }
 
+/**
+ * What an endpoint may point at. `allowLoopback` is for local installs (a
+ * MinIO next to Tramline in development and tests); a real install never
+ * sends backups to its own machine's services.
+ */
+export interface S3EndpointRules {
+	allowPrivate?: boolean;
+	allowLoopback?: boolean;
+}
+
 /** Synchronous SSRF validation of an S3 endpoint URL (protocol, credentials, hostname, literal IP). */
-export function assertSafeS3Endpoint(endpoint: string, options: { allowPrivate?: boolean } = {}) {
+export function assertSafeS3Endpoint(endpoint: string, options: S3EndpointRules = {}) {
 	let url: URL;
 	try {
 		url = new URL(endpoint);
@@ -77,10 +91,10 @@ export function assertSafeS3Endpoint(endpoint: string, options: { allowPrivate?:
 		throw new Error('S3 endpoint must not contain embedded credentials');
 	}
 	const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-	if (host === 'localhost' || host.endsWith('.localhost')) {
+	if (!options.allowLoopback && (host === 'localhost' || host.endsWith('.localhost'))) {
 		throw new Error('S3 endpoint cannot point at localhost');
 	}
-	if (isIP(host) && isBlockedS3Ip(host, options.allowPrivate)) {
+	if (isIP(host) && isBlockedS3Ip(host, options.allowPrivate, options.allowLoopback)) {
 		throw new Error(`S3 endpoint cannot point at ${url.hostname}`);
 	}
 	return url;
@@ -89,7 +103,7 @@ export function assertSafeS3Endpoint(endpoint: string, options: { allowPrivate?:
 /** Async SSRF check that also resolves DNS and verifies every returned IP address. */
 export async function assertSafeS3Destination(
 	endpoint: string,
-	options: { allowPrivate?: boolean; resolve?: boolean } = {}
+	options: S3EndpointRules & { resolve?: boolean } = {}
 ) {
 	const url = assertSafeS3Endpoint(endpoint, options);
 	const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
@@ -101,7 +115,7 @@ export async function assertSafeS3Destination(
 		throw new Error(`Could not resolve S3 host ${url.hostname}`);
 	}
 	for (const rec of records) {
-		if (isBlockedS3Ip(rec.address, options.allowPrivate)) {
+		if (isBlockedS3Ip(rec.address, options.allowPrivate, options.allowLoopback)) {
 			throw new Error(`S3 host ${url.hostname} resolves to a blocked address`);
 		}
 	}

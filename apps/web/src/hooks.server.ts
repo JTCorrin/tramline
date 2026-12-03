@@ -119,7 +119,10 @@ export const init: ServerInit = () => {
 		scheduleJob('git-poll', pollEvery, () => pollRepositories(db, secrets, settings)),
 		scheduleJob('maintenance', BACKUP_SCHEDULE_INTERVAL_MS, () =>
 			runAll([
-				['backups', () => runBackupSchedules(db, secrets)],
+				[
+					'backups',
+					() => runBackupSchedules(db, secrets, { allowLoopback: isLocal(settings.baseDomain) })
+				],
 				['control-plane-backups', () => runControlPlaneBackups(db, controlPlaneBackups)],
 				['domains', () => recheckDomains(db, { localInstall: isLocal(settings.baseDomain) })],
 				['tunnel', () => reconcileTunnel(db, secrets)],
