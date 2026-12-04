@@ -48,6 +48,13 @@ export default defineConfig({
 	// builds and image scans run alongside the UI tests and load the machine, so give those more room
 	...(docker ? { timeout: 90_000, expect: { timeout: 15_000 } } : {}),
 	use: { baseURL: 'http://localhost:4173', trace: 'retain-on-failure' },
+	projects: [
+		{ name: 'e2e', testIgnore: '**/nodes.e2e.ts' },
+		// The second node is put in service for a while: alongside other tests it would take their
+		// deployments, then strand them when it's drained and removed (they sat at Deploying until
+		// their test timed out). So it runs last, alone.
+		{ name: 'nodes', testMatch: '**/nodes.e2e.ts', dependencies: ['e2e'] }
+	],
 	webServer: [
 		{
 			// fresh database and data directory per run so tests never depend on leftover state. It runs
