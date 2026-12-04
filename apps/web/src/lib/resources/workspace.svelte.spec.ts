@@ -1,0 +1,105 @@
+import type { Canvas, StagedChanges } from '@tramline/contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/project/prj_1') } }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('#lib/forms.js', () => ({ reportError: vi.fn() }));
+
+const { Workspace } = await import('./workspace.svelte');
+const { reportError } = await import('#lib/forms.js');
+
+const canvas = (status: string) => ({ services: [{ id: 'svc_1', status }] }) as unknown as Canvas;
+const changes = { count: 0 } as unknown as StagedChanges;
+
+/** A fake EventSource: the test drops the stream and brings it back. */
+class FakeStream {
+	static last: FakeStream;
+	onmessage: ((m: MessageEvent) => void) | null = null;
+	onerror: (() => void) | null = null;
+	onopen: (() => void) | null = null;
+	constructor() {
+		FakeStream.last = this;
+	}
+	close() {}
+}
+
+function setup() {
+	vi.stubGlobal('EventSource', FakeStream);
+	const workspace = new Workspace({
+		project: { id: 'prj_1' } as never,
+		environments: [{ id: 'env_1' }] as never,
+		environmentId: 'env_1',
+		canvas: canvas('deploying'),
+		changes
+	});
+	return workspace;
+}
+
+/** The API, as the browser sees it: these answers in turn, a thrown error for a dropped request. */
+function serve(...answers: ('down' | string)[]) {
+	const fetch = vi.fn(async (input: string | URL | Request) => {
+		const url = String(input);
+		const next = url.endsWith('/canvas') ? answers.shift() : 'changes';
+		if (next === 'down') throw new TypeError('Failed to fetch');
+		return Response.json(next === 'changes' ? changes : canvas(next!));
+	});
+	vi.stubGlobal('fetch', fetch);
+	return fetch;
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	vi.clearAllMocks();
+});
+
+describe('the workspace', () => {
+	it('looks again when the network cuts a refresh short, quietly', async () => {
+		vi.useFakeTimers();
+		const workspace = setup();
+		serve('down', 'down', 'active');
+		await workspace.refresh();
+		expect(workspace.canvas.services[0]!.status).toBe('deploying');
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(workspace.canvas.services[0]!.status).toBe('deploying');
+		// waits longer each time
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(workspace.canvas.services[0]!.status).toBe('deploying');
+		const version = workspace.version;
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(workspace.canvas.services[0]!.status).toBe('active'));
+		// what the panels show may be behind too: they reload
+		expect(workspace.version).toBe(version + 1);
+		expect(reportError).not.toHaveBeenCalled();
+	});
+
+	it('reports an error the server gave, and doesn’t keep asking', async () => {
+		vi.useFakeTimers();
+		const workspace = setup();
+		const fetch = vi.fn(async () =>
+			Response.json({ error: { code: 'forbidden', message: 'No' } }, { status: 403 })
+		);
+		vi.stubGlobal('fetch', fetch);
+		await workspace.refresh();
+		expect(reportError).toHaveBeenCalledOnce();
+		const calls = fetch.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(fetch.mock.calls.length).toBe(calls);
+	});
+
+	it('catches up when the event stream comes back after dropping', async () => {
+		const workspace = setup();
+		const disconnect = workspace.connect();
+		const fetch = serve('active');
+		const stream = FakeStream.last;
+		// the first connection needs nothing: the page has just loaded
+		stream.onopen!();
+		expect(fetch).not.toHaveBeenCalled();
+		const version = workspace.version;
+		stream.onerror!();
+		stream.onopen!();
+		await vi.waitFor(() => expect(workspace.canvas.services[0]!.status).toBe('active'));
+		expect(workspace.version).toBe(version + 1);
+		disconnect();
+	});
+});
