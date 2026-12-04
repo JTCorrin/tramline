@@ -1,6 +1,7 @@
 import type { OpenedService } from '@tramline/contracts';
 import { and, eq, gt, lte } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
+import { Resolver } from 'node:dns/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AppError } from '../api/errors';
 import type { Secrets } from '../crypto';
@@ -23,8 +24,12 @@ export const OPEN_PATH = '/.tramline/open';
 /** How long Open waits for an address through the tunnel to answer before handing it out. */
 export const TUNNEL_READY_MS = 30_000;
 
+/** Whether a name resolves at its zone's own nameservers, asking no other resolver about it. */
+export type ZoneLookup = (hostname: string, zone: string) => Promise<boolean>;
+
 export interface OpenOptions {
 	fetcher?: typeof fetch;
+	lookup?: ZoneLookup;
 	/** How long to wait for an address through the tunnel to answer, and how often to look. */
 	readyMs?: number;
 	pollMs?: number;
@@ -44,7 +49,12 @@ export async function open(
 	ctx: Ctx,
 	serviceId: string,
 	environmentId: string,
-	{ fetcher, readyMs = TUNNEL_READY_MS, pollMs = 1_000 }: OpenOptions = {}
+	{
+		fetcher,
+		lookup = atZoneNameservers,
+		readyMs = TUNNEL_READY_MS,
+		pollMs = 1_000
+	}: OpenOptions = {}
 ): Promise<OpenedService> {
 	const { service: svc } = requireInstance(ctx, serviceId, environmentId);
 	const config = services.getConfig(ctx, serviceId, environmentId);
@@ -82,7 +92,13 @@ export async function open(
 	// moment late, and they don't answer in a way that retries: wait until the edge itself
 	// serves the address. (Under the base domain only the edge can lag, and its page waits.)
 	if (address.route === 'tunnel') {
-		await untilServed(`${origin}${OPEN_PATH}`, fetcher ?? fetch, readyMs, pollMs);
+		const zone = tunnelRow(ctx.db)!.zoneName;
+		await untilServed(address.hostname, zone, `${origin}${OPEN_PATH}`, {
+			fetcher: fetcher ?? fetch,
+			lookup,
+			readyMs,
+			pollMs
+		});
 	}
 	return {
 		url: `${origin}${OPEN_PATH}#${key}`,
@@ -95,9 +111,32 @@ export async function open(
  * Waits until the address's own Open page answers, which only the edge
  * serving its route does (anywhere else answers 404). Gives up quietly: the
  * page the browser lands on then looks again by itself.
+ *
+ * First, until the zone's own nameservers have the name: asking any other
+ * resolver sooner would leave it caching that the name doesn't exist (for
+ * half an hour at Cloudflare), for everyone who uses it. If they never have it
+ * in time, nothing else is asked about it at all.
  */
-async function untilServed(url: string, fetcher: typeof fetch, readyMs: number, pollMs: number) {
+async function untilServed(
+	hostname: string,
+	zone: string,
+	url: string,
+	{
+		fetcher,
+		lookup,
+		readyMs,
+		pollMs
+	}: { fetcher: typeof fetch; lookup: ZoneLookup; readyMs: number; pollMs: number }
+) {
 	const deadline = Date.now() + readyMs;
+	const later = async () => {
+		if (Date.now() + pollMs > deadline) return false;
+		await sleep(pollMs);
+		return true;
+	};
+	while (!(await lookup(hostname, zone).catch(() => false))) {
+		if (!(await later())) return false;
+	}
 	for (;;) {
 		try {
 			const response = await fetcher(url, {
@@ -107,11 +146,32 @@ async function untilServed(url: string, fetcher: typeof fetch, readyMs: number, 
 			await response.body?.cancel();
 			if (response.status === 200) return true;
 		} catch {
-			// not resolvable or reachable yet
+			// not reachable yet
 		}
-		if (Date.now() + pollMs > deadline) return false;
-		await sleep(pollMs);
+		if (!(await later())) return false;
 	}
+}
+
+/** Looks a name up at its zone's own nameservers, found through the usual resolver (the zone exists). */
+export async function atZoneNameservers(hostname: string, zone: string) {
+	const usual = new Resolver({ timeout: 3_000, tries: 1 });
+	const nameservers = await usual.resolveNs(zone).catch(() => [] as string[]);
+	const addresses = (
+		await Promise.all(nameservers.map((ns) => usual.resolve4(ns).catch(() => [] as string[])))
+	).flat();
+	if (!addresses.length) return false;
+	const direct = new Resolver({ timeout: 3_000, tries: 1 });
+	direct.setServers(addresses);
+	// a proxied record answers with Cloudflare's addresses; an unproxied one may be a CNAME
+	const found = await direct.resolve4(hostname).then(
+		(a) => a.length > 0,
+		() =>
+			direct.resolveCname(hostname).then(
+				(c) => c.length > 0,
+				() => false
+			)
+	);
+	return found;
 }
 
 /** The service's private address, made the first time it's opened. */
