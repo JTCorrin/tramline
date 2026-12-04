@@ -61,6 +61,10 @@ export async function conformance<Creds>(
 		!can.edgePorts || typeof adapter.setEdge === 'function',
 		'capabilities.edgePorts is true, but there is no setEdge'
 	);
+	expect(
+		!can.diskResize || typeof adapter.resizeDisk === 'function',
+		'capabilities.diskResize is true, but there is no resizeDisk'
+	);
 	const creds = parse(adapter.credentials, options.credentials, 'The credentials');
 	step('credentials match the schema');
 

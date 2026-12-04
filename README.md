@@ -566,6 +566,12 @@ npx supabase db push --db-url "$DATABASE_URL" --yes
 - **The deploy goes ahead only if it exits 0.** If it fails, or runs for more than 30 minutes, nothing is deployed and the version before keeps running, even for a service with a volume, which keeps serving until the command has succeeded. Its output is in the deploy's logs.
 - **Once per deploy, one deploy at a time:** however many replicas the service has, and while one deploy's command runs, a newer deploy of the service waits for it, so two versions' migrations never run together.
 
+## Grow a node's disk
+
+Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.
+
+On a machine Tramline created on GCP, click **Resize** beside the disk, choose a size and confirm: the provider grows the disk, and the machine restarts so Ubuntu can use the room, so its services are down for a minute or two. Disks only grow. Elsewhere, grow the disk with your provider and restart the machine. New cloud machines get 40 GB unless you change **Disk size (GB)** on the compute account; templates say about how much disk their images take.
+
 ## Update a node's agent
 
 Agents keep themselves up to date. Every 6 hours Tramline asks each node's agent to pull its image again, and the agent restarts only if there's a newer one. Deployments keep running; the mesh and TCP proxies on the node restart with it, which takes a few seconds. Nodes update one at a time, and never while a build or backup runs on them. If a node goes offline within an hour of updating, the others wait, so a broken image doesn't reach every node.

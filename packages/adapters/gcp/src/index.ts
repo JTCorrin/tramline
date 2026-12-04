@@ -174,6 +174,7 @@ interface Instance {
 	labels?: Record<string, string>;
 	tags?: { items?: string[]; fingerprint?: string };
 	networkInterfaces?: { network?: string; accessConfigs?: { natIP?: string }[] }[];
+	disks?: { boot?: boolean; source?: string; diskSizeGb?: string }[];
 }
 
 interface MachineType {
@@ -391,7 +392,8 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			diskResize: true
 		},
 
 		async validate(creds) {
@@ -623,6 +625,29 @@ export function gcpAdapter(options: GcpOptions = {}) {
 					fingerprint: vm.tags?.fingerprint
 				})
 			);
+		},
+
+		async resizeDisk(creds, id, sizeGb) {
+			const api = client(creds);
+			const vm = await find(api, id);
+			if (!vm) throw new AdapterError(`There is no VM ${id}`);
+			if (!vm.labels?.[LABEL]) {
+				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const boot = vm.disks?.find((d) => d.boot);
+			if (!boot?.source) throw new AdapterError(`${vm.name} has no boot disk Tramline can see`);
+			const now = Number(boot.diskSizeGb ?? 0);
+			if (now && sizeGb <= now) {
+				throw new AdapterError(`${vm.name}'s disk is already ${now} GB, and a disk can only grow`);
+			}
+			const { zone, name } = splitId(id);
+			await api.wait(
+				await api.call('POST', `zones/${zone}/disks/${last(boot.source)}/resize`, {
+					sizeGb: String(sizeGb)
+				})
+			);
+			// Ubuntu's cloud image grows its root filesystem to fill the disk as it boots
+			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/reset`));
 		}
 	});
 	return adapter;

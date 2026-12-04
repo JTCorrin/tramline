@@ -131,6 +131,36 @@
 		}
 	}
 
+	// growing the disk: the size asked for, while the form is open
+	let resizeTo = $state<number | null>(null);
+	let resizing = $state(false);
+	const diskGb = $derived(node.disk ? Math.ceil(node.disk.totalMb / 1024) : null);
+	const suggestedGb = $derived(Math.max(40, Math.ceil(((diskGb ?? 20) * 2) / 10) * 10));
+
+	async function resizeDisk(event: SubmitEvent) {
+		event.preventDefault();
+		const sizeGb = resizeTo;
+		if (!sizeGb) return;
+		if (
+			!(await confirmAction({
+				title: `Grow ${node.name}'s disk to ${sizeGb} GB?`,
+				description: `${node.account?.name ?? 'Its provider'} grows the disk, then the machine restarts so it can use the room: its services are down for a minute or two, and come back by themselves. A disk can't be made smaller again.`,
+				confirmLabel: 'Resize and restart'
+			}))
+		)
+			return;
+		resizing = true;
+		try {
+			onupdated(await api().nodes.resizeDisk(node.id, { sizeGb }));
+			resizeTo = null;
+			toast.success(`${node.name}'s disk is ${sizeGb} GB; it's restarting`);
+		} catch (error) {
+			reportError(error);
+		} finally {
+			resizing = false;
+		}
+	}
+
 	async function setEdge(edge: boolean) {
 		const message =
 			node.edgePorts === 'managed'
@@ -278,7 +308,7 @@
 				</div>
 			{/if}
 
-			{#if node.memoryMb || node.cpus}
+			{#if node.memoryMb || node.cpus || node.disk}
 				<div class="grid gap-3 sm:grid-cols-2" data-testid="node-reserved">
 					{#if node.memoryMb}
 						<div class="space-y-1.5 rounded-lg border p-3">
@@ -304,6 +334,48 @@
 							<div class="text-xs text-muted-foreground">
 								CPU: {cores(node.allocatedCpus)} of {cores(node.cpus)} reserved
 							</div>
+						</div>
+					{/if}
+					{#if node.disk}
+						<div class="space-y-1.5 rounded-lg border p-3" data-testid="node-disk">
+							<div class="h-1.5 overflow-hidden rounded-full bg-muted">
+								<div
+									class={node.disk.usedMb / node.disk.totalMb >= 0.85
+										? 'h-full bg-amber-500'
+										: 'h-full bg-foreground/60'}
+									style="width: {percent(node.disk.usedMb, node.disk.totalMb)}%"
+								></div>
+							</div>
+							<div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+								<span>Disk: {gb(node.disk.usedMb)} of {gb(node.disk.totalMb)} used</span>
+								{#if canManage && node.diskResize === 'managed' && node.status === 'online' && resizeTo === null}
+									<Button
+										size="sm"
+										variant="ghost"
+										class="h-6 px-2"
+										onclick={() => (resizeTo = suggestedGb)}>Resize</Button
+									>
+								{/if}
+							</div>
+							{#if resizeTo !== null}
+								<form class="flex items-end gap-2 pt-1" onsubmit={resizeDisk}>
+									<Field.Field class="flex-1">
+										<Field.Label for="disk-size" class="text-xs">New size (GB)</Field.Label>
+										<Input
+											id="disk-size"
+											type="number"
+											min={(diskGb ?? 9) + 1}
+											max={16384}
+											required
+											bind:value={resizeTo}
+										/>
+									</Field.Field>
+									<Button size="sm" type="submit" disabled={resizing}>Resize</Button>
+									<Button size="sm" variant="ghost" type="button" onclick={() => (resizeTo = null)}
+										>Cancel</Button
+									>
+								</form>
+							{/if}
 						</div>
 					{/if}
 				</div>

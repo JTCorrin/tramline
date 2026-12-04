@@ -3,9 +3,10 @@ import type {
 	CreateJoinToken,
 	DrainResult,
 	NodeSummary,
+	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
-import { and, asc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { ulid } from 'ulid';
 import { AppError, notFound } from '../api/errors';
@@ -15,6 +16,7 @@ import {
 	deployment,
 	joinToken,
 	node,
+	nodeMetric,
 	nodePool,
 	service,
 	volume
@@ -29,7 +31,13 @@ import { agentUpdateState, hashToken, nodeStatus } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
-import { destroyMachine, opensEdgePorts, setMachineEdge } from './adapters';
+import {
+	destroyMachine,
+	opensEdgePorts,
+	resizeMachineDisk,
+	resizesDisks,
+	setMachineEdge
+} from './adapters';
 import { nodeCosts, nodeSpentThisMonth } from '../prices/costs';
 import { copyDeployment } from './deployments';
 import { agentUrl } from './public-access';
@@ -118,6 +126,11 @@ export function list(ctx: Ctx): NodeSummary[] {
 				edge: row.edge,
 				edgePorts:
 					account && row.providerNodeId && opensEdgePorts(getAdapter(account.adapter))
+						? ('managed' as const)
+						: ('manual' as const),
+				disk: latestDisk(ctx.db, row.id),
+				diskResize:
+					account && row.providerNodeId && resizesDisks(getAdapter(account.adapter))
 						? ('managed' as const)
 						: ('manual' as const),
 				mesh: row.meshAddress
@@ -249,6 +262,40 @@ export async function update(ctx: Ctx, id: string, input: UpdateNode) {
 		ctx.db.update(node).set(changes).where(eq(node.id, id)).run();
 	}
 	notifyNodes();
+	return list(ctx).find((n) => n.id === id)!;
+}
+
+/** The node's disk as its agent last measured it, from the newest minute of metrics. */
+function latestDisk(db: DbOrTx, nodeId: string) {
+	const row = db
+		.select({ used: nodeMetric.diskUsed, total: nodeMetric.diskTotal })
+		.from(nodeMetric)
+		.where(and(eq(nodeMetric.nodeId, nodeId), eq(nodeMetric.step, 60)))
+		.orderBy(desc(nodeMetric.bucket))
+		.limit(1)
+		.get();
+	return row?.used != null && row.total
+		? { usedMb: Math.round(row.used), totalMb: Math.round(row.total) }
+		: null;
+}
+
+/**
+ * Grows the disk of a machine Tramline created, through its provider. The
+ * machine restarts so its OS can use the room: its services are down for a
+ * minute or two, and come back by themselves.
+ */
+export async function resizeDisk(ctx: Ctx, id: string, input: ResizeNodeDisk) {
+	requireInstallAdmin(ctx, 'resize disks');
+	const row = requireNode(ctx, id);
+	const disk = latestDisk(ctx.db, row.id);
+	// the filesystem is a little smaller than the disk it's on
+	if (disk && input.sizeGb * 1024 <= disk.totalMb) {
+		throw new AppError(
+			'validation_failed',
+			`${row.name}'s disk is about ${Math.ceil(disk.totalMb / 1024)} GB already; choose a bigger size`
+		);
+	}
+	await resizeMachineDisk(ctx, row, input.sizeGb);
 	return list(ctx).find((n) => n.id === id)!;
 }
 
