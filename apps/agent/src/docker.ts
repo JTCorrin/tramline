@@ -78,7 +78,8 @@ export class DockerRuntime implements ContainerRuntime {
 						exitCode: running ? null : info.State.ExitCode,
 						restartCount: info.RestartCount,
 						startedAt: running ? info.State.StartedAt : null,
-						imageDigest: await this.#digest(info.Image)
+						imageDigest: await this.#digest(info.Image),
+						imageId: info.Image
 					};
 				} catch (error) {
 					if (statusCode(error) === 404) return null; // removed since we listed it

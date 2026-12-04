@@ -5,6 +5,7 @@ import {
 	BUILD_MEMORY_MB,
 	BUILD_PIDS,
 	BUILDKIT_STATE,
+	cacheBudgetMb,
 	cacheVolume,
 	cancelled,
 	CLONE_SCRIPT,
@@ -41,6 +42,7 @@ export {
 	gitAuth,
 	jobContainerName,
 	KEEP_IMAGES,
+	cacheBudgetMb,
 	RAILPACK_PREPARE_SCRIPT,
 	refused,
 	safeSubdirectory,
@@ -57,6 +59,8 @@ export interface BuilderOptions {
 	/** Fetches a verified tool binary; tests pass a fake. */
 	tools?: (tool: ReleaseTool, arch: string) => Promise<Buffer>;
 	memoryMb?: number;
+	/** The disk Docker uses, to size the build cache by; null when it can't be read. */
+	disk?: () => { usedMb: number; totalMb: number } | null;
 	/** How long buildkitd gets to come up, polled every `readyPollMs`. */
 	readyAttempts?: number;
 	readyPollMs?: number;
@@ -103,9 +107,11 @@ export class Builder {
 		const work = WORK;
 		let commit: string | null = null;
 		const stop = this.#stopOnAbort(name, signal);
+		let started = false;
 
 		try {
 			await this.#prepare(name, job.organizationId, signal, job.scan !== 'off', say);
+			started = true;
 			const run = (cmd: string[], env?: Record<string, string>, stdout?: NodeJS.WritableStream) =>
 				this.runtime.execStream(name, cmd, { env, stdout, onLine: (_, line) => say(line) });
 
@@ -248,7 +254,29 @@ export class Builder {
 		} catch (error) {
 			return report('failed', { commit, error: failure(error, signal) });
 		} finally {
+			if (started && !signal.aborted) await this.#prune(name);
 			await stop();
+		}
+	}
+
+	/**
+	 * Trims the organization's build cache to its budget, oldest first, while
+	 * the builder is still up: BuildKit never does by itself, so it would grow
+	 * with every build until the disk filled.
+	 */
+	async #prune(name: string) {
+		const budget = cacheBudgetMb(this.options.disk?.() ?? null);
+		try {
+			const code = await this.runtime.execStream(
+				name,
+				['buildctl', 'prune', '--keep-storage', String(budget)],
+				{ onLine: () => {} }
+			);
+			if (code !== 0) this.options.log?.(`pruning the build cache exited ${code}`);
+		} catch (error) {
+			this.options.log?.(
+				`pruning the build cache failed: ${error instanceof Error ? error.message : String(error)}`
+			);
 		}
 	}
 

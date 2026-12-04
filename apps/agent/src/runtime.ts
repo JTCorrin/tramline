@@ -91,6 +91,8 @@ export interface ManagedContainer {
 	startedAt: string | null;
 	/** `repo@sha256:…` of the container's image, when the registry provided one. */
 	imageDigest?: string | null;
+	/** The ID of the image it runs (`sha256:…`). */
+	imageId?: string;
 }
 
 export interface RunSpec {

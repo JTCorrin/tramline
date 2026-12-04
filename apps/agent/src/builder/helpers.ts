@@ -16,6 +16,20 @@ import {
 /** Keep this many built images per service so recent rollbacks don't need a rebuild. */
 export const KEEP_IMAGES = 3;
 
+/** A disk this full is under pressure: caches are cut right down. */
+export const DISK_PRESSURE = 0.85;
+
+/**
+ * How much BuildKit cache a node keeps after a build: a tenth of its disk,
+ * between 1 and 10 GB, or just 512 MB when the disk is under pressure. The
+ * cache otherwise grows with every build, without limit.
+ */
+export function cacheBudgetMb(disk: { usedMb: number; totalMb: number } | null) {
+	if (!disk || !disk.totalMb) return 2_048;
+	if (disk.usedMb / disk.totalMb >= DISK_PRESSURE) return 512;
+	return Math.min(10_240, Math.max(1_024, Math.round(disk.totalMb / 10)));
+}
+
 export const HOME = '/home/user';
 export const WORK = `${HOME}/work`;
 export const BUILDKIT_STATE = `${HOME}/.local/share/buildkit`;

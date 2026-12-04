@@ -70,7 +70,8 @@ export class FakeRuntime implements ContainerRuntime {
 			status: 'running',
 			exitCode: null,
 			restartCount: 0,
-			startedAt: new Date().toISOString()
+			startedAt: new Date().toISOString(),
+			imageId: this.images.get(spec.image)?.id ?? `sha256:${spec.image}`
 		});
 	}
 	async remove(name: string) {
