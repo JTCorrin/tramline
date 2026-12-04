@@ -8,6 +8,7 @@ import { pack } from 'tar-stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	Builder,
+	cacheBudgetMb,
 	cacheVolume,
 	CLONE_SCRIPT,
 	jobContainerName,
@@ -53,7 +54,14 @@ function job(overrides: Partial<DesiredBuild> = {}): DesiredBuild {
 }
 
 /** A builder whose fake runtime behaves like a successful build unless told otherwise. */
-function setup(options: { dockerfile?: boolean; fail?: string; prepareExit?: number[] } = {}) {
+function setup(
+	options: {
+		dockerfile?: boolean;
+		fail?: string;
+		prepareExit?: number[];
+		disk?: { usedMb: number; totalMb: number } | null;
+	} = {}
+) {
 	const runtime = new FakeRuntime();
 	// cached tool binaries, so tests don't download
 	const stateDir = stateDirWithTools();
@@ -89,7 +97,8 @@ function setup(options: { dockerfile?: boolean; fail?: string; prepareExit?: num
 		tools: fakeTools,
 		nodeId: () => 'node_1',
 		onLine: (_, line) => lines.push(line),
-		readyPollMs: 1
+		readyPollMs: 1,
+		...(options.disk !== undefined ? { disk: () => options.disk! } : {})
 	});
 	return { runtime, builder, lines, stateDir };
 }
@@ -226,6 +235,41 @@ describe('Builder', () => {
 		expect(
 			runtime.execs.filter((e) => e.cmd[0] === 'sh' && e.cmd[3] === 'railpack-prepare')
 		).toHaveLength(2);
+	});
+
+	it('trims the build cache to its budget after each build, while the builder is up', async () => {
+		const pruneOf = (runtime: FakeRuntime) =>
+			runtime.execs
+				.filter((e) => e.cmd[0] === 'buildctl' && e.cmd[1] === 'prune')
+				.map((e) => e.cmd);
+		// a tenth of a 50 GB disk
+		const roomy = setup({ disk: { usedMb: 10_000, totalMb: 51_200 } });
+		await roomy.builder.build(job());
+		expect(pruneOf(roomy.runtime)).toEqual([['buildctl', 'prune', '--keep-storage', '5120']]);
+		// the build's last command, just before the builder goes
+		expect(roomy.runtime.execs.at(-1)!.cmd.slice(0, 2)).toEqual(['buildctl', 'prune']);
+		expect(roomy.runtime.calls.at(-1)).toBe(`remove ${jobContainerName('dep_1')}`);
+		// a failed build left cache too
+		const failed = setup({ fail: 'build', disk: { usedMb: 18_000, totalMb: 20_000 } });
+		await failed.builder.build(job());
+		expect(pruneOf(failed.runtime)).toEqual([['buildctl', 'prune', '--keep-storage', '512']]);
+		// a prune that fails is only logged: the build stands
+		const broken = setup({ disk: null });
+		const base = broken.runtime.onExec!;
+		broken.runtime.onExec = (cmd, o) => (cmd[1] === 'prune' ? 1 : base(cmd, o));
+		expect((await broken.builder.build(job())).state).toBe('succeeded');
+		expect(pruneOf(broken.runtime)).toEqual([['buildctl', 'prune', '--keep-storage', '2048']]);
+	});
+
+	it('sizes the build cache by the disk', () => {
+		expect(cacheBudgetMb(null)).toBe(2_048);
+		expect(cacheBudgetMb({ usedMb: 0, totalMb: 0 })).toBe(2_048);
+		// a tenth, at least 1 GB and at most 10 GB
+		expect(cacheBudgetMb({ usedMb: 1_000, totalMb: 8_000 })).toBe(1_024);
+		expect(cacheBudgetMb({ usedMb: 1_000, totalMb: 20_480 })).toBe(2_048);
+		expect(cacheBudgetMb({ usedMb: 1_000, totalMb: 500_000 })).toBe(10_240);
+		// a disk 85% full or more keeps the least
+		expect(cacheBudgetMb({ usedMb: 17_408, totalMb: 20_480 })).toBe(512);
 	});
 
 	it('keeps only the newest built images of a service', async () => {

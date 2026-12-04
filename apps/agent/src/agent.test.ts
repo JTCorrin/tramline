@@ -1,5 +1,5 @@
 import type { AgentHello, AgentReport, DesiredState, LogLine } from '@tramline/contracts';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -75,6 +75,31 @@ describe('Agent', () => {
 			desiredState().revision,
 			expect.any(AbortSignal)
 		);
+	});
+
+	it('notes the images its workloads run, and only logs a cleanup that fails', async () => {
+		const runtime = new FakeRuntime();
+		const { client, calls } = fakeClient([desiredState()]);
+		const stateDir = mkdtempSync(path.join(tmpdir(), 'tramline-agent-'));
+		const logs: string[] = [];
+		const agent = new Agent({
+			runtime,
+			client,
+			stateDir,
+			version: 'test',
+			log: (m) => logs.push(m)
+		});
+		await agent.hello();
+		await agent.sync();
+		runtime.imageId = async () => {
+			throw new Error('Docker went away');
+		};
+		await agent.tick();
+		const ledger = JSON.parse(readFileSync(path.join(stateDir, 'images.json'), 'utf8'));
+		expect(Object.keys(ledger)).toEqual([runtime.containers.get('tl-dep_1-0')!.imageId]);
+		expect(logs).toContain('cleaning up images failed: Docker went away');
+		// the report went out regardless
+		expect(calls.reports.at(-1)!.containers).toHaveLength(1);
 	});
 
 	it('reports Docker outages and says hello again when Docker comes back', async () => {

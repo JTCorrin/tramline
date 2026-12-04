@@ -20,7 +20,8 @@ import { serviceCertificate } from './tls';
 import { AccessShipper } from './access';
 import { HealthChecker } from './health';
 import { LogShipper } from './logs';
-import { MetricsSampler } from './metrics';
+import { ImageJanitor } from './images';
+import { MetricsSampler, readDisk } from './metrics';
 import type { ContainerRuntime, ManagedContainer } from './runtime';
 import type { SelfUpdater } from './self-update';
 import { observe } from './state';
@@ -92,6 +93,7 @@ export class Agent {
 	/** null when the control plane client can't take access logs. */
 	readonly access: AccessShipper | null;
 	readonly builder: Builder;
+	readonly images: ImageJanitor;
 	readonly metrics: MetricsSampler;
 	/** Builds this agent has started, by deployment, until the control plane stops asking for them. */
 	readonly builds = new Map<string, BuildReport>();
@@ -152,8 +154,10 @@ export class Agent {
 			fetcher: options.fetcher,
 			tools: options.tools,
 			memoryMb: options.buildMemoryMb,
+			disk: () => readDisk(options.stateDir),
 			log: this.#log
 		});
+		this.images = new ImageJanitor(options.runtime, { stateDir: options.stateDir, log: this.#log });
 		this.backups = new Backups(options.runtime, {
 			stateDir: options.stateDir,
 			nodeId: () => {
@@ -484,6 +488,10 @@ export class Agent {
 			await this.access?.sync(containers, desired.ingress.trustedProxies);
 			// and again: the checks above wait too
 			const latest = this.desired ?? desired;
+			this.images.observe(containers);
+			await this.images
+				.sweep(latest, containers, readDisk(this.options.stateDir))
+				.catch((error) => this.#log(`cleaning up images failed: ${errorMessage(error)}`));
 			this.#startBuilds(latest);
 			this.#startJobs('backup', latest.backups, (job) => this.backups.backup(job));
 			this.#startJobs('restore', latest.restores, (job) => this.backups.restore(job));
