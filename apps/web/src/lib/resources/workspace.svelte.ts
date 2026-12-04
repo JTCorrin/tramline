@@ -1,6 +1,6 @@
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
-import { api } from '#lib/api.js';
+import { ApiError, api } from '#lib/api.js';
 import { reportError } from '#lib/forms.js';
 import type {
 	Canvas,
@@ -45,6 +45,11 @@ export class Workspace {
 
 	#client = api();
 	#refreshTimer: ReturnType<typeof setTimeout> | undefined;
+	/** A refresh the network cut short, tried again after a growing pause. */
+	#retryTimer: ReturnType<typeof setTimeout> | undefined;
+	#retries = 0;
+	/** What's shown may be behind: a refresh failed, or events came while the stream was down. */
+	#behind = false;
 
 	constructor(init: WorkspaceInit) {
 		this.project = init.project;
@@ -74,9 +79,20 @@ export class Workspace {
 			`/api/v1/events?projectId=${encodeURIComponent(this.project.id)}`
 		);
 		source.onmessage = (message) => this.#onEvent(JSON.parse(message.data) as ProjectEvent);
+		// the browser reconnects a dropped stream by itself, but the events sent meanwhile are lost:
+		// catch up once it's back
+		let dropped = false;
+		source.onerror = () => (dropped = true);
+		source.onopen = () => {
+			if (!dropped) return;
+			dropped = false;
+			this.#behind = true;
+			void this.refresh();
+		};
 		return () => {
 			clearTimeout(this.#refreshTimer);
-			this.#refreshTimer = undefined;
+			clearTimeout(this.#retryTimer);
+			this.#refreshTimer = this.#retryTimer = undefined;
 			source.close();
 		};
 	}
@@ -92,6 +108,8 @@ export class Workspace {
 
 	async refresh() {
 		const id = this.environmentId;
+		clearTimeout(this.#retryTimer);
+		this.#retryTimer = undefined;
 		try {
 			const [canvas, changes] = await Promise.all([
 				this.#client.environments.canvas(id),
@@ -101,8 +119,21 @@ export class Workspace {
 			if (id !== this.environmentId) return;
 			this.canvas = canvas;
 			this.changes = changes;
+			this.#retries = 0;
+			if (this.#behind) {
+				this.#behind = false;
+				// panels reload what they may have missed too
+				this.version++;
+			}
 		} catch (error) {
-			reportError(error);
+			if (error instanceof ApiError) {
+				reportError(error);
+				return;
+			}
+			// the network failed (a blip, a laptop waking): never stay behind, look again shortly
+			this.#behind = true;
+			const wait = Math.min(1_000 * 2 ** this.#retries++, 30_000);
+			this.#retryTimer = setTimeout(() => void this.refresh(), wait);
 		}
 	}
 
