@@ -2,10 +2,11 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
-	sanitizeMachineName,
+	DISK_HINT,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	sanitizeMachineName
 } from '@tramline/adapter-sdk';
 import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
@@ -87,7 +88,13 @@ const credentials = z.object({
 		.default(DEFAULT_IMAGE)
 		.meta({ description: 'A marketplace image with cloud-init, as publisher:offer:sku:version' }),
 	// Azure's Ubuntu images need at least 30 GB
-	diskGb: z.coerce.number().int().min(30).max(4095).default(30).meta({ title: 'Disk size (GB)' }),
+	diskGb: z.coerce
+		.number()
+		.int()
+		.min(30)
+		.max(4095)
+		.default(40)
+		.meta({ title: 'Disk size (GB)', description: DISK_HINT }),
 	openMeshPort: z
 		.boolean()
 		.default(true)

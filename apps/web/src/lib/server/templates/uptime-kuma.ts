@@ -11,6 +11,8 @@ export const uptimeKuma: TemplateInput = {
 	icon: 'activity',
 	tags: ['monitoring'],
 	docsUrl: 'https://github.com/louislam/uptime-kuma/wiki',
+	// its images, unpacked (measured from the registry, compressed, times about three and a half)
+	diskGb: 2,
 	services: [
 		{
 			key: 'uptime-kuma',

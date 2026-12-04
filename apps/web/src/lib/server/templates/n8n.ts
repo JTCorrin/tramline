@@ -20,6 +20,8 @@ export const n8n: TemplateInput = {
 			default: 'UTC'
 		}
 	],
+	// its images, unpacked (measured from the registry, compressed, times about three and a half)
+	diskGb: 2,
 	services: [
 		{
 			key: 'n8n',

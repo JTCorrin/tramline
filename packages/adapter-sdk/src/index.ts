@@ -3,6 +3,7 @@ export { cloudInit } from './cloud-init';
 export { conformance, type ConformanceOptions } from './conformance';
 export {
 	credentialFields,
+	DISK_HINT,
 	mergeCredentials,
 	publicCredentials,
 	type CredentialField

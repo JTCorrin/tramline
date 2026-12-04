@@ -94,6 +94,8 @@ export const supabase: TemplateInput = {
 		},
 		{ key: 'SMTP_SENDER_NAME', label: 'Sender name', default: 'Supabase' }
 	],
+	// its images, unpacked (measured from the registry, compressed, times about three and a half)
+	diskGb: 6,
 	services: [
 		{
 			key: 'kong',

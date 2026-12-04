@@ -510,7 +510,7 @@ describe('AWS adapter', () => {
 		expect(schema.parse({ accessKeyId: ` ${KEY} `, secretAccessKey: SECRET })).toEqual({
 			accessKeyId: KEY,
 			secretAccessKey: SECRET,
-			diskGb: 20,
+			diskGb: 40,
 			openMeshPort: true
 		});
 	});

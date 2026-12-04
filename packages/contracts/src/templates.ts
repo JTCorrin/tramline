@@ -107,6 +107,11 @@ export const Template = z
 			.optional(),
 		questions: z.array(TemplateQuestion).max(10).default([]),
 		services: z.array(TemplateService).min(1).max(20),
+		/**
+		 * About how much disk its images take on a node once pulled (GB), before any
+		 * data, so it's clear what it needs alongside the memory it reserves.
+		 */
+		diskGb: z.number().positive().max(1000).optional(),
 		/** What to know once it's added, e.g. where Studio is. Shown after install. */
 		notes: z.array(z.string().max(500)).max(10).default([])
 	})
@@ -148,7 +153,7 @@ export const TemplateSummary = z.object({
 		})
 	),
 	/** What its services reserve together, so it's clear what it needs from a node. */
-	requests: z.object({ memoryMb: z.number(), cpus: z.number() }),
+	requests: z.object({ memoryMb: z.number(), cpus: z.number(), diskGb: z.number().nullable() }),
 	notes: z.array(z.string())
 });
 export type TemplateSummary = z.infer<typeof TemplateSummary>;

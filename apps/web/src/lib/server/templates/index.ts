@@ -66,7 +66,11 @@ export function summary(template: Template): TemplateSummary {
 			publicDomain: !!config(s).networking.publicDomain,
 			volume: !!config(s).volume.mountPath
 		})),
-		requests: { memoryMb: requests.memoryMb, cpus: Math.round(requests.cpus * 100) / 100 },
+		requests: {
+			memoryMb: requests.memoryMb,
+			cpus: Math.round(requests.cpus * 100) / 100,
+			diskGb: template.diskGb ?? null
+		},
 		notes: template.notes
 	};
 }
