@@ -28,6 +28,7 @@ import {
 	type Transition
 } from './reconciler/schedule';
 import { isOnline } from './registry';
+import { PRE_DEPLOY_RUNNING, preDeploy, preDeployRuns, preparing } from './predeploy';
 import { ensureVolume, recreatePlan } from './volumes';
 
 export {
@@ -162,13 +163,33 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		}
 	}
 	const current = active.map((dep) => changed.get(dep.id) ?? dep);
-	const recreate = recreatePlan(current, new Set(containers.keys()));
+	const preRuns = preDeployRuns(db, current);
+	// services with a pre-deploy command going: one at a time, oldest deploy first
+	const instance = (d: DeploymentRow) => `${d.serviceId}:${d.environmentId}`;
+	const commandRunning = new Set(
+		current.filter((d) => preRuns.get(d.id)?.status === 'running').map(instance)
+	);
+	const recreate = recreatePlan(current, new Set(containers.keys()), preparing(current, preRuns));
 
 	for (const dep of current) {
 		const replicas = containers.get(dep.id) ?? [];
 		if (dep.status === 'queued') continue;
 		if (dep.status === 'building') apply(dep, building(dep, builds.get(dep.id), now));
 		else if (dep.status === 'deploying') {
+			const run = preRuns.get(dep.id);
+			const pre = preDeploy(
+				db,
+				settings.dataDir,
+				dep,
+				run,
+				now,
+				!run && commandRunning.has(instance(dep))
+			);
+			if (pre?.message === PRE_DEPLOY_RUNNING) commandRunning.add(instance(dep));
+			if (pre) {
+				apply(dep, pre);
+				continue;
+			}
 			const t = recreate.waiting.has(dep.id)
 				? waitForPrevious(dep, now)
 				: progress(dep, replicas, now);

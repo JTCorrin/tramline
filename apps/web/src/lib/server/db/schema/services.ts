@@ -297,7 +297,8 @@ export const cronRun = sqliteTable(
 		deploymentId: text('deployment_id')
 			.notNull()
 			.references(() => deployment.id, { onDelete: 'cascade' }),
-		trigger: text('trigger', { enum: ['schedule', 'manual'] }).notNull(),
+		/** `predeploy`: a deploy's pre-deploy command, run before its replicas start. */
+		trigger: text('trigger', { enum: ['schedule', 'manual', 'predeploy'] }).notNull(),
 		status: text('status', { enum: ['running', 'succeeded', 'failed', 'skipped'] }).notNull(),
 		exitCode: integer('exit_code'),
 		error: text('error'),

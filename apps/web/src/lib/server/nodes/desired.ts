@@ -54,6 +54,7 @@ import { backupJobs } from '../domain/backups';
 import { verifiedHostnames } from '../domain/domains';
 import { openGates } from '../domain/open';
 import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain/public-access';
+import { preDeployRuns, preparing } from './predeploy';
 import type { AgentUpdate } from '../db/schema/nodes';
 import { agentUpdateState } from './registry';
 
@@ -103,9 +104,18 @@ export function buildDesiredState(
 			.all()
 			.map((row) => row.deploymentId)
 	);
+	const preRuns = preDeployRuns(
+		db,
+		rows.map((row) => row.deployment)
+	);
+	const preparingIds = preparing(
+		rows.map((row) => row.deployment),
+		preRuns
+	);
 	const recreate = recreatePlan(
 		rows.map((row) => row.deployment),
-		reported
+		reported,
+		preparingIds
 	);
 
 	const hostnames = verifiedHostnames(db);
@@ -217,6 +227,37 @@ export function buildDesiredState(
 						]
 					}
 				: null;
+
+		// before its replicas, a deploy's pre-deploy command: once, on its own node, without
+		// the volume (the version it replaces may still be using it)
+		if (preparingIds.has(dep.id)) {
+			if (dep.nodeId !== nodeId) continue;
+			for (const run of runs.get(dep.id) ?? []) {
+				if (run.trigger !== 'predeploy') continue;
+				containers.push({
+					name: runContainerName(run.id),
+					deploymentId: dep.id,
+					serviceId: dep.serviceId,
+					environmentId: dep.environmentId,
+					replica: 0,
+					image,
+					command: config.deploy.preDeployCommand!,
+					env,
+					network,
+					aliases: [],
+					restartPolicy: 'never',
+					port: null,
+					healthcheckPath: null,
+					memoryMb: config.deploy.memoryMb,
+					readOnlyRootFilesystem: config.deploy.readOnlyRootFilesystem,
+					volumes: [],
+					tls: null,
+					...privateFor(config),
+					...filesFor(config, env)
+				});
+			}
+			continue;
+		}
 
 		// a cron service only has containers while a run is going
 		if (config.deploy.cronSchedule) {

@@ -111,16 +111,16 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 
 ## Everything in the box today
 
-| Area           | What you get                                                                                                            |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines |
-| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, cron services                |
-| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                      |
-| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                     |
-| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma), wired up with generated, sealed secrets                            |
-| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                    |
-| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                    |
-| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)      |
+| Area           | What you get                                                                                                                  |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines       |
+| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, pre-deploy commands, cron services |
+| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                            |
+| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                           |
+| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma), wired up with generated, sealed secrets                                  |
+| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                          |
+| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                          |
+| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)            |
 
 Want the details? [SECURITY.md](SECURITY.md) explains exactly how each protection works.
 
@@ -553,6 +553,18 @@ A spot pool's machines take only services that allow spot, and services that all
 In a service's **Settings → Deploy**, set **GPUs** to how many each replica needs. Optionally add part of a **GPU model** (`A100`, `H100`) and the least **GPU memory** each must have. The service then runs only on a node with that many matching GPUs free. Each replica gets its own, and the container sees only those (check with `nvidia-smi` in its shell). Until a node has them free, the deployment waits and says what for.
 
 GPUs come from a node with NVIDIA GPUs and the NVIDIA container toolkit, such as a [Lambda](#add-machines) instance. The Nodes page shows each node's GPUs and how many are in use, and warns when a node has GPUs Docker can't use. A node pool with a GPU size grows only for work that asks for its GPUs, so a busy CPU service never starts an expensive machine.
+
+## Run something before each deploy
+
+A service's **Pre-deploy command** (**Settings → Deploy**) runs once for each deploy, before any of its replicas start: database migrations are the usual one. For example, with Supabase's CLI and `DATABASE_URL` set as a variable:
+
+```sh
+npx supabase db push --db-url "$DATABASE_URL" --yes
+```
+
+- **It runs in the new version:** the image just built or pulled, with the service's variables, on its private network, in a shell as a start command does. It doesn't get the service's volume, which the version still running may be using.
+- **The deploy goes ahead only if it exits 0.** If it fails, or runs for more than 30 minutes, nothing is deployed and the version before keeps running, even for a service with a volume, which keeps serving until the command has succeeded. Its output is in the deploy's logs.
+- **Once per deploy, one deploy at a time:** however many replicas the service has, and while one deploy's command runs, a newer deploy of the service waits for it, so two versions' migrations never run together.
 
 ## Update a node's agent
 

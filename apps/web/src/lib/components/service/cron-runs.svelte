@@ -65,7 +65,11 @@
 				<li class="flex gap-2">
 					<span class={cn('w-20 font-medium capitalize', STYLES[run.status])}>{run.status}</span>
 					<span class="text-muted-foreground">
-						{run.trigger === 'manual' ? 'by hand' : 'scheduled'} · {timeAgo(run.scheduledFor)}
+						{run.trigger === 'manual'
+							? 'by hand'
+							: run.trigger === 'predeploy'
+								? 'before deploying'
+								: 'scheduled'} · {timeAgo(run.scheduledFor)}
 						{#if run.exitCode !== null}· exit code {run.exitCode}{/if}
 					</span>
 				</li>
