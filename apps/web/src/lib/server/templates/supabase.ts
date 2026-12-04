@@ -51,7 +51,7 @@ export const supabase: TemplateInput = {
 	name: 'Supabase',
 	tagline: 'Postgres with auth, a REST API, realtime, storage, Edge Functions and Studio',
 	description:
-		'Self-hosted Supabase, after its official Docker setup: Supabase’s Postgres, Auth (GoTrue), PostgREST, Realtime, Storage (files kept on a volume), Edge Functions, postgres-meta and Studio, behind a Kong gateway on a public domain. The anon and service_role keys and the JWT secret are generated for each environment. Studio stays private. Left out: image transformations (imgproxy), logs and analytics (Logflare, Vector) and the Supavisor pooler.',
+		'Self-hosted Supabase, after its official Docker setup: Supabase’s Postgres, Auth (GoTrue), PostgREST, Realtime, Storage (files kept on a volume), Edge Functions, postgres-meta and Studio, behind a Kong gateway on a public domain. The anon and service_role keys and the JWT secret are generated for each environment. Studio stays private: open it with its Open button. Left out: image transformations (imgproxy), logs and analytics (Logflare, Vector) and the Supavisor pooler.',
 	icon: 'supabase',
 	tags: ['backend', 'postgres', 'auth', 'api', 'realtime', 'storage', 'functions'],
 	docsUrl: 'https://supabase.com/docs/guides/self-hosting/docker',
@@ -471,7 +471,7 @@ export const supabase: TemplateInput = {
 	],
 	notes: [
 		'The API is on the kong service’s public domain: use https://<that domain> as your Supabase URL, with the anon key (ANON_KEY on the auth service). SERVICE_ROLE_KEY there bypasses row level security: keep it on servers only.',
-		'Studio is private: it has no login, and anyone who reaches it can do anything to the database. Reach it from the environment’s private network, or give it a public domain only briefly.',
+		'Studio is private: it has no login, and anyone who reaches it can do anything to the database. Click Open on the studio service to use it: only people in your organization get in. Don’t give it a public domain.',
 		'Until SMTP is set up, sign-ups are confirmed without an email (MAILER_AUTOCONFIRM). Set the GOTRUE_SMTP_* variables on auth and GOTRUE_MAILER_AUTOCONFIRM to false to send confirmations.',
 		'Edge Functions are at https://<kong’s domain>/functions/v1/<name>, with an example, hello. To publish your own, connect the functions service to your repository (Settings → Source) with a Dockerfile that copies your supabase/functions folder into the edge-runtime image; every push then deploys them. Callers send the anon key or a user’s JWT; list functions anyone may call (webhooks) in FUNCTIONS_WITHOUT_JWT.',
 		'Files are stored on the storage service’s volume. Image transformations, logs and analytics, and the Supavisor pooler aren’t included.',

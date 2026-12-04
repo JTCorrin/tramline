@@ -25,7 +25,8 @@ export const ID_PREFIXES = {
 	adapterAccount: 'acct',
 	join: 'jtk',
 	alert: 'alr',
-	tunnel: 'tun'
+	tunnel: 'tun',
+	openKey: 'opk'
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

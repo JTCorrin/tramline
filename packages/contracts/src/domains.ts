@@ -57,3 +57,15 @@ export const AddCustomDomain = z
 export type AddCustomDomain = z.input<typeof AddCustomDomain>;
 
 export type CustomDomainQuery = { serviceId: string; environmentId: string };
+
+/**
+ * Opening a private service: its address with the caller's own access key
+ * after `#`, which browsers never send anywhere. Good for `expiresAt`.
+ */
+export const OpenedService = z.object({
+	url: z.string(),
+	hostname: z.string(),
+	expiresAt: z.iso.datetime()
+});
+
+export type OpenedService = z.infer<typeof OpenedService>;
