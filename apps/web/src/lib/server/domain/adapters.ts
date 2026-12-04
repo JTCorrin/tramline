@@ -480,6 +480,39 @@ export async function destroyLeftover(ctx: Ctx, id: string, machineId: string) {
 	await call(row, () => adapter.destroyNode(creds, machineId));
 }
 
+/** An adapter that grows machines' disks itself. */
+export const resizesDisks = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.diskResize && typeof adapter.resizeDisk === 'function';
+
+/**
+ * Grows the disk of the machine behind a node an adapter created, which then
+ * restarts so its OS can use the room.
+ */
+export async function resizeMachineDisk(
+	ctx: Ctx,
+	target: typeof node.$inferSelect,
+	sizeGb: number
+) {
+	if (!target.adapterAccountId) {
+		throw new AppError(
+			'conflict',
+			`${target.name} was enrolled by hand, so grow its disk where it runs, then restart it`
+		);
+	}
+	const row = requireAccount(ctx, target.adapterAccountId);
+	const { adapter, creds } = connect(ctx, row);
+	if (!resizesDisks(adapter)) {
+		throw new AppError(
+			'conflict',
+			`Tramline can't grow disks on ${row.name} yet. Grow ${target.name}'s disk with the provider, then restart it.`
+		);
+	}
+	const machine = await machineOf(ctx, row, target);
+	if (!machine)
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	await call(row, () => (adapter as ComputeAdapter).resizeDisk!(creds, machine, sizeGb));
+}
+
 /** An adapter that opens and closes edge nodes' TCP 80 and 443 itself. */
 export const opensEdgePorts = (adapter: ComputeAdapter | undefined) =>
 	!!adapter?.capabilities.edgePorts && typeof adapter.setEdge === 'function';

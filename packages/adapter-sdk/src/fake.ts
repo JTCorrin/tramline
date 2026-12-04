@@ -13,7 +13,8 @@ const credentials = z.object({
  * An in-memory adapter for tests: it creates machines that exist only in
  * its state. `onCreate` can play the part of the machine booting and
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
- * `edgeCalls` every `setEdge` call, in order.
+ * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
+ * `resizeDisk` call; machines start with 40 GB disks (`disks`).
  */
 export function fakeAdapter(
 	options: { onCreate?: (spec: NodeSpec, node: ProviderNode) => void } = {}
@@ -21,6 +22,8 @@ export function fakeAdapter(
 	const machines = new Map<string, ProviderNode & { spec: NodeSpec }>();
 	const edges = new Set<string>();
 	const edgeCalls: { id: string; open: boolean }[] = [];
+	const diskCalls: { id: string; sizeGb: number }[] = [];
+	const disks = new Map<string, number>();
 	let seq = 0;
 	const check = async (creds: z.infer<typeof credentials>) => {
 		if (creds.apiToken !== FAKE_TOKEN) throw new AdapterError('The API token was rejected');
@@ -41,7 +44,8 @@ export function fakeAdapter(
 			autoProvision: true,
 			gpus: true,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			diskResize: true
 		},
 		validate: check,
 		async listRegions(creds) {
@@ -124,7 +128,17 @@ export function fakeAdapter(
 			}
 			if (open) edges.add(id);
 			else edges.delete(id);
+		},
+		async resizeDisk(creds, id, sizeGb) {
+			await check(creds);
+			diskCalls.push({ id, sizeGb });
+			if (!machines.has(id)) throw new AdapterError(`There is no machine ${id}`);
+			const now = disks.get(id) ?? 40;
+			if (sizeGb <= now) {
+				throw new AdapterError(`${id}'s disk is already ${now} GB, and a disk can only grow`);
+			}
+			disks.set(id, sizeGb);
 		}
 	});
-	return { adapter, machines, edges, edgeCalls };
+	return { adapter, machines, edges, edgeCalls, diskCalls, disks };
 }

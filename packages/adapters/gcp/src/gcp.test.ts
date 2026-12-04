@@ -52,6 +52,7 @@ interface Vm {
 	tags?: { items: string[]; fingerprint: string };
 	body?: Record<string, unknown>;
 	networkInterfaces?: unknown[];
+	disks?: { boot: boolean; source: string; diskSizeGb: string }[];
 }
 
 let vms: Vm[];
@@ -63,6 +64,8 @@ let exhausted: Set<string>;
 let forbidFirewalls: boolean;
 let apiDisabled: boolean;
 let staleTags: boolean;
+/** VMs reset (restarted), by name. */
+let resets: string[];
 let catalog: Sku[][];
 let catalogRequests: URL[];
 /** Replaces the catalog's answer, e.g. with an error or junk. */
@@ -85,6 +88,7 @@ function reset() {
 	forbidFirewalls = false;
 	apiDisabled = false;
 	staleTags = false;
+	resets = [];
 	catalog = CATALOG;
 	catalogRequests = [];
 	catalogResponse = null;
@@ -346,6 +350,27 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		}
 		return json({ items });
 	}
+	m = path.match(/^zones\/([^/]+)\/disks\/([^/]+)\/resize$/);
+	if (m && method === 'POST') {
+		const disk = vms
+			.flatMap((v) => v.disks ?? [])
+			.find((d) => d.source.endsWith(`/zones/${m![1]}/disks/${m![2]}`));
+		if (!disk) return googleError(404, 'not found', 'notFound');
+		if (Number(body.sizeGb) <= Number(disk.diskSizeGb)) {
+			return googleError(
+				400,
+				'Requested disk size cannot be smaller than the current size',
+				'invalid'
+			);
+		}
+		disk.diskSizeGb = String(body.sizeGb);
+		return operation(m[1]!);
+	}
+	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/reset$/);
+	if (m && method === 'POST') {
+		resets.push(m[2]!);
+		return operation(m[1]!);
+	}
 	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/setTags$/);
 	if (m && method === 'POST') {
 		const vm = vms.find((v) => v.name === m![2] && v.zone.endsWith(`/zones/${m![1]}`));
@@ -378,6 +403,14 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 					{
 						network: `${prefix}global/networks/${body.networkInterfaces[0].network.split('/').pop()}`,
 						accessConfigs: [{ natIP: '203.0.113.20' }]
+					}
+				],
+				// Google names the boot disk after the VM
+				disks: [
+					{
+						boot: true,
+						source: `${prefix}zones/${zone}/disks/${body.name}`,
+						diskSizeGb: String(body.disks[0].initializeParams.diskSizeGb)
 					}
 				]
 			};
@@ -733,6 +766,45 @@ describe('GCP adapter', () => {
 		staleTags = true;
 		await expect(adapter.setEdge!(creds(), node.id, true)).rejects.toThrow(/fingerprint/);
 		expect(vms.find((v) => v.name === 'gcp-node')!.tags!.items).toEqual(['tramline']);
+	});
+
+	it('grows a VM’s disk, then restarts it so Ubuntu grows its filesystem', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.name === 'gcp-node')!;
+		expect(vm.disks![0]!.diskSizeGb).toBe('20');
+		await adapter.resizeDisk!(creds(), node.id, 50);
+		expect(vm.disks![0]!.diskSizeGb).toBe('50');
+		expect(resets).toEqual(['gcp-node']);
+		// resized first, restarted after
+		const posts = requests.filter((r) => r.startsWith('POST') && /resize|reset/.test(r));
+		expect(posts.map((r) => r.split('/').pop())).toEqual(['resize', 'reset']);
+
+		// disks only grow, and nothing restarts when it can't
+		await expect(adapter.resizeDisk!(creds(), node.id, 50)).rejects.toThrow(
+			"gcp-node's disk is already 50 GB, and a disk can only grow"
+		);
+		expect(resets).toHaveLength(1);
+	});
+
+	it('only resizes VMs it created, and ones that are there', async () => {
+		vms[0]!.disks = [
+			{
+				boot: true,
+				source: `${COMPUTE}projects/lab-123/zones/us-central1-a/disks/someone-elses-vm`,
+				diskSizeGb: '10'
+			}
+		];
+		await expect(
+			adapter.resizeDisk!(creds(), 'us-central1-a/someone-elses-vm', 50)
+		).rejects.toThrow(/wasn't created by Tramline/);
+		expect(vms[0]!.disks![0]!.diskSizeGb).toBe('10');
+		await expect(adapter.resizeDisk!(creds(), 'us-central1-a/gone', 50)).rejects.toThrow(
+			/There is no VM/
+		);
+		const node = await adapter.createNode(creds(), spec());
+		vms.find((v) => v.name === 'gcp-node')!.disks = [];
+		await expect(adapter.resizeDisk!(creds(), node.id, 50)).rejects.toThrow(/no boot disk/);
+		expect(resets).toEqual([]);
 	});
 
 	it('names VMs the way GCE allows', () => {

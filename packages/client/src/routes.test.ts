@@ -94,6 +94,11 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 		'GET /adapter-accounts/acct_1/leftovers'
 	],
 	['nodes.updateAgent', (c) => c.nodes.updateAgent('node_1'), 'POST /nodes/node_1/agent-update'],
+	[
+		'nodes.resizeDisk',
+		(c) => c.nodes.resizeDisk('node_1', { sizeGb: 50 }),
+		'POST /nodes/node_1/disk'
+	],
 	['nodes.remove', (c) => c.nodes.remove('node_1'), 'DELETE /nodes/node_1'],
 	['adapters.getAll', (c) => c.adapters.getAll(), 'GET /adapters'],
 	['publicAccess.get', (c) => c.publicAccess.get(), 'GET /public-access'],

@@ -61,6 +61,8 @@ function makeNode(overrides: Partial<NodeSummary> = {}): NodeSummary {
 		draining: false,
 		edge: false,
 		edgePorts: 'manual',
+		disk: null,
+		diskResize: 'manual',
 		mesh: null,
 		createdAt: now,
 		...overrides

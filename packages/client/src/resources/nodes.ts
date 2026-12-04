@@ -1,8 +1,9 @@
 import type {
-	CreatedJoinToken,
 	CreateJoinToken,
+	CreatedJoinToken,
 	DrainResult,
 	NodeSummary,
+	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
 import { seg, type Http } from '../http';
@@ -15,5 +16,8 @@ export const nodes = (http: Http) => ({
 	drain: (id: string) => http.post<DrainResult>(`/nodes/${seg(id)}/drain`),
 	/** Asks the node's agent to update itself to the latest image. */
 	updateAgent: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/agent-update`),
+	/** Grows the disk of a machine Tramline created; it restarts to use the room. */
+	resizeDisk: (id: string, input: ResizeNodeDisk) =>
+		http.post<NodeSummary>(`/nodes/${seg(id)}/disk`, input),
 	remove: (id: string) => http.delete<void>(`/nodes/${seg(id)}`)
 });

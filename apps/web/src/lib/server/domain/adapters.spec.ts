@@ -3,7 +3,7 @@ import type { AgentHello } from '@tramline/contracts';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listAdapters, registerAdapter } from '../adapters/registry';
-import { adapterAccount, node as nodeTable } from '../db/schema';
+import { adapterAccount, node as nodeTable, nodeMetric } from '../db/schema';
 import { join } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as adapters from './adapters';
@@ -30,14 +30,17 @@ registerAdapter({
 	...fake.adapter,
 	createNode: (creds: Creds, spec: NodeSpec) => fake.adapter.createNode(creds, spec),
 	destroyNode: (creds: Creds, id: string) => fake.adapter.destroyNode(creds, id),
-	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open)
+	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
+	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
+		fake.adapter.resizeDisk!(creds, id, sizeGb)
 } as never);
 // a provider whose firewall Tramline leaves to the person
 registerAdapter({
 	...fakeAdapter({ onCreate: (spec) => created.push(spec) }).adapter,
 	meta: { ...fake.adapter.meta, id: 'fake-open' },
-	capabilities: { ...fake.adapter.capabilities, edgePorts: false },
-	setEdge: undefined
+	capabilities: { ...fake.adapter.capabilities, edgePorts: false, diskResize: false },
+	setEdge: undefined,
+	resizeDisk: undefined
 } as never);
 
 // a provider that only makes on-demand machines
@@ -377,5 +380,98 @@ describe('edge nodes on machines an adapter created', () => {
 		});
 		expect((await nodes.update(ctx, nodeId, { edge: true })).edge).toBe(true);
 		expect(fake.edgeCalls).toEqual([]);
+	});
+});
+
+describe('disks of machines an adapter created', () => {
+	async function enrolled(ctx: Ctx, account: string, name = 'gpu-1') {
+		await provision(ctx, account, name);
+		const { nodeId } = join(ctx.db, created.at(-1)!.install.token, hello);
+		const machine = [...fake.machines.keys()].at(-1)!;
+		return { nodeId, machine };
+	}
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+	/** A minute of the node's metrics, as its agent reported them. */
+	const measured = (ctx: Ctx, nodeId: string, bucket: number, usedMb: number, totalMb: number) =>
+		ctx.db
+			.insert(nodeMetric)
+			.values({
+				step: 60,
+				bucket,
+				nodeId,
+				samples: 1,
+				cpuSum: 1,
+				cpuMax: 1,
+				memoryUsedSum: 1,
+				memoryUsedMax: 1,
+				memoryTotal: 4096,
+				diskUsed: usedMb,
+				diskTotal: totalMb
+			})
+			.run();
+
+	it('grows a disk through the provider, which restarts the machine', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		expect(summary(ctx, nodeId)).toMatchObject({ diskResize: 'managed', disk: null });
+		await nodes.resizeDisk(ctx, nodeId, { sizeGb: 60 });
+		expect(fake.diskCalls).toEqual([{ id: machine, sizeGb: 60 }]);
+		expect(fake.disks.get(machine)).toBe(60);
+	});
+
+	it('says how full the disk is, from the newest minute of metrics', async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		measured(ctx, nodeId, 1_000, 10_000, 19_000);
+		measured(ctx, nodeId, 2_000, 17_251, 18_771);
+		expect(summary(ctx, nodeId).disk).toEqual({ usedMb: 17_251, totalMb: 18_771 });
+	});
+
+	it('refuses a size no bigger than the disk, before asking the provider', async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		measured(ctx, nodeId, 1_000, 17_251, 18_771);
+		await expect(nodes.resizeDisk(ctx, nodeId, { sizeGb: 18 })).rejects.toMatchObject({
+			code: 'validation_failed',
+			message: "gpu-1's disk is about 19 GB already; choose a bigger size"
+		});
+		expect(fake.diskCalls).toEqual([]);
+		// the provider has the last word on what the disk is now
+		await nodes.resizeDisk(ctx, nodeId, { sizeGb: 50 });
+		await expect(nodes.resizeDisk(ctx, nodeId, { sizeGb: 50 })).rejects.toThrow(
+			"Fake lab: fake-1's disk is already 50 GB, and a disk can only grow"
+		);
+	});
+
+	it('leaves the disk to the person on nodes enrolled by hand, or whose provider can’t', async () => {
+		const { ctx } = setup();
+		const byHand = nodes.createJoinToken(ctx, { name: 'home' }, 'http://t.test');
+		const home = join(ctx.db, byHand.token, hello).nodeId;
+		expect(summary(ctx, home).diskResize).toBe('manual');
+		await expect(nodes.resizeDisk(ctx, home, { sizeGb: 100 })).rejects.toThrow(
+			'home was enrolled by hand, so grow its disk where it runs, then restart it'
+		);
+
+		const open = adapters.createAccount(ctx, {
+			adapter: 'fake-open',
+			name: 'Open lab',
+			credentials: good
+		});
+		const { nodeId } = await enrolled(ctx, open.id, 'open-1');
+		expect(summary(ctx, nodeId).diskResize).toBe('manual');
+		await expect(nodes.resizeDisk(ctx, nodeId, { sizeGb: 100 })).rejects.toThrow(
+			"Tramline can't grow disks on Open lab yet. Grow open-1's disk with the provider, then restart it."
+		);
+		expect(fake.diskCalls).toEqual([]);
+	});
+
+	it('is for install admins only', async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		const other = { ...ctx, userId: 'user_not_an_admin' };
+		await expect(nodes.resizeDisk(other, nodeId, { sizeGb: 100 })).rejects.toMatchObject({
+			code: 'forbidden'
+		});
+		expect(fake.diskCalls).toEqual([]);
 	});
 });

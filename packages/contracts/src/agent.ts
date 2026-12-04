@@ -710,6 +710,13 @@ export const NodeSummary = z.object({
 	 * when the person does, on their router or firewall.
 	 */
 	edgePorts: z.enum(['managed', 'manual']),
+	/** Its disk, as its agent last measured it (MB); null before it has. */
+	disk: z.object({ usedMb: z.number(), totalMb: z.number() }).nullable(),
+	/**
+	 * Who grows its disk: `managed` when its adapter can from Tramline
+	 * (`POST /nodes/:id/disk`), `manual` when the person does, with their provider.
+	 */
+	diskResize: z.enum(['managed', 'manual']),
 	mesh: z
 		.object({
 			address: z.string(),
@@ -753,6 +760,10 @@ export const CreatedJoinToken = z.object({
 	command: z.string()
 });
 export type CreatedJoinToken = z.infer<typeof CreatedJoinToken>;
+
+/** Grows the disk of a machine an adapter created; it restarts to use the room. */
+export const ResizeNodeDisk = z.object({ sizeGb: z.number().int().min(10).max(16_384) }).strict();
+export type ResizeNodeDisk = z.infer<typeof ResizeNodeDisk>;
 
 export const UpdateNode = z
 	.object({

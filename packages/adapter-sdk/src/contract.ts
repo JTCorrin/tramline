@@ -105,6 +105,11 @@ export interface AdapterCapabilities {
 	 * firewall is the person's own (a home router, say).
 	 */
 	edgePorts: boolean;
+	/**
+	 * `resizeDisk` grows a machine's disk from Tramline. Missing means it can't;
+	 * the person then grows it with their provider.
+	 */
+	diskResize?: boolean;
 }
 
 export interface ComputeAdapter<Creds = unknown> {
@@ -140,6 +145,13 @@ export interface ComputeAdapter<Creds = unknown> {
 	 * machine, or closing a closed one, succeeds.
 	 */
 	setEdge?(creds: Creds, id: string, open: boolean): Promise<void>;
+	/**
+	 * Grows the machine's boot disk to `sizeGb` and restarts it, so its OS grows
+	 * the filesystem as it boots (Ubuntu's cloud images do). Disks only grow:
+	 * throws for a size no bigger than now. Required when
+	 * `capabilities.diskResize` is true.
+	 */
+	resizeDisk?(creds: Creds, id: string, sizeGb: number): Promise<void>;
 }
 
 /** Declares an adapter, keeping its credentials type. */
