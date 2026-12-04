@@ -1,12 +1,12 @@
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { controlPlaneState } from './state';
 
 export { expect };
 
-/** Every UI test fails if the browser reports a Content Security Policy violation. */
 /*
  * Expected flake: Chromium aborts in-flight requests with `net::ERR_NETWORK_CHANGED`
  * when the machine's network configuration changes, and the Docker tests change it
@@ -15,7 +15,8 @@ export { expect };
  * log. CI's one retry covers it; a failure trace whose requests end in
  * ERR_NETWORK_CHANGED is this, not a Tramline bug.
  */
-export const test = base.extend<{ cspGuard: void }>({
+export const test = base.extend<{ cspGuard: void; diagnostics: void }>({
+	/** Every UI test fails if the browser reports a Content Security Policy violation. */
 	cspGuard: [
 		async ({ page }, use) => {
 			const violations: string[] = [];
@@ -28,8 +29,44 @@ export const test = base.extend<{ cspGuard: void }>({
 			expect(violations, 'CSP violations').toEqual([]);
 		},
 		{ auto: true }
+	],
+	/**
+	 * When a test fails: what the control plane believed then (deployments, the
+	 * containers nodes reported, the nodes, runs going), and the end of each
+	 * unfinished deployment's log, in data/e2e-logs, which CI keeps. A deploy stuck
+	 * at Deploying can't be explained from the browser or the agent's log alone.
+	 */
+	diagnostics: [
+		// Playwright reads a fixture's dependencies from this pattern; this one has none
+		// eslint-disable-next-line no-empty-pattern
+		async ({}, use, testInfo) => {
+			await use();
+			if (testInfo.status === testInfo.expectedStatus) return;
+			const name = `${testInfo.titlePath.slice(1).join(' ')} ${testInfo.retry}`
+				.replace(/[^\w-]+/g, '-')
+				.slice(0, 120);
+			const file = path.join(E2E_LOGS, `state-${name}.json`);
+			try {
+				writeFileSync(
+					file,
+					JSON.stringify(
+						controlPlaneState(
+							path.resolve(import.meta.dirname, '../data/e2e.db'),
+							path.resolve(import.meta.dirname, '../data/e2e')
+						),
+						null,
+						2
+					)
+				);
+			} catch (error) {
+				writeFileSync(file, JSON.stringify({ error: String(error) }));
+			}
+		},
+		{ auto: true }
 	]
 });
+
+const E2E_LOGS = path.resolve(import.meta.dirname, '../data/e2e-logs');
 
 /** Signs up a fresh user, creates an organization and lands on the dashboard. */
 export async function signUp(
