@@ -99,7 +99,10 @@ export class SelfUpdater {
 	#log: (message: string) => void;
 
 	constructor(
-		private runtime: Pick<ContainerRuntime, 'pull' | 'imageId' | 'run' | 'remove' | 'removeImage'>,
+		private runtime: Pick<
+			ContainerRuntime,
+			'pull' | 'imageId' | 'imageTags' | 'run' | 'remove' | 'removeImage'
+		>,
 		private options: {
 			stateDir: string;
 			image: OwnImage | null;
@@ -186,20 +189,25 @@ export class SelfUpdater {
 				"This agent isn't running in a container with the Docker socket, so it can't replace itself. Update it where it was installed."
 			);
 		}
-		if (own.reference.startsWith('sha256:')) {
+		// started from a bare image ID (as the helper did before it kept names): the name it's
+		// tagged with is what to pull
+		const reference = own.reference.startsWith('sha256:')
+			? (await this.runtime.imageTags(own.id))[0]
+			: own.reference;
+		if (!reference) {
 			throw new Error(
-				`It was started from an image ID (${shortImageId(own.reference)}), so there's nothing to pull`
+				`It was started from an image ID (${shortImageId(own.reference)}) with no name to pull. Update it once with install.sh --update on the machine.`
 			);
 		}
-		this.#log(`agent update ${id}: pulling ${own.reference}`);
+		this.#log(`agent update ${id}: pulling ${reference}`);
 		await Promise.race([
-			this.runtime.pull(own.reference),
+			this.runtime.pull(reference),
 			sleep(PULL_DEADLINE_MS, undefined, { ref: false }).then(() => {
-				throw new Error(`Pulling ${own.reference} took over 10 minutes`);
+				throw new Error(`Pulling ${reference} took over 10 minutes`);
 			})
 		]);
-		const latest = await this.runtime.imageId(own.reference);
-		if (!latest) throw new Error(`${own.reference} isn't on this machine after pulling it`);
+		const latest = await this.runtime.imageId(reference);
+		if (!latest) throw new Error(`${reference} isn't on this machine after pulling it`);
 		if (latest === own.id) {
 			this.#save({
 				id,
@@ -297,6 +305,35 @@ export function recreateSpec(
 const statusCode = (error: unknown) => (error as { statusCode?: number })?.statusCode;
 
 /**
+ * What to start the new agent from: the name the old one was started from, or
+ * one the new image is tagged with, as long as it means the new image now.
+ * Never just the ID, while there's a name: an agent started from a bare ID
+ * wouldn't know what to pull next time.
+ */
+export async function nameFor(docker: Docker, oldReference: string, image: string) {
+	const idOf = (reference: string) =>
+		docker
+			.getImage(reference)
+			.inspect()
+			.then(
+				(i) => i.Id,
+				() => null
+			);
+	const tags = await docker
+		.getImage(image)
+		.inspect()
+		.then(
+			(i) => (i.RepoTags ?? []).filter((t) => t !== '<none>:<none>'),
+			() => [] as string[]
+		);
+	for (const reference of [oldReference, ...tags]) {
+		if (!reference || reference.startsWith('sha256:')) continue;
+		if ((await idOf(reference)) === image) return reference;
+	}
+	return image;
+}
+
+/**
  * The helper's job (`agent update <old container> <new image>`): swap the
  * old agent's container for one on the new image, rolling back if the new
  * one doesn't stay up for `stableMs`.
@@ -310,7 +347,7 @@ export async function swapAgent(
 	const oldContainer = docker.getContainer(oldId);
 	const old = await oldContainer.inspect();
 	const oldImage = await docker.getImage(old.Image).inspect();
-	const spec = recreateSpec(old, oldImage.Config, image);
+	const spec = recreateSpec(old, oldImage.Config, await nameFor(docker, old.Config.Image, image));
 	const name = spec.name!;
 	const aside = `${name}-previous`;
 

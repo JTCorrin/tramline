@@ -56,7 +56,10 @@ export class FakeRuntime implements ContainerRuntime {
 		const error = this.failPull.get(image);
 		if (error) throw new Error(error);
 		this.pulled.add(image);
+		this.onPull?.(image);
 	}
+	/** What a pull changes, e.g. a tag moving on to a newer image. */
+	onPull?: (image: string) => void;
 	async run(spec: RunSpec) {
 		this.#guard(`run ${spec.name}`);
 		this.containers.set(spec.name, {
@@ -154,6 +157,9 @@ export class FakeRuntime implements ContainerRuntime {
 	}
 	async imageId(reference: string) {
 		return this.images.get(reference)?.id ?? null;
+	}
+	async imageTags(id: string) {
+		return [...this.images.entries()].filter(([, image]) => image.id === id).map(([tag]) => tag);
 	}
 	async listImages(repository: string) {
 		return [...this.images.entries()]

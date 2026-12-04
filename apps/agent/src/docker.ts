@@ -361,6 +361,17 @@ export class DockerRuntime implements ContainerRuntime {
 		}
 	}
 
+	async imageTags(id: string) {
+		try {
+			return ((await this.docker.getImage(id).inspect()).RepoTags ?? []).filter(
+				(tag) => tag !== '<none>:<none>'
+			);
+		} catch (error) {
+			if (statusCode(error) === 404) return [];
+			throw error;
+		}
+	}
+
 	async imageId(reference: string) {
 		try {
 			return (await this.docker.getImage(reference).inspect()).Id;
