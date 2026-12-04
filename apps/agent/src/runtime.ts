@@ -49,6 +49,8 @@ export interface ContainerRuntime {
 	repoDigest(reference: string): Promise<string | null>;
 	/** Image ID (`sha256:…`) for a reference, or null when missing. */
 	imageId(reference: string): Promise<string | null>;
+	/** The names an image is tagged with, e.g. `ghcr.io/acme/agent:latest`; none for an unknown one. */
+	imageTags(id: string): Promise<string[]>;
 	/** Images whose repository is `repository`, newest first. */
 	listImages(repository: string): Promise<{ id: string; tags: string[]; created: number }[]>;
 	/** Removes an image; images in use are left alone. */

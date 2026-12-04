@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	HELPER_NAME,
+	nameFor,
 	ownContainerId,
 	ownImage,
 	recreateSpec,
@@ -215,12 +216,27 @@ describe('SelfUpdater', () => {
 			error: expect.stringMatching(/container/)
 		});
 
+		// started from a bare ID that no name points at any more
 		const pinned = updater(own({ reference: OLD }));
 		pinned.want({ id: 'aup_3' });
 		await flush();
 		expect(pinned.report).toMatchObject({
 			state: 'failed',
-			error: expect.stringMatching(/image ID/)
+			error: expect.stringMatching(/image ID \(111111111111\) with no name to pull/)
+		});
+	});
+
+	it('finds the name to pull when it was started from a bare image ID', async () => {
+		// as the helper used to leave it: the container knows only the ID, the image still its name
+		runtime.images.set(REF, { id: OLD, created: 1 });
+		const u = updater(own({ reference: OLD }));
+		u.want({ id: 'aup_1' });
+		// the pull moves the name on to a newer image
+		runtime.onPull = (ref) => runtime.images.set(ref, { id: NEW, created: 2 });
+		await flush();
+		expect(runtime.calls).toContain(`pull ${REF}`);
+		expect(runtime.containers.get(HELPER_NAME)!.spec).toMatchObject({
+			cmd: ['update', ID, NEW]
 		});
 	});
 });
@@ -310,7 +326,14 @@ function fakeDocker(
 	});
 	const docker = {
 		getContainer: handle,
-		getImage: () => ({ inspect: async () => ({ Config: { Env: [], Labels: {} } }) }),
+		// the name now means the new image, which is tagged with it
+		getImage: (ref: string) => ({
+			inspect: async () => ({
+				Id: ref === REF ? NEW : ref,
+				RepoTags: ref === NEW ? [REF] : [],
+				Config: { Env: [], Labels: {} }
+			})
+		}),
 		createContainer: async (spec: Docker.ContainerCreateOptions) => {
 			events.push(`create ${spec.name} ${spec.Image}`);
 			containers.set('new', { name: spec.name!, running: false });
@@ -321,13 +344,42 @@ function fakeDocker(
 }
 
 describe('swapAgent', () => {
+	it('starts the new agent from the image’s name, so it knows what to pull next time', async () => {
+		const { docker, events } = fakeDocker();
+		await swapAgent(docker, ID, NEW, { stableMs: 2, log: () => {} });
+		expect(events).toContain(`create tramline-agent ${REF}`);
+	});
+
+	it('picks a name that means the new image, else the ID', async () => {
+		const docker = (images: Record<string, { Id: string; RepoTags?: string[] }>) =>
+			({
+				getImage: (ref: string) => ({
+					inspect: async () => {
+						if (!images[ref]) throw Object.assign(new Error('no such image'), { statusCode: 404 });
+						return images[ref];
+					}
+				})
+			}) as unknown as Docker;
+		const fresh = { Id: NEW, RepoTags: ['ghcr.io/acme/agent:latest', 'ghcr.io/acme/agent:1.2'] };
+		// the old name, moved on to the new image
+		expect(await nameFor(docker({ [REF]: { Id: NEW }, [NEW]: fresh }), REF, NEW)).toBe(REF);
+		// the old one was a bare ID: one of the new image's own names
+		expect(
+			await nameFor(docker({ [NEW]: fresh, 'ghcr.io/acme/agent:latest': { Id: NEW } }), OLD, NEW)
+		).toBe('ghcr.io/acme/agent:latest');
+		// names Docker doesn't know, and an image it can't describe: the ID
+		expect(await nameFor(docker({}), REF, NEW)).toBe(NEW);
+		// a name that still means another image is never used
+		expect(await nameFor(docker({ [REF]: { Id: OLD }, [NEW]: { Id: NEW } }), REF, NEW)).toBe(NEW);
+	});
+
 	it('starts the new agent under the old name, then removes the old one', async () => {
 		const { docker, events, containers } = fakeDocker();
 		await swapAgent(docker, ID, NEW, { stableMs: 2, log: () => {} });
 		expect(events).toEqual([
 			`rename ${ID} tramline-agent-previous`,
 			`stop ${ID}`,
-			`create tramline-agent ${NEW}`,
+			`create tramline-agent ${REF}`,
 			'start new',
 			`remove ${ID}`
 		]);
