@@ -466,7 +466,7 @@ export class Agent {
 			}
 		}
 
-		const desired = this.desired;
+		let desired = this.desired;
 		let volumes: string[] | undefined;
 		if (desired && !this.dockerError) {
 			const heal = Date.now() - this.#lastHeal >= (this.options.healIntervalMs ?? 15_000);
@@ -475,13 +475,19 @@ export class Agent {
 				await this.converger.run(desired);
 				containers = this.converger.owned(await this.options.runtime.list());
 			}
+			// a full converge can take minutes (pulling images): sync may have brought a newer
+			// desired state meanwhile, and its builds, scans and jobs mustn't be taken for ones
+			// the control plane no longer wants. Everything from here works from the latest
+			desired = this.desired ?? desired;
 			await this.health.check(desired, containers);
 			this.logs.sync(containers);
 			await this.access?.sync(containers, desired.ingress.trustedProxies);
-			this.#startBuilds(desired);
-			this.#startJobs('backup', desired.backups, (job) => this.backups.backup(job));
-			this.#startJobs('restore', desired.restores, (job) => this.backups.restore(job));
-			this.#startJobs('drill', desired.drills, (job) => this.backups.drill(job));
+			// and again: the checks above wait too
+			const latest = this.desired ?? desired;
+			this.#startBuilds(latest);
+			this.#startJobs('backup', latest.backups, (job) => this.backups.backup(job));
+			this.#startJobs('restore', latest.restores, (job) => this.backups.restore(job));
+			this.#startJobs('drill', latest.drills, (job) => this.backups.drill(job));
 			volumes = await this.converger.volumes().catch(() => undefined);
 		}
 

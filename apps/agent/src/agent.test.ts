@@ -278,7 +278,8 @@ describe('Agent builds', () => {
 			stateDir,
 			version: 'test',
 			tools: fakeTools,
-			log: () => {}
+			log: () => {},
+			healIntervalMs: 0
 		});
 		return { agent, runtime, calls };
 	}
@@ -409,6 +410,45 @@ describe('Agent builds', () => {
 		await vi.waitFor(() => expect(agent.builds.get('dep_1')?.state).toBe('succeeded'));
 		await vi.waitFor(() => expect(agent.builds.has('dep_2')).toBe(false));
 		expect(runtime.images.has('tramline/svc_1:dep_2')).toBe(false);
+	});
+
+	it('never cancels a scan started meanwhile from a newer desired state', async () => {
+		// a report step works from the desired state it began with; while it's busy (a full
+		// converge can pull images for minutes), sync receives a newer one with a new scan
+		const before = { ...desiredState([]), revision: 'r1' };
+		const withScan = {
+			...desiredState([]),
+			revision: 'r2',
+			scans: [{ deploymentId: 'dep_9', image: 'traefik/whoami', scan: 'warn' as const }]
+		};
+		const { agent, runtime } = setup([before, withScan]);
+		runtime.digests.set('traefik/whoami', 'traefik/whoami@sha256:abc');
+		let finishPull!: () => void;
+		const pull = runtime.pull.bind(runtime);
+		runtime.pull = async (image) => {
+			// the scan's pull, which keeps it running
+			if (image === 'traefik/whoami') await new Promise<void>((r) => (finishPull = r));
+			return pull(image);
+		};
+		await agent.hello();
+		await agent.sync();
+		// from now on, a full converge on the old state takes a while
+		let finishHeal!: () => void;
+		const run = agent.converger.run.bind(agent.converger);
+		agent.converger.run = async (desired) => {
+			if (desired.revision === 'r1') await new Promise<void>((r) => (finishHeal = r));
+			return run(desired);
+		};
+		const step = agent.tick();
+		await vi.waitFor(() => expect(finishHeal).toBeTypeOf('function'));
+		await agent.sync();
+		await vi.waitFor(() => expect(finishPull).toBeTypeOf('function'));
+		finishHeal();
+		await step;
+		expect(agent.builds.get('dep_9')).toMatchObject({ state: 'running', error: null });
+		finishPull();
+		await vi.waitFor(() => expect(agent.builds.get('dep_9')?.state).not.toBe('running'));
+		expect(agent.builds.get('dep_9')).toMatchObject({ state: 'succeeded', error: null });
 	});
 
 	it('stops a running build the control plane no longer wants', async () => {
