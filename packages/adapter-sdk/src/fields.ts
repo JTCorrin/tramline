@@ -102,3 +102,7 @@ export function mergeCredentials<Creds>(
 	}
 	return schema.parse(merged);
 }
+
+/** What the disk size field on providers' accounts says. */
+export const DISK_HINT =
+	'For each new machine. Docker images, build caches and volumes all live on it: 40 GB suits a stack like Supabase plus an app built there. Machines made before a change keep their size.';

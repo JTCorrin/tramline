@@ -310,8 +310,9 @@
 					<p class="text-xs text-muted-foreground">
 						Reserves about {memory(template.requests.memoryMb)} of memory and {template.requests
 							.cpus}
-						CPU. Images are pinned by digest, and generated secrets are sealed, with new ones in each
-						environment.
+						CPU{#if template.requests.diskGb}, and its images take about {template.requests.diskGb} GB
+							of disk, before any data{/if}. Images are pinned by digest, and generated secrets are
+						sealed, with new ones in each environment.
 					</p>
 					{#if template.docsUrl}
 						<!-- eslint-disable svelte/no-navigation-without-resolve -- the template's docs, on another site -->
@@ -381,6 +382,7 @@
 										>{t.services.length} service{t.services.length === 1 ? '' : 's'}</Badge
 									>
 									<span>~{memory(t.requests.memoryMb)} memory</span>
+									{#if t.requests.diskGb}<span>· ~{t.requests.diskGb} GB disk</span>{/if}
 									{#each t.tags.slice(0, 2) as tag (tag)}<span>· {tag}</span>{/each}
 								</div>
 							</div>

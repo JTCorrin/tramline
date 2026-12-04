@@ -37,6 +37,8 @@ export const convex: TemplateInput = {
 			default: 'convex-self-hosted'
 		}
 	],
+	// its images, unpacked (measured from the registry, compressed, times about three and a half)
+	diskGb: 2,
 	services: [
 		{
 			key: 'convex',

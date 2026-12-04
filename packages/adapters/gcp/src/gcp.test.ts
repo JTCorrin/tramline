@@ -445,7 +445,7 @@ describe('GCP adapter', () => {
 		expect(schema.safeParse(creds({ serviceAccountKey: 'not json' })).success).toBe(false);
 		expect(schema.safeParse({ serviceAccountKey: keyJson() }).data).toMatchObject({
 			network: 'default',
-			diskGb: 20,
+			diskGb: 40,
 			openMeshPort: true
 		});
 	});

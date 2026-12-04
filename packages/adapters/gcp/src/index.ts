@@ -2,10 +2,11 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
-	sanitizeMachineName,
+	DISK_HINT,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	sanitizeMachineName
 } from '@tramline/adapter-sdk';
 import { z } from 'zod';
 import {
@@ -97,7 +98,13 @@ const credentials = z.object({
 	image: z.string().default(DEFAULT_IMAGE).meta({
 		description: 'A boot image or image family with cloud-init, e.g. Ubuntu’s'
 	}),
-	diskGb: z.coerce.number().int().min(10).max(4096).default(20).meta({ title: 'Disk size (GB)' }),
+	diskGb: z.coerce
+		.number()
+		.int()
+		.min(10)
+		.max(4096)
+		.default(40)
+		.meta({ title: 'Disk size (GB)', description: DISK_HINT }),
 	openMeshPort: z
 		.boolean()
 		.default(true)

@@ -2,6 +2,7 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	DISK_HINT,
 	mapConcurrent,
 	type Offer,
 	type ProviderNode,
@@ -74,7 +75,13 @@ const credentials = z.object({
 			description: 'Shown once, when the key is created. Tramline keeps it encrypted.',
 			secret: true
 		}),
-	diskGb: z.coerce.number().int().min(8).max(16_384).default(20).meta({ title: 'Disk size (GB)' }),
+	diskGb: z.coerce
+		.number()
+		.int()
+		.min(8)
+		.max(16_384)
+		.default(40)
+		.meta({ title: 'Disk size (GB)', description: DISK_HINT }),
 	openMeshPort: z
 		.boolean()
 		.default(true)

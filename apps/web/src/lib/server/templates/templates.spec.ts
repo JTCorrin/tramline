@@ -419,3 +419,13 @@ describe('installing a template', () => {
 		expect(res.secrets[0]!.value).toMatch(/^[0-9a-f]{32}$/);
 	});
 });
+
+describe('the gallery', () => {
+	it('says roughly how much disk each template needs, beside what it reserves', () => {
+		for (const t of templates.list()) {
+			expect(t.requests.diskGb, t.id).toBeGreaterThan(0);
+			expect(t.requests.memoryMb, t.id).toBeGreaterThan(0);
+		}
+		expect(templates.list().find((t) => t.id === 'supabase')!.requests.diskGb).toBe(6);
+	});
+});

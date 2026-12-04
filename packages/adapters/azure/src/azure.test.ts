@@ -483,7 +483,7 @@ describe('Azure adapter', () => {
 		expect(schema.parse(required)).toMatchObject({
 			resourceGroup: 'tramline',
 			image: 'Canonical:ubuntu-24_04-lts:server:latest',
-			diskGb: 30,
+			diskGb: 40,
 			openMeshPort: true
 		});
 	});
