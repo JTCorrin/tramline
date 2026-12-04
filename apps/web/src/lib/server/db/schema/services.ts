@@ -252,12 +252,41 @@ export const customDomain = sqliteTable(
 		route: text('route', { enum: ['direct', 'tunnel'] })
 			.notNull()
 			.default('direct'),
+		/**
+		 * A private service's address, made by Tramline when someone opens it: the
+		 * edge lets in only requests carrying a key from `open_key`. Not listed with
+		 * the service's domains, and never its public domain.
+		 */
+		private: integer('private', { mode: 'boolean' }).notNull().default(false),
 		error: text('error'),
 		checkedAt: integer('checked_at', { mode: 'timestamp_ms' }),
 		verifiedAt: integer('verified_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
 	(table) => [index('custom_domain_instance_idx').on(table.serviceId, table.environmentId)]
+);
+
+/**
+ * A person's key to a private service's address, made each time they open it.
+ * The edge lets a request in when its cookie holds a key that hasn't expired,
+ * of someone still in the service's organization. Encrypted: the agent needs it
+ * as it is, to compare.
+ */
+export const openKey = sqliteTable(
+	'open_key',
+	{
+		id: text('id').primaryKey(),
+		domainId: text('domain_id')
+			.notNull()
+			.references(() => customDomain.id, { onDelete: 'cascade' }),
+		userId: text('user_id')
+			.notNull()
+			.references(() => user.id, { onDelete: 'cascade' }),
+		key: text('key').notNull(),
+		expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+		...timestamps
+	},
+	(table) => [index('open_key_domain_idx').on(table.domainId, table.expiresAt)]
 );
 
 /** One run of a cron service's deployment: a container started on schedule that runs to completion. */

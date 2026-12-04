@@ -6,6 +6,7 @@
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { reportError } from '#lib/forms.js';
 	import type { Workspace } from '#lib/resources/workspace.svelte.js';
+	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import XIcon from '@lucide/svelte/icons/x';
 	import type { CanvasService, ServiceConfigPatch, ServiceConfigView } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -62,6 +63,35 @@
 		}
 	}
 
+	// a private service with a port: Tramline's sign-in guards its own address
+	const openable = $derived(!service.url && !!view?.applied?.networking.port);
+	let opening = $state(false);
+
+	async function openPrivate() {
+		// the tab opens on the click itself, so it isn't taken for a popup
+		const tab = window.open('', '_blank');
+		try {
+			if (tab) tab.document.title = tab.document.body.textContent = 'Opening…';
+		} catch {
+			// not ours to write to: it fills in when the address arrives
+		}
+		opening = true;
+		try {
+			const { url } = await client.services.open(service.id, workspace.environmentId);
+			if (tab) {
+				tab.opener = null;
+				tab.location.href = url;
+			} else {
+				window.open(url, '_blank', 'noopener');
+			}
+		} catch (error) {
+			tab?.close();
+			reportError(error);
+		} finally {
+			opening = false;
+		}
+	}
+
 	async function rename(name: string) {
 		try {
 			await client.services.update(service.id, { name });
@@ -106,6 +136,18 @@
 				{/if}
 			</div>
 		</div>
+		{#if openable}
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={opening}
+				onclick={openPrivate}
+				title="Open this private service, signed in as you: only people in this organization get in"
+			>
+				<ExternalLinkIcon />
+				Open
+			</Button>
+		{/if}
 		<Button variant="ghost" size="icon-sm" aria-label="Close panel" onclick={onclose}>
 			<XIcon />
 		</Button>

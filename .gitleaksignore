@@ -10,3 +10,6 @@ f73276de53f689a2e3b72f10cf000a781ec339aa:apps/web/src/lib/server/templates/conve
 
 # Test fixture, not a secret: the made-up JWT secret the Edge Functions router tests sign tokens with.
 e178aae7f6c77a5a84b8ddb5cc29a01b63ae1e80:apps/web/src/lib/server/templates/supabase/functions-main.spec.ts:generic-api-key:4
+
+# Test fixture, not a secret: a made-up 64-hex access key in the Caddy gate tests.
+807b08612c61b9e07416539d31a934d4d652eef6:apps/agent/src/caddy.test.ts:generic-api-key:6

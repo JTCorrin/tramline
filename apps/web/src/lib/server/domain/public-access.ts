@@ -36,7 +36,8 @@ export const TUNNEL_INGRESS_PORT = 8780;
 
 type Row = typeof publicTunnel.$inferSelect;
 
-const tunnelRow = (db: DbOrTx) => db.select().from(publicTunnel).get();
+export const tunnelRow = (db: DbOrTx) => db.select().from(publicTunnel).get();
+export type TunnelRow = typeof publicTunnel.$inferSelect;
 
 /** Where nodes reach this install, or null to use the address the request came to. */
 export function agentUrl(db: DbOrTx, settings: PlatformSettings) {
@@ -119,8 +120,18 @@ export function requireTunnelFor(ctx: Ctx, hostname: string) {
  * and remembers it. Refuses a name that already has a record.
  */
 export async function addTunnelRecord(ctx: Ctx, hostname: string, fetcher?: typeof fetch) {
-	const row = requireTunnelFor(ctx, hostname);
-	const cf = cloudflare(ctx.secrets.decrypt(row.apiToken), fetcher);
+	await createTunnelRecord(ctx.db, ctx.secrets, requireTunnelFor(ctx, hostname), hostname, fetcher);
+}
+
+/** `addTunnelRecord` once the hostname has been checked: also for names Tramline makes itself. */
+export async function createTunnelRecord(
+	db: DbOrTx,
+	secrets: Secrets,
+	row: TunnelRow,
+	hostname: string,
+	fetcher?: typeof fetch
+) {
+	const cf = cloudflare(secrets.decrypt(row.apiToken), fetcher);
 	if (await cf.dnsRecordExists(row.zoneId, hostname)) {
 		throw new AppError(
 			'conflict',
@@ -128,7 +139,7 @@ export async function addTunnelRecord(ctx: Ctx, hostname: string, fetcher?: type
 		);
 	}
 	const record = await cf.createCname(row.zoneId, hostname, `${row.tunnelId}.cfargotunnel.com`);
-	ctx.db.transaction((tx) => {
+	db.transaction((tx) => {
 		const latest = tunnelRow(tx);
 		if (!latest || latest.id !== row.id) return;
 		tx.update(publicTunnel)

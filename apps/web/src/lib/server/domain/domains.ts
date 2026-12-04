@@ -65,7 +65,12 @@ export function list(ctx: Ctx, serviceId: string, environmentId: string): Custom
 		.select()
 		.from(customDomain)
 		.where(
-			and(eq(customDomain.serviceId, serviceId), eq(customDomain.environmentId, environmentId))
+			and(
+				eq(customDomain.serviceId, serviceId),
+				eq(customDomain.environmentId, environmentId),
+				// a private address is the Open button's, not one of the service's domains
+				eq(customDomain.private, false)
+			)
 		)
 		.orderBy(customDomain.hostname)
 		.all()
