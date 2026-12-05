@@ -1,0 +1,47 @@
+name: Follow GitHub
+
+# Changes are merged on GitHub, which can't reach this Forgejo (it's on the LAN). So Forgejo looks
+# every five minutes and moves main forward to GitHub's, which starts the deploy as any push does.
+# Only ever a fast-forward: a main that has gone its own way here is left alone, and the run fails
+# to say so.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Move main to GitHub's
+        env:
+          # a person's token (write:repository): a push with the job's own token wouldn't start the deploy
+          MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          SERVER: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          UPSTREAM: https://github.com/JTCorrin/tramline.git
+        run: |
+          set -eu
+          if [ -z "$MIRROR_TOKEN" ]; then
+            echo "::error::Add a MIRROR_TOKEN secret: a Forgejo access token with write:repository"
+            exit 1
+          fi
+          forge="$SERVER/$REPOSITORY.git"
+          auth="http.$SERVER/.extraheader=Authorization: token $MIRROR_TOKEN"
+          git init -q follow
+          cd follow
+          # Forgejo's first (over the LAN), so GitHub only sends what's new
+          git -c "$auth" fetch -q --no-tags "$forge" main:refs/remotes/forge/main
+          git fetch -q --no-tags "$UPSTREAM" main:refs/remotes/github/main
+          here=$(git rev-parse forge/main)
+          there=$(git rev-parse github/main)
+          if [ "$here" = "$there" ]; then
+            echo "Up to date at $(git rev-parse --short "$here")"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$here" "$there"; then
+            echo "::error::Forgejo's main ($(git rev-parse --short "$here")) isn't behind GitHub's ($(git rev-parse --short "$there")), so it was left alone"
+            exit 1
+          fi
+          git -c "$auth" push -q "$forge" "$there:refs/heads/main"
+          echo "Moved main from $(git rev-parse --short "$here") to $(git rev-parse --short "$there")"
