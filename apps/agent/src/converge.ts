@@ -4,6 +4,7 @@ import { FirewallController, SCAN_CONNECTIONS_PER_MINUTE } from './converge/fire
 import { IngressController } from './converge/ingress';
 import { MeshController, type MeshOptions } from './converge/mesh';
 import {
+	ensureSpotWatch,
 	ensureSshWatch,
 	ensureTcpProxies,
 	ensureTunnel,
@@ -264,6 +265,16 @@ export class Converger {
 		await ensureSshWatch(this.runtime, nodeId, this.options.sshWatch?.image, existing, log).catch(
 			(error) =>
 				log(`the SSH watcher failed: ${error instanceof Error ? error.message : String(error)}`)
+		);
+		await ensureSpotWatch(
+			this.runtime,
+			nodeId,
+			this.options.agentImage,
+			desired.spotNotice ?? null,
+			existing,
+			log
+		).catch((error) =>
+			log(`the spot watcher failed: ${error instanceof Error ? error.message : String(error)}`)
 		);
 		// again, now the ingress, the mesh and new containers have addresses
 		await this.#firewall

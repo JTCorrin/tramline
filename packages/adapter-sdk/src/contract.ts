@@ -110,6 +110,13 @@ export interface AdapterCapabilities {
 	 * the person then grows it with their provider.
 	 */
 	diskResize?: boolean;
+	/**
+	 * How its spot machines hear they're about to be taken back, from their
+	 * metadata service, so the agent can watch for it and the work can move
+	 * before the machine goes. Missing when it makes no spot machines, or they
+	 * get no notice.
+	 */
+	spotNotice?: 'aws-imds' | 'gcp-metadata' | 'azure-scheduled-events';
 }
 
 export interface ComputeAdapter<Creds = unknown> {

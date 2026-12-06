@@ -39,6 +39,14 @@ if (process.argv[2] === 'sshwatch') {
 	await runSshWatch();
 }
 
+// the spot watcher runs this same program in spotwatch mode
+if (process.argv[2] === 'spotwatch') {
+	const { runSpotWatch } = await import('./spotwatch');
+	await runSpotWatch(process.argv[3]);
+	// only an unknown protocol gets here: it said so, and stays put rather than restart over and over
+	await new Promise(() => {});
+}
+
 // the helper that swaps in a newer agent runs this same program in update mode
 if (process.argv[2] === 'update') {
 	try {

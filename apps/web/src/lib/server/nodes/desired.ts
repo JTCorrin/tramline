@@ -57,6 +57,7 @@ import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain
 import { preDeployRuns, preparing } from './predeploy';
 import type { AgentUpdate } from '../db/schema/nodes';
 import { agentUpdateState } from './registry';
+import { spotNoticeFor } from './spot-notice';
 
 /** An update the agent should run: asked for, and not finished or timed out. */
 function pendingAgentUpdate(update: AgentUpdate | null) {
@@ -345,6 +346,7 @@ export function buildDesiredState(
 
 	// other nodes' services, over the mesh
 	const self = db.select().from(node).where(eq(node.id, nodeId)).get();
+	const spotNotice = spotNoticeFor(db, self);
 	const members = meshMembers(db);
 	const proxied = !!db
 		.select({ port: serviceInstance.tcpPort })
@@ -395,6 +397,8 @@ export function buildDesiredState(
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
 		tunnel: desiredTunnel(db, secrets, nodeId),
 		agentUpdate: pendingAgentUpdate(self?.agentUpdate ?? null),
+		// only on spot machines, so other nodes' desired states don't change
+		...(spotNotice ? { spotNotice } : {}),
 		ingress: {
 			httpPort: settings.ingressPort,
 			tls: usesTls(settings),

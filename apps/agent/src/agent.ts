@@ -18,6 +18,7 @@ import { JobCancelled, JobQueue } from './jobs';
 import { meshKeys } from './mesh';
 import { serviceCertificate } from './tls';
 import { AccessShipper } from './access';
+import { SpotNotices } from './spotwatch';
 import { HealthChecker } from './health';
 import { LogShipper } from './logs';
 import { ImageJanitor } from './images';
@@ -92,6 +93,7 @@ export class Agent {
 	readonly logs: LogShipper;
 	/** null when the control plane client can't take access logs. */
 	readonly access: AccessShipper | null;
+	readonly spot: SpotNotices;
 	readonly builder: Builder;
 	readonly images: ImageJanitor;
 	readonly metrics: MetricsSampler;
@@ -139,6 +141,7 @@ export class Agent {
 		this.logs = new LogShipper(options.runtime, (lines) => options.client.logs(lines));
 		const sendAccess = options.client.access?.bind(options.client);
 		this.access = sendAccess ? new AccessShipper(options.runtime, sendAccess) : null;
+		this.spot = new SpotNotices(options.runtime);
 		this.metrics = new MetricsSampler(options.runtime, {
 			procDir: options.procDir,
 			diskDir: options.stateDir
@@ -205,6 +208,7 @@ export class Agent {
 		this.#abort.abort();
 		this.logs.stop();
 		this.access?.stop();
+		this.spot.stop();
 	}
 
 	async #loop(name: string, step: () => Promise<unknown>, every: number) {
@@ -265,7 +269,10 @@ export class Agent {
 			agentVersion: this.options.version,
 			// only an agent that knows its own container can replace it
 			features: AGENT_FEATURES.filter(
-				(f) => f !== 'self-update' || !!this.options.selfUpdate?.image
+				(f) =>
+					(f !== 'self-update' || !!this.options.selfUpdate?.image) &&
+					// the spot watcher runs the agent's own image
+					(f !== 'spot-notice' || !!this.options.mesh?.image)
 			),
 			hostname: os.hostname(),
 			os: os.platform(),
@@ -486,6 +493,7 @@ export class Agent {
 			await this.health.check(desired, containers);
 			this.logs.sync(containers);
 			await this.access?.sync(containers, desired.ingress.trustedProxies);
+			this.spot.sync(containers);
 			// and again: the checks above wait too
 			const latest = this.desired ?? desired;
 			this.images.observe(containers);
@@ -514,7 +522,8 @@ export class Agent {
 			dockerError: this.dockerError,
 			containment: this.converger.containment,
 			security: this.converger.takeSecurity(),
-			sshWatch: this.access?.sshWatch ?? 'off'
+			sshWatch: this.access?.sshWatch ?? 'off',
+			...(this.spot.notice ? { spotNotice: this.spot.notice } : {})
 		});
 	}
 }
