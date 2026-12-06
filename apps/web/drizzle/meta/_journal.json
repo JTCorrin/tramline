@@ -309,6 +309,13 @@
       "when": 1796333877405,
       "tag": "0043_open_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796568967151,
+      "tag": "0044_organization_templates",
+      "breakpoints": true
     }
   ]
 }

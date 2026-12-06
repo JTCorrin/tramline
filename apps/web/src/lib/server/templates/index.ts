@@ -1,9 +1,12 @@
 import {
 	DEFAULT_SERVICE_CONFIG,
+	ExportTemplate as ExportSchema,
 	InstallTemplate as InstallSchema,
 	mergeConfig,
 	parseReferences,
 	Template as TemplateSchema,
+	type ExportedTemplate,
+	type ExportTemplate,
 	type GeneratedValue,
 	type InstallTemplate,
 	type InstalledTemplate,
@@ -27,6 +30,7 @@ import { convex } from './convex';
 import { issueConvexAdminKey } from './convex-key';
 import { n8n } from './n8n';
 import { supabase } from './supabase';
+import * as own from './organization';
 import { uptimeKuma } from './uptime-kuma';
 
 /** Tramline's gallery, in the order it's shown. Each one is checked when Tramline starts. */
@@ -34,13 +38,19 @@ export const TEMPLATES: Template[] = [supabase, convex, n8n, uptimeKuma].map((t:
 	TemplateSchema.parse(t)
 );
 
-function requireTemplate(id: string) {
-	const template = TEMPLATES.find((t) => t.id === id);
+const GALLERY_IDS = new Set(TEMPLATES.map((t) => t.id));
+
+/** A gallery template, or one of the organization's own. */
+function requireTemplate(ctx: Ctx, id: string) {
+	const template = TEMPLATES.find((t) => t.id === id) ?? own.findOwn(ctx, id);
 	if (!template) throw notFound('Template');
 	return template;
 }
 
-export function summary(template: Template): TemplateSummary {
+export function summary(
+	template: Template,
+	source: TemplateSummary['source'] = 'gallery'
+): TemplateSummary {
 	const config = (s: Template['services'][number]) => mergeConfig(DEFAULT_SERVICE_CONFIG, s.config);
 	const requests = template.services
 		.map((s) => replicaRequest(config(s)))
@@ -50,6 +60,7 @@ export function summary(template: Template): TemplateSummary {
 		});
 	return {
 		id: template.id,
+		source,
 		version: template.version,
 		name: template.name,
 		tagline: template.tagline,
@@ -75,12 +86,43 @@ export function summary(template: Template): TemplateSummary {
 	};
 }
 
-export function list(): TemplateSummary[] {
-	return TEMPLATES.map(summary);
+/** Tramline's gallery, then the organization's own templates. */
+export function list(ctx: Ctx): TemplateSummary[] {
+	return [
+		...TEMPLATES.map((t) => summary(t)),
+		...own.listOwn(ctx).map((t) => summary(t, 'organization'))
+	];
 }
 
-export function get(id: string): TemplateSummary {
-	return summary(requireTemplate(id));
+export function get(ctx: Ctx, id: string): TemplateSummary {
+	const gallery = TEMPLATES.find((t) => t.id === id);
+	return gallery ? summary(gallery) : summary(requireTemplate(ctx, id), 'organization');
+}
+
+/** The whole template (its `tramline.json`): the organization's own only, as the gallery's are in the source. */
+export function getOwn(ctx: Ctx, id: string): Template {
+	const template = own.findOwn(ctx, id);
+	if (!template) throw notFound('Template');
+	return template;
+}
+
+/** Saves a template for the organization; see `own.save`. */
+export function saveOwn(ctx: Ctx, input: TemplateInput): TemplateSummary {
+	return summary(own.save(ctx, input, GALLERY_IDS), 'organization');
+}
+
+export const removeOwn = own.remove;
+
+/** An environment as a template (see `own.exportEnvironment`), saved too when asked. */
+export function exportEnvironment(
+	ctx: Ctx,
+	environmentId: string,
+	input: ExportTemplate
+): ExportedTemplate {
+	const exported = own.exportEnvironment(ctx, environmentId, input);
+	if (!ExportSchema.parse(input).save) return exported;
+	const saved = own.save(ctx, exported.template, GALLERY_IDS);
+	return { ...exported, template: saved, saved: { version: saved.version } };
 }
 
 const ALPHANUMERIC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -221,7 +263,7 @@ function answersFor(template: Template, given: Record<string, string>) {
  */
 export function install(ctx: Ctx, projectId: string, input: InstallTemplate): InstalledTemplate {
 	const parsed = InstallSchema.parse(input);
-	return installTemplate(ctx, projectId, requireTemplate(parsed.template), parsed);
+	return installTemplate(ctx, projectId, requireTemplate(ctx, parsed.template), parsed);
 }
 
 /** `install` with the template itself, e.g. one that isn't in the gallery. */

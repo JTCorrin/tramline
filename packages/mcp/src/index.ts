@@ -159,7 +159,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'list_templates',
 		{
 			description:
-				"Tramline's template gallery: whole stacks (e.g. Supabase, n8n) with their services, the questions they ask, and what they reserve.",
+				"Tramline's template gallery, then the organization's own templates (source: organization): whole stacks (e.g. Supabase, n8n) with their services, the questions they ask, and what they reserve.",
 			annotations: readOnly
 		},
 		() => run(() => client.templates.list())
@@ -187,6 +187,33 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 					template: input.template,
 					answers: input.answers ?? {},
 					deploy: input.deploy ?? null
+				})
+			)
+	);
+
+	server.registerTool(
+		'save_environment_as_template',
+		{
+			description:
+				"Save an environment as one of the organization's templates, so its stack can be added to other projects with add_template. Images are pinned to the digests they last ran; sealed variables become secrets generated on install, and shared variables questions. Services built from a repository, or never deployed, are left out (the result lists them). Saving over a template of the same id replaces it. With save: false, only shows what it would be.",
+			inputSchema: {
+				environmentId: EntityId,
+				id: Template.shape.id.describe('Its id: lowercase letters, numbers and dashes'),
+				name: z.string().min(1).max(60),
+				tagline: z.string().min(1).max(120).describe('One line for the gallery'),
+				description: z.string().max(2000).optional(),
+				save: z.boolean().optional().describe('Defaults to true')
+			},
+			annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
+		},
+		(input) =>
+			run(() =>
+				client.templates.export(input.environmentId, {
+					id: input.id,
+					name: input.name,
+					tagline: input.tagline,
+					description: input.description ?? '',
+					save: input.save ?? true
 				})
 			)
 	);

@@ -6,7 +6,10 @@
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import * as Field from '#lib/components/ui/field/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
+	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
+	import { toast } from 'svelte-sonner';
+	import Trash2Icon from '@lucide/svelte/icons/trash-2';
 	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import GlobeIcon from '@lucide/svelte/icons/globe';
@@ -58,9 +61,45 @@
 	let doneIn = $state('');
 
 	const template = $derived(templates?.find((t) => t.id === chosen) ?? null);
+	const sections = $derived(
+		templates
+			? [
+					{ title: null, list: templates.filter((t) => t.source === 'gallery') },
+					{
+						title: "Your organization's",
+						list: templates.filter((t) => t.source === 'organization')
+					}
+				].filter((s) => s.list.length)
+			: []
+	);
+	let removing = $state(false);
 
+	async function remove() {
+		if (!template || template.source !== 'organization') return;
+		const accepted = await confirmAction({
+			title: `Delete ${template.name}?`,
+			description:
+				"It goes from your organization's templates. What it already added to projects stays as it is.",
+			confirmLabel: 'Delete template',
+			destructive: true
+		});
+		if (!accepted) return;
+		removing = true;
+		try {
+			await client.templates.remove(template.id);
+			templates = templates!.filter((t) => t.id !== template.id);
+			toast.success(`${template.name} deleted`);
+			chosen = null;
+		} catch (error) {
+			reportError(error);
+		} finally {
+			removing = false;
+		}
+	}
+
+	// fetched on each opening: the organization's own templates change while the page is open
 	$effect(() => {
-		if (!open || templates) return;
+		if (!open) return;
 		client.templates.list().then((list) => (templates = list), reportError);
 	});
 
@@ -208,10 +247,22 @@
 						<ArrowLeftIcon />
 					</Button>
 					<TemplateIcon icon={template.icon} />
-					<div class="min-w-0">
+					<div class="min-w-0 flex-1">
 						<Dialog.Title>{template.name}</Dialog.Title>
 						<Dialog.Description>{template.tagline}</Dialog.Description>
 					</div>
+					{#if template.source === 'organization'}
+						<Button
+							variant="ghost"
+							size="icon"
+							class="mr-6"
+							aria-label="Delete template"
+							disabled={removing}
+							onclick={remove}
+						>
+							<Trash2Icon />
+						</Button>
+					{/if}
 				</div>
 			</Dialog.Header>
 			<form
@@ -365,30 +416,40 @@
 			{#if !templates}
 				<div class="flex justify-center py-10"><Loader2Icon class="animate-spin" /></div>
 			{:else}
-				<div class="grid gap-3 py-2 sm:grid-cols-2" data-testid="template-gallery">
-					{#each templates as t (t.id)}
-						<button
-							type="button"
-							class="flex gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-							data-testid="template-card"
-							onclick={() => (chosen = t.id)}
-						>
-							<TemplateIcon icon={t.icon} />
-							<div class="min-w-0 space-y-1">
-								<div class="font-medium">{t.name}</div>
-								<div class="text-sm text-muted-foreground">{t.tagline}</div>
-								<div class="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground">
-									<Badge variant="secondary"
-										>{t.services.length} service{t.services.length === 1 ? '' : 's'}</Badge
+				{#each sections as section (section.title)}
+					{#if section.title}<h3 class="pt-2 text-sm font-medium text-muted-foreground">
+							{section.title}
+						</h3>{/if}
+					<div
+						class="grid gap-3 py-2 sm:grid-cols-2"
+						data-testid={section.title ? 'organization-templates' : 'template-gallery'}
+					>
+						{#each section.list as t (t.id)}
+							<button
+								type="button"
+								class="flex gap-3 rounded-lg border p-3 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+								data-testid="template-card"
+								onclick={() => (chosen = t.id)}
+							>
+								<TemplateIcon icon={t.icon} />
+								<div class="min-w-0 space-y-1">
+									<div class="font-medium">{t.name}</div>
+									<div class="text-sm text-muted-foreground">{t.tagline}</div>
+									<div
+										class="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground"
 									>
-									<span>~{memory(t.requests.memoryMb)} memory</span>
-									{#if t.requests.diskGb}<span>· ~{t.requests.diskGb} GB disk</span>{/if}
-									{#each t.tags.slice(0, 2) as tag (tag)}<span>· {tag}</span>{/each}
+										<Badge variant="secondary"
+											>{t.services.length} service{t.services.length === 1 ? '' : 's'}</Badge
+										>
+										<span>~{memory(t.requests.memoryMb)} memory</span>
+										{#if t.requests.diskGb}<span>· ~{t.requests.diskGb} GB disk</span>{/if}
+										{#each t.tags.slice(0, 2) as tag (tag)}<span>· {tag}</span>{/each}
+									</div>
 								</div>
-							</div>
-						</button>
-					{/each}
-				</div>
+							</button>
+						{/each}
+					</div>
+				{/each}
 			{/if}
 		{/if}
 	</Dialog.Content>
