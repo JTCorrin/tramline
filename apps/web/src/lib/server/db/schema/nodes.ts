@@ -133,10 +133,21 @@ export const joinToken = sqliteTable('join_token', {
 	...timestamps
 });
 
+/** A size a node pool grows with, as offered when it was chosen. */
+export interface PoolSizeRow {
+	offer: string;
+	offerName: string;
+	vcpus: number;
+	memoryMb: number;
+	gpu: OfferGpu | null;
+	/** The spot price, for a spot pool. */
+	hourly: number | null;
+}
+
 /**
- * Machines Tramline adds and removes by itself: an account, a region and a
- * size, between a minimum and a maximum. The offer's size and price are
- * kept from when the pool was made, to check what fits and what it costs.
+ * Machines Tramline adds and removes by itself: an account, a region and one
+ * or more sizes, between a minimum and a maximum. The sizes and prices are
+ * kept from when they were chosen, to check what fits and what it costs.
  */
 export const nodePool = sqliteTable('node_pool', {
 	id: text('id').primaryKey(),
@@ -153,6 +164,11 @@ export const nodePool = sqliteTable('node_pool', {
 	/** Its machines are spot machines; `hourly` is then the spot price. */
 	spot: integer('spot', { mode: 'boolean' }).notNull().default(false),
 	hourly: real('hourly'),
+	/**
+	 * Every size it grows with, cheapest first; the columns above are the first
+	 * of them. null for pools made with one size, before pools had several.
+	 */
+	sizes: text('sizes', { mode: 'json' }).$type<PoolSizeRow[]>(),
 	/** The environment it serves; every environment when `forEnvironment` is false. */
 	forEnvironment: integer('for_environment', { mode: 'boolean' }).notNull().default(false),
 	environmentId: text('environment_id').references(() => environment.id, { onDelete: 'set null' }),
