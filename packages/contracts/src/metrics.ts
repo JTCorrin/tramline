@@ -104,7 +104,7 @@ export const Alert = z.object({
 	nodeId: z.string().nullable(),
 	serviceId: z.string().nullable(),
 	environmentId: z.string().nullable(),
-	/** e.g. "Disk on oldking is 93% full". */
+	/** e.g. "Disk on node-1 is 93% full". */
 	message: z.string(),
 	openedAt: z.iso.datetime(),
 	resolvedAt: z.iso.datetime().nullable()
