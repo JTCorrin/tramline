@@ -127,8 +127,10 @@ test('compare where a workload could run, then create the cheapest machine for i
 	await expect(offers.first().getByTestId('placement-monthly')).toHaveText('$584/mo');
 	await expect(compare.getByTestId('placement-existing')).toHaveCount(0);
 
-	// without the GPU the small size is cheapest, and cheaper still at spot prices
+	// without the GPU the small size is cheapest, and cheaper still at spot prices; its 4 GB
+	// leaves about 3.6 GB once the system's share is kept back, so ask for 3
 	await compare.getByLabel('GPUs').fill('0');
+	await compare.getByLabel('Memory (GB)').fill('3');
 	await compare.getByRole('button', { name: 'Compare' }).click();
 	await expect(offers.first()).toContainText('Small');
 	await expect(offers.first().getByTestId('placement-monthly')).toHaveText('$7.30/mo');
