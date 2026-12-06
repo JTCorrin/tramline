@@ -793,6 +793,11 @@ What a hostile workload tries, from a published account of one on another platfo
     - The cheapest plans can be IPv6-only or limited to a few regions. The mesh and edge nodes need IPv4, so sizes say which they have.
     - 512 MB to 1 GB of memory leaves little room once Docker and the agent are running, so placement counts that overhead.
     - Included transfer: most plans include some traffic out each month, so the egress estimate charges only what's past it.
+  - **Ready in core ✅** (unit-tested):
+    - An offer can say how much traffic out it includes a month (`includedEgressGb`), and the comparison charges only what's past it.
+    - A new machine is judged by the memory it leaves for services: a tenth is kept back for the system, Docker and the agent, and never less than 256 MB. So a 512 MB size takes 256 MB of requests and a 1 GB size 768. Pools use the same rule; nodes already running are still judged by the scheduler as before.
+    - `cappedHourly` in the adapter SDK prices an hour at the monthly cap ÷ 730 when that's lower.
+    - Sizes without a public IPv4 address are left out: the mesh and edge nodes need one.
 - **As planned:**
   - Catalog sync jobs call each adapter's `listOffers`, GPU offers included, so the same card can be compared across providers. Behind them: AWS Price List Query API (already in the AWS adapter), GCP Cloud Billing Catalog API, Azure Retail Prices API (public), Hetzner API, and a Proxmox cost entered by the user. Results are cached in `price_offer` (vcpu, mem, arch, on-demand/spot $/hr, egress $/GB, fetchedAt).
   - Placement engine: requirements (cpu/mem/arch/region constraints) → use existing capacity first (zero marginal cost) → otherwise ranked offers, including an egress estimate for cross-group traffic.

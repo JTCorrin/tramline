@@ -188,6 +188,53 @@ describe('comparing where a workload could run', () => {
 		expect(quiet.offers.find((o) => o.offer.id === 'arm')).toMatchObject({ egress: 0 });
 	});
 
+	it('charges only the traffic past what a size includes', async () => {
+		const { ctx, account } = setup();
+		catalog['us-1']![0] = size('small', 'us-1', {
+			hourly: 0.006,
+			egressPerGb: 0.01,
+			includedEgressGb: 1000
+		});
+		catalog['eu-1']![2] = size('arm', 'eu-1', {
+			arch: 'arm64',
+			hourly: 0.015,
+			egressPerGb: null,
+			includedEgressGb: 2000
+		});
+		const regions = [
+			{ account: account.id, region: 'eu-1' },
+			{ account: account.id, region: 'us-1' }
+		];
+		const row = (result: Awaited<ReturnType<typeof placement>>, id: string) =>
+			result.offers.find((o) => `${o.offer.region}/${o.offer.id}` === id);
+		const result = await placement(ctx, { vcpus: 1, memoryMb: 1024, egressGb: 1500, regions });
+		// 500 GB past the 1 TB included, at a cent a GB
+		expect(row(result, 'us-1/small')).toMatchObject({ monthly: 9.38, egress: 5 });
+		expect(row(result, 'us-1/small')!.offer.includedEgressGb).toBe(1000);
+		// within what's included costs nothing, even where the rate past it is unknown
+		expect(row(result, 'eu-1/arm')).toMatchObject({ monthly: 10.95, egress: 0 });
+		const within = await placement(ctx, { vcpus: 1, memoryMb: 1024, egressGb: 800, regions });
+		expect(row(within, 'us-1/small')).toMatchObject({ monthly: 4.38, egress: 0 });
+	});
+
+	it('keeps back memory for the system, Docker and the agent on a new machine', async () => {
+		const { ctx, account } = setup();
+		catalog['us-1'] = [
+			size('512mb', 'us-1', { vcpus: 1, memoryMb: 512, hourly: 0.004 }),
+			size('1gb', 'us-1', { vcpus: 1, memoryMb: 1024, hourly: 0.007 }),
+			size('2gb', 'us-1', { vcpus: 1, memoryMb: 2048, hourly: 0.014 })
+		];
+		const regions = [{ account: account.id, region: 'us-1' }];
+		const ids = async (memoryMb: number) =>
+			(await placement(ctx, { vcpus: 1, memoryMb, regions })).offers
+				.filter((o) => o.offer.region === 'us-1')
+				.map((o) => o.offer.id);
+		// 256 MB of 512 is left; 768 of 1 GB; 1792 of 2 GB
+		expect(await ids(256)).toEqual(['512mb', '1gb', '2gb']);
+		expect(await ids(512)).toEqual(['1gb', '2gb']);
+		expect(await ids(1024)).toEqual(['2gb']);
+	});
+
 	it('prices a region once a day, and shows a region that fails without hiding the rest', async () => {
 		const { ctx, account } = setup();
 		failing.add('us-1');

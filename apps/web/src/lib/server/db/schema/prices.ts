@@ -25,6 +25,8 @@ export const priceOffer = sqliteTable(
 		hourly: real('hourly'),
 		spotHourly: real('spot_hourly'),
 		egressPerGb: real('egress_per_gb'),
+		/** GB of traffic out a month the size includes; null when none is. */
+		includedEgressGb: real('included_egress_gb'),
 		fetchedAt: integer('fetched_at', { mode: 'timestamp_ms' }).notNull()
 	},
 	(t) => [primaryKey({ columns: [t.accountId, t.region, t.offerId] })]
