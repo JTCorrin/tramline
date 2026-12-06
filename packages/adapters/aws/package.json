@@ -5,7 +5,8 @@
 	"type": "module",
 	"description": "Creates AWS EC2 instances that enroll themselves",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./sigv4": "./src/sigv4.ts"
 	},
 	"scripts": {
 		"check": "tsc --noEmit",

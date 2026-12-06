@@ -785,7 +785,12 @@ What a hostile workload tries, from a published account of one on another platfo
     - checkpoints for training and batch jobs.
 - **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
   - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
-  - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.
+  - **AWS Lightsail** (`@tramline/adapter-lightsail`, guide and IAM policy in `docs/adapters/lightsail.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an IAM user's access key. Lightsail's own JSON API, not EC2's, signed with the AWS adapter's SigV4 code (now `@tramline/adapter-aws/sigv4`, checked against AWS's published test vectors), with no AWS SDK.
+    - **Sizes:** each region's active Linux bundles with a public IPv4 address, up to 16 vCPUs, from $5/month (the $3.50 bundles are IPv6-only, so they're left out). Hourly prices are the monthly price over 744 hours, as Lightsail publishes them, capped at the monthly price; each size includes its plan's traffic, with the region's overage rate past it.
+    - **Machines:** the region's Ubuntu 24.04 blueprint, IPv4 only, in the first availability zone with room. The user data is the enrollment script as a shell script, since Lightsail runs launch scripts after one of its own. A throwaway `tramline-no-login` key replaces Lightsail's default key pair, and the metadata service takes IMDSv2 tokens only, one hop.
+    - **Ports:** once an instance runs, its firewall is set to UDP 51820 only, closing the SSH Lightsail opens; edge nodes also get TCP 80 and 443. Disks can't grow in place on Lightsail, so `diskResize` is off.
+    - **Safety:** only instances tagged `tramline=node` are listed, deleted or changed, the policy limits deletes and port changes to them, and a failed create deletes the instance.
   - **DigitalOcean** from $4/month (API v2, bearer token; sizes from `GET /v2/sizes` with hourly and monthly prices).
   - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
   - **What to check for each:**
