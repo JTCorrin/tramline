@@ -17,6 +17,7 @@ COPY packages/adapters/azure/package.json packages/adapters/azure/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
 COPY packages/adapters/hetzner/package.json packages/adapters/hetzner/
 COPY packages/adapters/lambda/package.json packages/adapters/lambda/
+COPY packages/adapters/lightsail/package.json packages/adapters/lightsail/
 COPY packages/adapters/manual/package.json packages/adapters/manual/
 COPY packages/adapters/proxmox/package.json packages/adapters/proxmox/
 COPY apps/web/package.json apps/web/
