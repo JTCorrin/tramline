@@ -825,9 +825,11 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
   - **Start order ✅:** a service lists the ones it starts after (`deploy.dependsOn`). It's placed once they're online, and one that crash-loops while they finish starting gets a grace period rather than counting as failed.
   - **Private dashboards ✅** (#77): a service with a port and no public domain, like Supabase's Studio, has an **Open** button. It gets an address of its own (through the tunnel, or under the base domain), and the edge lets in only people still in the organization, each with a key of their own for 12 hours.
   - **Pre-deploy command ✅** (#78): runs once, before a deploy's replicas start, e.g. migrations.
-  - **Not yet:**
-    - Mailcow and the AI sandbox;
-    - organization-private templates and exporting an environment as one.
+  - **Your own templates ✅** (unit-tested; the e2e test uploads one, installs it, saves an environment as another and deletes one): **Save as template…** in the environment menu turns an environment into a template for the organization's gallery.
+    - **Exporting:** images are pinned to the digests they last ran, references are rewritten to the template's keys, and start order goes with them. Sealed variables, and unsealed ones named like credentials, become secrets generated on install. Shared variables become questions. Services built from source or never run are left out, and listed.
+    - **Organization-private:** stored per organization (`organization_template`), listed after the gallery, installed like any other, and invisible elsewhere. They never take a gallery template's id, and saving over one bumps its version. A `tramline.json` can also be uploaded or downloaded.
+    - **API and MCP:** `POST /environments/:id/template`, `POST /templates`, `DELETE /templates/:id`, `GET /templates/:id/source`; `save_environment_as_template`.
+  - **Not yet:** Mailcow and the AI sandbox.
 - **Supabase ✅** (not yet deployed end to end; that's the exit test):
   - **The stack:** Supabase's Postgres, Auth, PostgREST, Realtime, Storage (files on a volume), postgres-meta, Studio and Kong 2.8.1, after Supabase's own Docker setup. Kong's config and the database's setup SQL are config files.
   - **Kong:** routes Studio, the dashboard, `/pg/` and Realtime's tenant API nowhere, so only the Supabase API is on its public domain.
@@ -867,7 +869,7 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - Each project's canvas shows its pool, not each sandbox.
   - **GPUs optional:** CPU by default, since most agent code doesn't need a GPU and a warm pool on GPU nodes is expensive. A sandbox can ask for a GPU and lands on a 7d GPU node, where gVisor's `nvproxy` passes the NVIDIA device through. Sharing one GPU between sandboxes (MIG or time-slicing) comes later.
   - **Spending:** the pool size, the time-to-live and 7d's idle shutdown are the guardrails, and every sandbox's runtime is metered per project.
-- **Then:** more stacks on the same format (e.g. Plausible, n8n, Metabase, Grafana with Prometheus), plus organization-private templates, and exporting an environment as a template.
+- **Then:** more stacks on the same format (e.g. Plausible, Metabase, Grafana with Prometheus).
 - **Security for all templates:**
   - Images are pinned by digest and scanned like any other.
   - Generated secrets are sealed by default.
