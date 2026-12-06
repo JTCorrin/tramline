@@ -784,7 +784,13 @@ What a hostile workload tries, from a published account of one on another platfo
     - reading the provider's interruption notice to move work before the machine goes;
     - checkpoints for training and batch jobs.
 - **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
-  - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
+  - **Vultr** (`@tramline/adapter-vultr`, guide in `docs/adapters/vultr.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an API key sent as a bearer token with plain `fetch`, no SDK. Vultr keys can't be scoped, so the guide limits them by Access Control (an IP allowlist) instead.
+    - **Machines:** Ubuntu 24.04 instances (the image looked up in `GET /os`) with cloud-init user data, the `tramline` tag, the node's name as label and hostname, no IPv6 and no backups. Vultr always sets a root password; the activation email is off and cloud-init locks it. Sizes: each region's Cloud Compute and Optimized Cloud plans up to 16 vCPUs, from $3.50/month; the IPv6-only plans (from $2.50), GPU plans and block-storage VX1 plans are left out.
+    - **Prices:** `cappedHourly` over the region's own price (`location_cost`), the plan's `bandwidth` as included traffic out, and $0.01/GB past it, Vultr's published overage rate.
+    - **The address:** read from Vultr's metadata service in cloud-init, rather than reserving one first ($3/month each). `createNode` waits up to two minutes for it so the node shows it from the start.
+    - **Mesh:** a `tramline-mesh` firewall group allowing only UDP 51820 in. An instance has one group, so `setEdge` moves an edge node to `tramline-edge` (UDP 51820, TCP 80 and 443) and back.
+    - **Safety:** only tagged instances are listed or deleted; a group counts as Tramline's only with its name and a rule noted `tramline`; a failed create deletes its instance. No `resizeDisk`: a Vultr disk comes with its plan.
   - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.
   - **DigitalOcean** from $4/month (API v2, bearer token; sizes from `GET /v2/sizes` with hourly and monthly prices).
   - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
