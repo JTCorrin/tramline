@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { AdapterError, defineAdapter, type NodeSpec, type ProviderNode } from './contract';
+import {
+	AdapterError,
+	defineAdapter,
+	type NodeSpec,
+	type Offer,
+	type ProviderNode
+} from './contract';
 
 /** The token the fake adapter accepts. */
 export const FAKE_TOKEN = 'fake-token';
@@ -14,10 +20,14 @@ const credentials = z.object({
  * its state. `onCreate` can play the part of the machine booting and
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
  * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
- * `resizeDisk` call; machines start with 40 GB disks (`disks`).
+ * `resizeDisk` call; machines start with 40 GB disks (`disks`). `extraOffers`
+ * are sizes it offers in fake-1 besides Small and GPU.
  */
 export function fakeAdapter(
-	options: { onCreate?: (spec: NodeSpec, node: ProviderNode) => void } = {}
+	options: {
+		onCreate?: (spec: NodeSpec, node: ProviderNode) => void;
+		extraOffers?: Omit<Offer, 'region'>[];
+	} = {}
 ) {
 	const machines = new Map<string, ProviderNode & { spec: NodeSpec }>();
 	const edges = new Set<string>();
@@ -81,7 +91,8 @@ export function fakeAdapter(
 					hourly: 0.8,
 					spotHourly: null,
 					egressPerGb: 0.01
-				}
+				},
+				...(options.extraOffers ?? []).map((o) => ({ ...o, region }))
 			];
 		},
 		async createNode(creds, spec) {

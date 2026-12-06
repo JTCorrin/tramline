@@ -7,7 +7,7 @@
 	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
-	import { formatMemory } from '#lib/offers.js';
+	import { dearestHourly, formatMemory, sizeNames } from '#lib/offers.js';
 	import type { NodePool, UpdateNodePool } from '@tramline/contracts';
 
 	let {
@@ -34,7 +34,8 @@
 		const max = perMonth(h, machines);
 		if (max === null) return `up to ${machines} machine${machines === 1 ? '' : 's'}`;
 		const limit = cap !== null && cap < max ? ` (capped at ${money(cap)})` : '';
-		return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month${limit}`;
+		const dearest = pool.sizes.length > 1 ? ' if all are its dearest size' : '';
+		return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month${dearest}${limit}`;
 	}
 
 	async function change(input: UpdateNodePool) {
@@ -48,7 +49,7 @@
 			costlier &&
 			!(await confirmAction({
 				title: `Raise limit for ${pool.name}?`,
-				description: `${pool.name} can now grow to ${costLine(max, pool.offer.hourly, cap)}.`,
+				description: `${pool.name} can now grow to ${costLine(max, dearestHourly(pool.sizes), cap)}.`,
 				confirmLabel: 'Update limit'
 			}))
 		) {
@@ -98,7 +99,9 @@
 <div class="space-y-4 overflow-y-auto p-4 text-sm" data-testid="pool-inspector">
 	<div class="flex flex-wrap items-center gap-2">
 		<span class="text-xs text-muted-foreground">
-			{pool.account.name} · {pool.region} · {describe(pool.offer)}
+			{pool.account.name} · {pool.region} · {pool.sizes.length > 1
+				? sizeNames(pool.sizes)
+				: describe(pool.offer)}
 		</span>
 		{#if pool.spot}<Badge variant="outline">Spot</Badge>{/if}
 		{#if pool.removing}<Badge variant="secondary">Removing</Badge>{/if}
@@ -116,7 +119,9 @@
 				: pool.orphaned
 					? 'Its environment was deleted, so it takes no new work and shrinks to nothing'
 					: 'For every environment'}
-			{#if pool.nodes.length}· {pool.nodes.map((n) => n.name).join(', ')}{/if}
+			{#if pool.nodes.length}· {pool.nodes
+					.map((n) => (pool.sizes.length > 1 && n.size ? `${n.name} (${n.size})` : n.name))
+					.join(', ')}{/if}
 		</div>
 	</div>
 

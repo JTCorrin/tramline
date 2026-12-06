@@ -10,7 +10,8 @@
 	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
-	import { defaultOffer, formatMemory, tooSmall } from '#lib/offers.js';
+	import PoolSizesField from '#lib/components/nodes/pool-sizes-field.svelte';
+	import { dearestHourly, defaultOffer, formatMemory, sizeNames } from '#lib/offers.js';
 	import { startPolling } from '#lib/poll.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import type {
@@ -41,6 +42,7 @@
 	let region = $state('');
 	let offers = $state<AdapterOffer[]>([]);
 	let offer = $state('');
+	let extra = $state<string[]>([]);
 	let scope = $state(ALL);
 	let minNodes = $state(0);
 	let maxNodes = $state(3);
@@ -49,11 +51,18 @@
 	let spot = $state(false);
 	let envs = $state<{ id: string; label: string }[]>([]);
 
-	const chosen = $derived(offers.find((o) => o.id === offer));
-	// spot only where the size has a spot price (so its provider makes spot machines)
-	const spotOffered = $derived(chosen?.spotHourly != null);
+	const sizes = $derived(
+		[offer, ...extra].map((id) => offers.find((o) => o.id === id)).filter((o) => !!o)
+	);
+	// spot only where every size has a spot price (so its provider makes spot machines)
+	const spotOffered = $derived(!!sizes.length && sizes.every((o) => o.spotHourly != null));
 	const useSpot = $derived(spot && spotOffered);
-	const hourly = $derived((useSpot ? chosen?.spotHourly : chosen?.hourly) ?? null);
+	// what a machine of its dearest size costs: the most it can pay
+	const hourly = $derived(
+		sizes.length
+			? dearestHourly(sizes.map((o) => ({ hourly: useSpot ? o.spotHourly : o.hourly })))
+			: null
+	);
 	const money = (n: number) => `$${n.toFixed(2)}`;
 	const perMonth = (hourly: number | null, machines: number) =>
 		hourly === null ? null : hourly * HOURS_PER_MONTH * machines;
@@ -104,6 +113,7 @@
 		offers = [];
 		region = '';
 		offer = '';
+		extra = [];
 		try {
 			regions = await api().adapters.regions(value);
 			if (regions[0]) await chooseRegion(regions[0].id);
@@ -115,6 +125,7 @@
 	async function chooseRegion(value: string) {
 		region = value;
 		offer = '';
+		extra = [];
 		try {
 			offers = await api().adapters.offers(account, value);
 			offer = defaultOffer(offers);
@@ -124,11 +135,11 @@
 	}
 
 	/** What a pool can cost at its maximum, to confirm before it can grow to it. */
-	function costLine(machines: number, hourly: number | null, cap: number | null) {
+	function costLine(machines: number, hourly: number | null, cap: number | null, several = false) {
 		const max = perMonth(hourly, machines);
 		if (max === null) return `up to ${machines} machine${machines === 1 ? '' : 's'}`;
 		const limit = cap !== null && cap < max ? ` (capped at ${money(cap)})` : '';
-		return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month${limit}`;
+		return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month${several ? ' if all are its dearest size' : ''}${limit}`;
 	}
 
 	async function create(event: SubmitEvent) {
@@ -138,7 +149,7 @@
 			maxNodes > 0 &&
 			!(await confirmAction({
 				title: `Create pool ${name.trim()}?`,
-				description: `Tramline will create and destroy ${useSpot ? 'spot machines' : 'machines'} on ${accounts.find((a) => a.id === account)?.name} by itself: ${costLine(maxNodes, hourly, cap)}${useSpot ? ' at today’s spot price' : ''}.`,
+				description: `Tramline will create and destroy ${useSpot ? 'spot machines' : 'machines'} on ${accounts.find((a) => a.id === account)?.name} by itself: ${costLine(maxNodes, hourly, cap, sizes.length > 1)}${useSpot ? ' at today’s spot price' : ''}.`,
 				confirmLabel: 'Create pool'
 			}))
 		)
@@ -149,7 +160,7 @@
 				name: name.trim(),
 				account,
 				region,
-				offer,
+				...(extra.length ? { offers: [offer, ...extra] } : { offer }),
 				environmentId: scope === ALL ? null : scope,
 				minNodes,
 				maxNodes,
@@ -160,6 +171,7 @@
 			pools = [...pools, pool];
 			adding = false;
 			name = '';
+			extra = [];
 			toast.success(`Created ${pool.name}`);
 		} catch (error) {
 			reportError(error);
@@ -179,7 +191,7 @@
 			costlier &&
 			!(await confirmAction({
 				title: `Raise limit for ${pool.name}?`,
-				description: `${pool.name} can now grow to ${costLine(max, pool.offer.hourly, cap)}.`,
+				description: `${pool.name} can now grow to ${costLine(max, dearestHourly(pool.sizes), cap, pool.sizes.length > 1)}.`,
 				confirmLabel: 'Update limit'
 			}))
 		) {
@@ -235,8 +247,8 @@
 		<Card.Title>Node pools</Card.Title>
 		<Card.Description>
 			Machines Tramline adds by itself when a deployment has nowhere to run, and destroys once
-			they've been idle. Each pool uses one account, region and size, between a minimum and a
-			maximum.
+			they've been idle. Each pool uses one account and region, and one or more sizes, between a
+			minimum and a maximum.
 		</Card.Description>
 	</Card.Header>
 	<Card.Content class="space-y-4">
@@ -247,7 +259,9 @@
 						<div class="flex flex-wrap items-center gap-2">
 							<span class="font-medium">{pool.name}</span>
 							<span class="text-xs text-muted-foreground">
-								{pool.account.name} · {pool.region} · {describe(pool.offer)}
+								{pool.account.name} · {pool.region} · {pool.sizes.length > 1
+									? sizeNames(pool.sizes)
+									: describe(pool.offer)}
 							</span>
 							{#if pool.spot}<Badge variant="outline">Spot</Badge>{/if}
 							{#if pool.removing}<Badge variant="secondary">Removing</Badge>{/if}
@@ -265,7 +279,9 @@
 								: pool.orphaned
 									? 'Its environment was deleted, so it takes no new work and shrinks to nothing'
 									: 'For every environment'}
-							{#if pool.nodes.length}· {pool.nodes.map((n) => n.name).join(', ')}{/if}
+							{#if pool.nodes.length}· {pool.nodes
+									.map((n) => (pool.sizes.length > 1 && n.size ? `${n.name} (${n.size})` : n.name))
+									.join(', ')}{/if}
 						</div>
 						{#if pool.error}
 							<p class="mt-1 text-xs text-red-400" data-testid="pool-error">
@@ -371,28 +387,7 @@
 						</Select.Root>
 					</Field.Field>
 				</div>
-				<Field.Field>
-					<Field.Label for="pool-size">Size</Field.Label>
-					<Select.Root type="single" value={offer} onValueChange={(value) => (offer = value)}>
-						<Select.Trigger id="pool-size" class="w-full" aria-label="Size"
-							>{chosen
-								? describe(chosen)
-								: offers.length
-									? 'Choose…'
-									: 'No sizes here'}</Select.Trigger
-						>
-						<Select.Content>
-							{#each offers as option (option.id)}
-								<Select.Item value={option.id}>{describe(option)}</Select.Item>
-							{/each}
-						</Select.Content>
-					</Select.Root>
-					{#if tooSmall(chosen)}
-						<Field.Description class="text-amber-600 dark:text-amber-400" data-testid="too-small"
-							>{tooSmall(chosen)}</Field.Description
-						>
-					{/if}
-				</Field.Field>
+				<PoolSizesField id="pool-size" {offers} bind:offer bind:extra />
 				{#if spotOffered}
 					<Field.Field>
 						<label class="flex items-center gap-2 text-sm">

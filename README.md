@@ -525,7 +525,7 @@ More: [docs/adapters/lambda.md](docs/adapters/lambda.md)
 
 ## Grow and shrink automatically
 
-On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. When a deployment has nowhere to run, the pool creates a machine for it; once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
+On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. **Add a size** gives it up to five: when a deployment has nowhere to run, the pool creates a machine of the cheapest size that fits it, so small services get small machines and a big one still gets room. Once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
 
 ## Compare where to run something
 
