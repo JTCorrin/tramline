@@ -1,4 +1,5 @@
-import type { AdapterOffer, Placement, PlacementRequest } from '@tramline/contracts';
+import type { Offer } from '@tramline/adapter-sdk';
+import type { Placement, PlacementRequest } from '@tramline/contracts';
 import { PlacementRequest as PlacementSchema } from '@tramline/contracts';
 import { and, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Secrets } from '../crypto';
@@ -10,6 +11,7 @@ import { list as listNodes } from '../domain/nodes';
 import { HOURS_PER_MONTH } from './costs';
 import { requireInstallAdmin } from '../domain/admins';
 import { gpuMatches, offerFits } from '../nodes/gpus';
+import { usableMemoryMb } from '../nodes/overhead';
 
 /** Prices are refreshed this often. */
 export const PRICE_TTL_MS = 24 * 3600_000;
@@ -39,7 +41,7 @@ export async function refreshRegion(
 				set: { triedAt: now, error, ...(error ? {} : { fetchedAt: now }) }
 			})
 			.run();
-	let offers: AdapterOffer[];
+	let offers: Offer[];
 	try {
 		const { adapter, creds } = connect({ secrets }, account);
 		offers = await call(account, () => adapter.listOffers(creds, region));
@@ -66,6 +68,7 @@ export async function refreshRegion(
 					hourly: o.hourly,
 					spotHourly: o.spotHourly,
 					egressPerGb: o.egressPerGb,
+					includedEgressGb: o.includedEgressGb ?? null,
 					fetchedAt: now
 				})
 				.onConflictDoNothing()
@@ -245,7 +248,7 @@ export async function placement(
 			(o) =>
 				accounts.has(o.accountId) &&
 				o.vcpus >= req.vcpus &&
-				o.memoryMb >= req.memoryMb &&
+				usableMemoryMb(o.memoryMb) >= req.memoryMb &&
 				(!req.arch || o.arch === req.arch) &&
 				offerFits(o.gpu, req.gpus)
 		)
@@ -253,8 +256,8 @@ export async function placement(
 			const account = accounts.get(o.accountId)!;
 			const spot = req.spot && o.spotHourly !== null;
 			const hourly = spot ? o.spotHourly : o.hourly;
-			const egress =
-				req.egressGb === 0 ? 0 : o.egressPerGb === null ? null : req.egressGb * o.egressPerGb;
+			const billed = Math.max(0, req.egressGb - (o.includedEgressGb ?? 0));
+			const egress = billed === 0 ? 0 : o.egressPerGb === null ? null : billed * o.egressPerGb;
 			return {
 				account: { id: account.id, name: account.name, adapter: account.adapter },
 				offer: {
@@ -268,7 +271,8 @@ export async function placement(
 					gpu: o.gpu,
 					hourly: o.hourly,
 					spotHourly: o.spotHourly,
-					egressPerGb: o.egressPerGb
+					egressPerGb: o.egressPerGb,
+					includedEgressGb: o.includedEgressGb
 				},
 				hourly,
 				monthly:
