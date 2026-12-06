@@ -14,6 +14,7 @@ COPY packages/mcp/package.json packages/mcp/
 COPY packages/adapter-sdk/package.json packages/adapter-sdk/
 COPY packages/adapters/aws/package.json packages/adapters/aws/
 COPY packages/adapters/azure/package.json packages/adapters/azure/
+COPY packages/adapters/digitalocean/package.json packages/adapters/digitalocean/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
 COPY packages/adapters/hetzner/package.json packages/adapters/hetzner/
 COPY packages/adapters/lambda/package.json packages/adapters/lambda/
