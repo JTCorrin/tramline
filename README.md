@@ -523,6 +523,51 @@ More: [docs/adapters/lambda.md](docs/adapters/lambda.md)
 
 </details>
 
+<details>
+<summary><strong>Linode (Akamai Cloud)</strong>: budget VPSes in the Americas, Europe and Asia-Pacific (about 5 minutes)</summary>
+
+<br>
+
+**You need:** a Linode account with a payment method. There's no free tier, but a Nanode (1 vCPU, 1 GB) costs $5 a month, billed by the hour, with 1 TB of traffic out included.
+
+**1. Create a token.** In [Cloud Manager](https://cloud.linode.com/), open your profile menu (top right) → **API Tokens** → **Create a Personal Access Token**. Name it `tramline`, pick an expiry, set **Linodes** and **Firewalls** to **Read/Write** and everything else to **No Access**, then **Create Token** and copy it. It's shown once.
+
+**2. Let the Linodes reach Tramline.** Linodes join over the internet, so they need a public address for Tramline. Pick the one that fits:
+
+- **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
+  1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
+  3. Choose a subdomain (e.g. `tramline`) and your domain.
+  4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
+  5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
+
+  _I'll run it myself_ also works, but the command it shows has to keep running, e.g. as a service. If it stops, new machines can't join.
+
+- **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
+
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Linode**, and paste the token.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Linode provider group on the canvas, name it, pick a region such as **us-east (Newark, NJ)** and a size such as **Nanode 1GB**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+The node shows _Waiting to enroll_ for a few minutes while the Linode boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In Cloud Manager it appears under **Linodes** with the tag `tramline`, behind the Cloud Firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Its root password is random, never kept, and locked, and password sign-in over SSH is off.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Linode, and billing stops. The firewalls `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the personal access token":_ copy the whole token again, or create a new one; check it hasn't expired.
+- _"needs Read/Write for Linodes and Firewalls":_ create a token with both scopes, and edit the account.
+- _"needs configuration-profile interfaces":_ under **Account → Settings**, let new Linodes use configuration-profile interfaces, not only Linode interfaces.
+- _A region is missing:_ only regions with the Metadata service (which cloud-init needs) and Cloud Firewalls are listed.
+
+More: [docs/adapters/linode.md](docs/adapters/linode.md)
+
+</details>
+
 ## Grow and shrink automatically
 
 On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. When a deployment has nowhere to run, the pool creates a machine for it; once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
