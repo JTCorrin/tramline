@@ -66,6 +66,7 @@
 		"@modelcontextprotocol/sdk": "1.32.2",
 		"@tramline/adapter-aws": "workspace:*",
 		"@tramline/adapter-azure": "workspace:*",
+		"@tramline/adapter-digitalocean": "workspace:*",
 		"@tramline/adapter-gcp": "workspace:*",
 		"@tramline/adapter-hetzner": "workspace:*",
 		"@tramline/adapter-lambda": "workspace:*",

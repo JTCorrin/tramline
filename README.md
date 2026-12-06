@@ -477,6 +477,38 @@ More: [docs/adapters/hetzner.md](docs/adapters/hetzner.md)
 </details>
 
 <details>
+<summary><strong>DigitalOcean</strong>: Droplets in the Americas, Europe, Asia and Australia (about 5 minutes)</summary>
+
+<br>
+
+**You need:** a DigitalOcean account. There's no free tier, but the smallest Droplet costs $4 a month, billed by the second.
+
+**1. Create a token.** In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **API → Tokens → Generate New Token**. Name it `tramline`, and choose **Full Access** (or the custom scopes listed in the guide below). Copy the token. It's shown once.
+
+**2. Let the Droplets reach Tramline.** Droplets join over the internet, so they need a public address for Tramline: a Cloudflare tunnel (**Public Access Tunnel** on **Nodes**) when Tramline runs at home, or `TRAMLINE_AGENT_URL` when it already has a public HTTPS address. The Hetzner Cloud steps above walk through both.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **DigitalOcean**, and paste the token. **Image** can stay as Ubuntu 24.04.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your DigitalOcean provider group on the canvas, name it, pick a region such as **nyc3 (New York 3)** and a size such as **s-1vcpu-1gb**, then **Create machine**.
+
+**Create machine** takes about a minute while DigitalOcean creates the Droplet. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. In the control panel it appears under **Droplets** with the tag `tramline`, behind the cloud firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Droplet. The firewall `tramline-mesh`, the tag and the SSH key `tramline-no-login` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API token":_ copy the whole token again; it may also have expired. Generate a new one and edit the account.
+- _"The token may be read-only or missing a scope":_ generate a token with **Full Access** or every scope in the guide, and edit the account.
+- _"reached its DigitalOcean Droplet limit":_ new accounts can run only a few Droplets. Remove one, or ask DigitalOcean to raise the limit.
+- _"isn't available in this region right now":_ pick another size or region.
+
+More: [docs/adapters/digitalocean.md](docs/adapters/digitalocean.md)
+
+</details>
+
+<details>
 <summary><strong>Lambda</strong>: GPU instances (about 10 minutes)</summary>
 
 <br>

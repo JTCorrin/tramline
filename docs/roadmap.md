@@ -786,7 +786,14 @@ What a hostile workload tries, from a published account of one on another platfo
 - **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
   - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
   - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.
-  - **DigitalOcean** from $4/month (API v2, bearer token; sizes from `GET /v2/sizes` with hourly and monthly prices).
+  - **DigitalOcean** from $4/month (`@tramline/adapter-digitalocean`, guide in `docs/adapters/digitalocean.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token (Full Access, or the custom scopes in the guide), sent as a bearer token with plain `fetch`, with no DigitalOcean SDK.
+    - **Machines:** Ubuntu 24.04 Droplets with cloud-init user data, the `tramline` tag, public IPv4, no IPv6, no web console agent, and a throwaway SSH key so DigitalOcean emails no root password. Sizes: each region's available x86 sizes up to 16 vCPUs; GPU Droplets are left out.
+    - **Prices:** the hourly price or the monthly cap ÷ 730, whichever is lower; the size's included transfer (1 TB = 1,000 GiB, counted as 1,000 GB), and $0.01/GiB past it. Transfer is pooled across an account's Droplets, so the per-machine figure is conservative.
+    - **The address:** the Droplet's own public IPv4, read from the metadata service by cloud-init. No reserved IP: it can only be assigned once the Droplet runs, and replies to traffic on it leave from the Droplet's own address.
+    - **Mesh:** one `tramline-mesh` cloud firewall per account, allowing only UDP 51820 in, applied by tag. Edge nodes are added by ID to `tramline-edge`, for TCP 80 and 443.
+    - **Safety:** only tagged Droplets are listed or deleted; firewalls and the SSH key have no labels, so it only uses ones whose contents match what it makes; a failed create removes the Droplet.
+    - **Not supported:** growing a disk (DigitalOcean only grows one by moving the Droplet to a bigger size, powered off, for good) and spot machines.
   - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
   - **What to check for each:**
     - These providers bill hourly up to a monthly cap, so a size's hourly price is its monthly price ÷ 730 when that's lower.
