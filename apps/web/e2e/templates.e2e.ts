@@ -62,3 +62,65 @@ test('an empty canvas offers templates, and the palette lists them by name', asy
 	await expect(node(page, 'uptime-kuma')).toContainText('staged');
 	await expect(page.getByTestId('changes-bar')).toContainText('Apply 1 change');
 });
+
+test("an organization's own templates: in a section of their own, installed, saved from an environment, deleted", async ({
+	page
+}) => {
+	await signUp(page);
+	const saved = await page.request.post('/api/v1/templates', {
+		data: {
+			id: 'whoami-stack',
+			version: 1,
+			name: 'Whoami stack',
+			tagline: 'Our echo service',
+			description: 'Saved by the e2e test.',
+			icon: 'layout-template',
+			services: [
+				{
+					key: 'whoami',
+					name: 'whoami',
+					image: `traefik/whoami@sha256:${'c'.repeat(64)}`,
+					config: { networking: { port: 80 } }
+				}
+			]
+		}
+	});
+	expect(saved.status()).toBe(201);
+
+	await createProject(page, 'Echo');
+	await page
+		.getByTestId('empty-canvas')
+		.getByRole('button', { name: 'Start from a template' })
+		.click();
+	const dialog = page.getByTestId('template-dialog');
+	await expect(dialog.getByTestId('template-gallery')).not.toContainText('Whoami stack');
+	const own = dialog.getByTestId('organization-templates');
+	await expect(dialog).toContainText("Your organization's");
+	await own.getByTestId('template-card').filter({ hasText: 'Whoami stack' }).click();
+	await dialog.getByRole('button', { name: 'Add to canvas' }).click();
+	await dialog.getByRole('button', { name: 'Done' }).click();
+	await expect(node(page, 'whoami')).toContainText('staged');
+
+	// saved again as a template of this project's own: its image is pinned already, so it can go
+	await page.getByTestId('environment-switcher').click();
+	await page.getByRole('menuitem', { name: 'Save as template…' }).click();
+	const save = page.getByTestId('save-template');
+	await expect(save.getByLabel('Name')).toHaveValue('Echo');
+	await expect(save.getByLabel('Id')).toHaveValue('echo');
+	await save.getByLabel('Tagline').fill('The echo service, again');
+	await save.getByRole('button', { name: 'Save template' }).click();
+	await expect(save).toContainText('Echo is saved');
+	await expect(save).toContainText('1 service runs the image it last ran here');
+	await expect(save.getByRole('link', { name: 'tramline.json' })).toBeVisible();
+	await save.getByRole('button', { name: 'Done' }).click();
+
+	// deleting one takes it out of the gallery; what it added stays
+	await page.keyboard.press('ControlOrMeta+k');
+	await page.getByRole('option', { name: /Whoami stack/ }).click();
+	await dialog.getByRole('button', { name: 'Delete template' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete template' }).click();
+	await expect(own.getByTestId('template-card')).toHaveCount(1);
+	await expect(own).toContainText('The echo service, again');
+	await page.keyboard.press('Escape');
+	await expect(node(page, 'whoami')).toBeVisible();
+});

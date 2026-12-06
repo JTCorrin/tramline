@@ -11,11 +11,14 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
 	import LayersIcon from '@lucide/svelte/icons/layers';
+	import LayoutTemplateIcon from '@lucide/svelte/icons/layout-template';
 	import PlusIcon from '@lucide/svelte/icons/plus';
+	import SaveTemplateDialog from '#lib/components/templates/save-template-dialog.svelte';
 
 	let { workspace }: { workspace: Workspace } = $props();
 
 	let creating = $state(false);
+	let savingTemplate = $state(false);
 	let name = $state('');
 	/** An environment to duplicate, or '' to start fresh. */
 	let copyFrom = $state('');
@@ -61,6 +64,9 @@
 		<DropdownMenu.Item onSelect={() => (creating = true)}>
 			<PlusIcon /> New environment
 		</DropdownMenu.Item>
+		<DropdownMenu.Item onSelect={() => (savingTemplate = true)}>
+			<LayoutTemplateIcon /> Save as template…
+		</DropdownMenu.Item>
 	</DropdownMenu.Content>
 </DropdownMenu.Root>
 
@@ -103,3 +109,10 @@
 		</form>
 	</Dialog.Content>
 </Dialog.Root>
+
+<SaveTemplateDialog
+	bind:open={savingTemplate}
+	environmentId={workspace.environmentId}
+	environmentName={workspace.environment.name}
+	projectName={workspace.project.name}
+/>

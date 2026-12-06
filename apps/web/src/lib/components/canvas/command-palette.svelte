@@ -25,10 +25,11 @@
 		onselect: (serviceId: string) => void;
 	} = $props();
 
-	// the gallery's templates, listed here so one can be picked by name
+	// the gallery's templates and the organization's own, listed here so one can be picked by
+	// name; fetched on each opening, as the organization's change
 	let templates = $state<TemplateSummary[]>([]);
 	$effect(() => {
-		if (!open || templates.length) return;
+		if (!open) return;
 		api()
 			.templates.list()
 			.then(
