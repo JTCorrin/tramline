@@ -712,7 +712,7 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Mesh:** Lambda's firewall rules are one account-wide list, replaced on every write, so Tramline reads it, adds a UDP 51820 rule if none covers it, and writes back every rule it had. A node offers its interface's address as its mesh endpoint only when that port is open and the address is public. No edge nodes: the firewall can't open TCP 80 and 443 to one machine.
   - **Safety:** instances carry the tag `tramline=node`, and only those (or ones launched with only the throwaway key) are listed or terminated.
   - **Later:** per-instance firewall rulesets (attached at launch) could scope the mesh rule to Tramline's nodes and allow edge nodes; Lambda's docs don't yet say how they combine with the account-wide rules.
-- **Spending guardrails** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool, idle shutdown, and opt-in spot for training and batch jobs with checkpoints to a volume or bucket.
+- **Spending guardrails ✅** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool and idle shutdown come with every pool (7c), and opt-in spot with Phase 8. Checkpoints for training and batch jobs wait for Phase 8.7's buckets.
 - **Later:** providers that run the container for you (RunPod pods and serverless, Modal, Vast.ai containers) can't run the agent, so they need a different "runtime adapter" contract. That waits until after Phase 8.
 
 **Exit (7):** add a GCP/Azure account → deploy a service with no capacity available → a VM is provisioned, the service runs on it, and removing the pool cleans up the VM. A service asking for one GPU lands on a Lambda (or other GPU) node and sees the GPU with `nvidia-smi`.
@@ -821,10 +821,11 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - On a canvas: **Template…** in the right-click menu, each template by name in ⌘K, and **Start from a template** on an empty canvas.
     - The dialog shows the services (which ones are public or have a volume), what they reserve, the questions, and **Add to canvas** or **Deploy**, warning when deploying also sends other staged changes.
   - **API and MCP:** `GET /templates`, `POST /projects/:id/templates`, and the `list_templates` and `add_template` tools.
-  - **In the gallery:** Supabase, n8n (with its own Postgres) and Uptime Kuma.
+  - **In the gallery:** Supabase, Convex (with an admin key issued without SSH), n8n (with its own Postgres) and Uptime Kuma.
+  - **Start order ✅:** a service lists the ones it starts after (`deploy.dependsOn`). It's placed once they're online, and one that crash-loops while they finish starting gets a grace period rather than counting as failed.
+  - **Private dashboards ✅** (#77): a service with a port and no public domain, like Supabase's Studio, has an **Open** button. It gets an address of its own (through the tunnel, or under the base domain), and the edge lets in only people still in the organization, each with a key of their own for 12 hours.
+  - **Pre-deploy command ✅** (#78): runs once, before a deploy's replicas start, e.g. migrations.
   - **Not yet:**
-    - a sign-in-gated route to Studio and other private dashboards;
-    - start order: services that need the database restart until it's ready;
     - Mailcow and the AI sandbox;
     - organization-private templates and exporting an environment as one.
 - **Supabase ✅** (not yet deployed end to end; that's the exit test):
@@ -836,12 +837,13 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - Realtime's keys and pg-meta's key;
     - Storage's S3 keys;
     - a seed for pgsodium's root key, which the database writes on each start, so Vault secrets survive a new container.
-  - **Left out:** imgproxy, Logflare and Vector, Supavisor and Edge Functions.
+  - **Edge Functions ✅** (#76): the functions runtime, behind Kong.
+  - **Left out:** imgproxy, Logflare and Vector, and Supavisor.
 - **Supabase (as planned):**
   - **The stack:** Postgres, Auth (GoTrue), the REST API (PostgREST), Realtime, Storage, the meta API and Studio, behind its Kong gateway.
   - **Generated values:** the JWT secret, and anon and service-role keys signed with it.
   - **Reaching it:** one public domain on the gateway, and Postgres through the TLS-only TCP proxy for outside tools.
-  - **Security:** Studio has no login of its own, so it is never given a public domain. It stays private, reachable through Tramline itself (a sign-in-gated route, or a port-forward from the CLI).
+  - **Security:** Studio has no login of its own, so it is never given a public domain. It stays private, reachable through Tramline itself (**Open**, signed in, as above).
   - **Backups:** the Postgres volume is backed up like any database.
 - **Mailcow second:** a full mail server ([mailcow-dockerized](https://github.com/mailcow/mailcow-dockerized)). It needs things no other template does, so it shows what the format and the nodes are missing:
   - **The stack:** Postfix, Dovecot, Rspamd, SOGo webmail, MariaDB, Redis, Unbound, ClamAV (optional, it wants about 1.5 GB of memory), and the admin UI behind Tramline's ingress.
