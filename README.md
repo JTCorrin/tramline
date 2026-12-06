@@ -546,7 +546,7 @@ Spot machines (GCP Spot VMs, Azure Spot VMs, AWS spot instances) cost much less,
 1. In a service's **Settings → Deploy**, turn on **Spot machines** for services that can stop and start elsewhere: web servers, workers, anything without a volume. Services with a volume never run on spot machines.
 2. On **Nodes**, create a node pool and turn on **Spot machines**. It's priced and capped at the spot price.
 
-A spot pool's machines take only services that allow spot, and services that allow spot use spot machines first. When a provider takes a machine back, Tramline notices within a couple of minutes. It moves the machine's services to other nodes, the pool adds a replacement, and the old node is removed once it's empty. **Create node** in **Where should this run?** also makes a spot machine when you compared spot prices.
+A spot pool's machines take only services that allow spot, and services that allow spot use spot machines first. When a provider takes a machine back, Tramline moves its services as soon as the provider gives notice (two minutes ahead on AWS, about 30 seconds on Google Cloud and Azure), or within a couple of minutes of it going quiet otherwise. It moves the machine's services to other nodes, the pool adds a replacement, and the old node is removed once it's empty. **Create node** in **Where should this run?** also makes a spot machine when you compared spot prices.
 
 ## Run on GPUs
 

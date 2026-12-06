@@ -780,9 +780,10 @@ What a hostile workload tries, from a published account of one on another platfo
     - A spot machine offline for 90 seconds is looked up at its provider. If it's gone (or stopped), the node is marked as taken back and costs nothing from then on.
     - Its services move elsewhere, as when draining. Its pool stops counting it and grows a replacement in the same pass.
     - The node is removed once nothing is left on it.
-  - **Not yet:**
-    - reading the provider's interruption notice to move work before the machine goes;
-    - checkpoints for training and batch jobs.
+  - **Notices ✅** (unit-tested against fake metadata services; not yet run on a real provider): the work moves before the machine goes.
+    - **Watching:** each adapter says how its spot machines hear (`capabilities.spotNotice`): AWS's IMDSv2 `spot/instance-action` (two minutes' notice), GCP's `instance/preempted` (about 30 seconds) or Azure's Scheduled Events `Preempt` (at least 30 seconds). On a spot machine, the agent runs a spot watcher (its own image, host network, no capabilities, nothing mounted) that asks every 5 seconds.
+    - **Acting on it:** the agent reports the notice, and the node is taken back at once: it costs nothing from then on, its work moves as when draining while it still runs, and its pool grows a replacement in the next pass. The 90-second offline check stays, for machines that go without notice or with an older agent.
+  - **Not yet:** checkpoints for training and batch jobs (with Phase 8.7's buckets).
 - **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
   - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
   - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.

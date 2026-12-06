@@ -7,7 +7,9 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { registerAdapter } from '../adapters/registry';
 import { deployment, joinToken, node } from '../db/schema';
+import { buildDesiredState } from '../nodes/desired';
 import { reconcile } from '../nodes/reconciler';
+import { noticeSpot } from '../nodes/spot-notice';
 import { containerName } from '../nodes/names';
 import { ensureLocalNode, join, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
@@ -28,6 +30,8 @@ type Creds = Parameters<typeof fake.adapter.validate>[0];
 registerAdapter({
 	...fake.adapter,
 	meta: { ...fake.adapter.meta, id: 'fake-pools' },
+	// its spot machines hear they're going the way AWS's do
+	capabilities: { ...fake.adapter.capabilities, spotNotice: 'aws-imds' },
 	listOffers: (creds: Creds, region: string) => fake.adapter.listOffers(creds, region),
 	listNodes: (creds: Creds) => fake.adapter.listNodes(creds),
 	getNode: (creds: Creds, id: string) => fake.adapter.getNode(creds, id),
@@ -427,6 +431,71 @@ describe('spot pools', () => {
 		await scale(ctx, at + 60_000);
 		expect(ctx.db.select().from(node).where(eq(node.id, machine.id)).get()).toBeUndefined();
 		expect(pools.list(ctx)[0]!.id).toBe(pool.id);
+	});
+
+	it('moves work off a spot machine as soon as its provider gives notice', async () => {
+		const { ctx, account, project, env, local } = setup();
+		await createPool(ctx, account.id, { spot: true, maxNodes: 2 });
+		const { svc, row } = deploy(ctx, project.id, env.id, {
+			deploy: { memoryMb: 2048, spot: true }
+		});
+		await scale(ctx, later(20));
+		// an agent that can watch for the notice
+		const joined = join(ctx.db, created[0]!.install.token, {
+			...hello(4096),
+			features: ['spot-notice']
+		});
+		recordReport(ctx.db, joined.nodeId, { containers: [], revision: null });
+		reconcile(ctx.db, ctx.settings);
+		const first = row();
+		expect(first.nodeId).toBe(joined.nodeId);
+
+		// the spot machine watches its metadata service the way its adapter says; others don't
+		expect(buildDesiredState(ctx.db, testSecrets, ctx.settings, joined.nodeId).spotNotice).toBe(
+			'aws-imds'
+		);
+		expect(
+			buildDesiredState(ctx.db, testSecrets, ctx.settings, local.id).spotNotice
+		).toBeUndefined();
+
+		// two minutes' warning: its work moves while it still runs, and the pool replaces it
+		const notice = {
+			action: 'terminate',
+			at: '2026-12-06T15:02:00.000Z',
+			seenAt: '2026-12-06T15:00:00.000Z'
+		};
+		expect(noticeSpot(ctx, joined.nodeId, notice)).toBe(true);
+		const machine = ctx.db.select().from(node).where(eq(node.id, joined.nodeId)).get()!;
+		expect(machine).toMatchObject({ cordoned: true, draining: true });
+		expect(machine.reclaimedAt).not.toBeNull();
+		expect(pools.list(ctx)[0]!.activity).toMatch(
+			/gave notice it's taking the spot machine back at 15:02:00 UTC; moving 1 deployment$/
+		);
+		const moved = ctx.db
+			.select()
+			.from(deployment)
+			.where(eq(deployment.serviceId, svc.id))
+			.all()
+			.find((d) => d.id !== first.id)!;
+		expect(moved.status).toBe('queued');
+		await scale(ctx, later(60));
+		expect(created).toHaveLength(2);
+		expect(pools.list(ctx)[0]!.nodes).toEqual([]);
+
+		// the notice comes with every report after; it's acted on once
+		expect(noticeSpot(ctx, joined.nodeId, notice)).toBe(false);
+		expect(noticeSpot(ctx, local.id, notice)).toBe(false);
+	});
+
+	it("doesn't ask an agent that can't watch for the notice", async () => {
+		const { ctx, account, project, env } = setup();
+		await createPool(ctx, account.id, { spot: true });
+		deploy(ctx, project.id, env.id, { deploy: { memoryMb: 2048, spot: true } });
+		await scale(ctx, later(20));
+		const machine = enroll(ctx, created[0]!);
+		expect(
+			buildDesiredState(ctx.db, testSecrets, ctx.settings, machine.id).spotNotice
+		).toBeUndefined();
 	});
 
 	it('needs a provider that makes spot machines and a spot price', async () => {

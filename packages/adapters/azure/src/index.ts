@@ -379,6 +379,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 
 	const capabilities = {
 		spot: true,
+		spotNotice: 'azure-scheduled-events' as const,
 		arch: ['amd64' as const],
 		autoProvision: true,
 		gpus: false,
