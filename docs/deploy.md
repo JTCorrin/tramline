@@ -19,7 +19,7 @@ The stack runs Tramline and the agent of its built-in `local` node, so a fresh i
 
 **Claiming the install:** until someone does, each deploy's log ends with a notice holding the setup token: sign up, open **Nodes**, and paste it. Only people who can see the repository's Actions can read it.
 
-## 2. Forgejo Actions setup (`https://forge.purecambo.org`)
+## 2. Forgejo Actions setup
 
 The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml) runs on your local `ubuntu-latest` Forgejo runners on every push to `main` (and via manual `workflow_dispatch`):
 
@@ -38,20 +38,20 @@ The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml)
 
 ### Optional Forgejo repository secrets / variables
 
-| Name                    | Type     | Default               | Description                                                                                                      |
-| ----------------------- | -------- | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DEPLOY_PORT`           | Variable | `22`                  | SSH port on the Proxmox VM                                                                                       |
-| `DEPLOY_DIR`            | Variable | `/opt/tramline`       | Directory containing `.env` and `docker-compose.yml`                                                             |
-| `DEPLOY_REGISTRY`       | Variable | _(SSH stream)_        | Optional registry prefix (e.g. `forge.purecambo.org/jtcorrin`) to push/pull instead of streaming images over SSH |
-| `DEPLOY_REGISTRY_USER`  | Secret   | `${{ github.actor }}` | Registry username when `DEPLOY_REGISTRY` is set                                                                  |
-| `DEPLOY_REGISTRY_TOKEN` | Secret   | `${{ github.token }}` | Registry token when `DEPLOY_REGISTRY` is set                                                                     |
+| Name                    | Type     | Default               | Description                                                                                                   |
+| ----------------------- | -------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `DEPLOY_PORT`           | Variable | `22`                  | SSH port on the Proxmox VM                                                                                    |
+| `DEPLOY_DIR`            | Variable | `/opt/tramline`       | Directory containing `.env` and `docker-compose.yml`                                                          |
+| `DEPLOY_REGISTRY`       | Variable | _(SSH stream)_        | Optional registry prefix (e.g. `forge.example.com/<owner>`) to push/pull instead of streaming images over SSH |
+| `DEPLOY_REGISTRY_USER`  | Secret   | `${{ github.actor }}` | Registry username when `DEPLOY_REGISTRY` is set                                                               |
+| `DEPLOY_REGISTRY_TOKEN` | Secret   | `${{ github.token }}` | Registry token when `DEPLOY_REGISTRY` is set                                                                  |
 
 ### Pushing to both GitHub and Forgejo
 
 Add Forgejo as a second remote (or mirror from GitHub in Forgejo):
 
 ```sh
-git remote add forge https://forge.purecambo.org/<owner>/tramline.git
+git remote add forge https://forge.example.com/<owner>/tramline.git
 git push origin main && git push forge main
 ```
 

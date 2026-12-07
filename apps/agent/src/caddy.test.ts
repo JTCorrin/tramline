@@ -98,7 +98,7 @@ describe('a private route', () => {
 	});
 
 	it('serves its own pages, then the service only for a request with a key', () => {
-		const routes = gatedRoutes({ keys: [KEY_A, KEY_B], signIn: 'http://192.168.5.150:3000' });
+		const routes = gatedRoutes({ keys: [KEY_A, KEY_B], signIn: 'http://192.0.2.10:3000' });
 		expect(routes.map((r) => r.handle[0]!.handler)).toEqual([
 			'static_response',
 			'reverse_proxy',
