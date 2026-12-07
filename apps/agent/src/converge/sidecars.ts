@@ -1,6 +1,7 @@
-import type { DesiredContainer, DesiredState } from '@tramline/contracts';
+import type { DesiredContainer, DesiredState, SpotNoticeProtocol } from '@tramline/contracts';
 import { LABELS, type ContainerRuntime, type ManagedContainer, type RunSpec } from '../runtime';
 import { hash } from '../spec';
+import { spotWatchName } from '../spotwatch';
 import { HOST_LOG_DIR, sshWatchName } from '../sshwatch';
 import type { Certificate } from '../tls';
 
@@ -150,6 +151,51 @@ export async function ensureSshWatch(
 		}
 	});
 	log(`started the SSH watcher ${name}`);
+}
+
+/**
+ * The spot watcher, on a spot machine: the agent's image in spotwatch mode,
+ * on the host's network so it reaches the metadata service, with nothing
+ * mounted, no capabilities and a read-only root.
+ */
+export async function ensureSpotWatch(
+	runtime: ContainerRuntime,
+	nodeId: string,
+	image: string | undefined,
+	protocol: SpotNoticeProtocol | null,
+	existing: ManagedContainer[],
+	log: (message: string) => void
+): Promise<void> {
+	const name = spotWatchName(nodeId);
+	const current = existing.find((c) => c.labels[LABELS.role] === 'spotwatch');
+	const label = image && protocol ? hash({ image, protocol, mode: 'spotwatch' }) : null;
+	if (current && current.labels[LABELS.spec] === label) return;
+	if (current) await runtime.remove(current.name);
+	if (!label) return;
+	if (!(await runtime.hasImage(image!))) await runtime.pull(image!);
+	await runtime.run({
+		name,
+		image: image!,
+		cmd: ['spotwatch', protocol!],
+		env: {},
+		network: 'host',
+		aliases: [],
+		restart: { name: 'always', maxRetries: 0 },
+		binds: [],
+		security: {
+			capabilities: [],
+			pidsLimit: 32,
+			memoryMb: 64,
+			readOnlyRootFilesystem: true
+		},
+		labels: {
+			[LABELS.managed]: 'true',
+			[LABELS.node]: nodeId,
+			[LABELS.role]: 'spotwatch',
+			[LABELS.spec]: label
+		}
+	});
+	log(`started the spot watcher ${name} (${protocol})`);
 }
 
 /**

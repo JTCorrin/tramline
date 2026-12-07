@@ -388,6 +388,7 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		credentials,
 		capabilities: {
 			spot: true,
+			spotNotice: 'gcp-metadata',
 			arch: ['amd64'],
 			autoProvision: true,
 			gpus: false,
