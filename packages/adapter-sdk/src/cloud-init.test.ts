@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cloudInit, ENROLL_ATTEMPTS } from './cloud-init';
+import { cloudInit, ENROLL_ATTEMPTS, enrollScript } from './cloud-init';
 
 describe('guest agent setup', () => {
 	it.each([0, 1])(
@@ -158,5 +158,22 @@ describe('enrolling', () => {
 		expect(calls).toHaveLength(ENROLL_ATTEMPTS - 1);
 		expect(calls.every((call) => call === 'sleep 15')).toBe(true);
 		expect(stderr).toContain(`couldn't enroll after ${ENROLL_ATTEMPTS} attempts`);
+	});
+});
+
+describe('enrollScript', () => {
+	it('is the script cloudInit writes out, for providers that take a shell script', () => {
+		const install = { url: 'https://tramline.test', token: 'join-token', publicAddress: 'echo 1' };
+		const script = enrollScript(install);
+		expect(script.startsWith('set -eu\n')).toBe(true);
+		expect(cloudInit(install)).toContain(
+			script
+				.split('\n')
+				.map((line) => `      ${line}`)
+				.join('\n')
+		);
+		expect(() => enrollScript({ url: 'https://tramline.test', token: 'a\nb' })).toThrow(
+			/line breaks/
+		);
 	});
 });

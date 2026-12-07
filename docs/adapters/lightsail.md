@@ -1,0 +1,110 @@
+# AWS Lightsail
+
+Tramline creates nodes as Lightsail instances: small machines at a fixed monthly price, with traffic included. Each instance boots Ubuntu, installs Docker, and enrolls itself through its launch script. Removing the node deletes the instance and its disk.
+
+You need three things: an AWS account, an IAM user's access key with the policy below, and a Tramline URL the instances can reach. It's the same kind of key as for EC2 ([aws.md](aws.md)), with a Lightsail policy instead; a key can have both.
+
+## 1. The account
+
+- **Regions:** Lightsail runs in fewer regions than EC2. Opt-in regions (Jakarta, say) only work once they're enabled under Account → AWS Regions; Tramline skips the ones the account can't use when it looks for its instances.
+- **Limits:** new accounts can only run a few Lightsail instances. AWS raises the limit on request.
+
+## 2. An access key
+
+1. Under IAM → Policies, create a policy from this JSON, e.g. `tramline-lightsail`:
+
+   ```json
+   {
+   	"Version": "2012-10-17",
+   	"Statement": [
+   		{
+   			"Sid": "Read",
+   			"Effect": "Allow",
+   			"Action": [
+   				"lightsail:GetRegions",
+   				"lightsail:GetBundles",
+   				"lightsail:GetBlueprints",
+   				"lightsail:GetInstance",
+   				"lightsail:GetInstances",
+   				"lightsail:GetKeyPair"
+   			],
+   			"Resource": "*"
+   		},
+   		{
+   			"Sid": "CreateOnlyTagged",
+   			"Effect": "Allow",
+   			"Action": "lightsail:CreateInstances",
+   			"Resource": "*",
+   			"Condition": {
+   				"StringEquals": { "aws:RequestTag/tramline": "node" },
+   				"ForAllValues:StringEquals": { "aws:TagKeys": ["tramline"] }
+   			}
+   		},
+   		{
+   			"Sid": "TagOnlyAsTramline",
+   			"Effect": "Allow",
+   			"Action": "lightsail:TagResource",
+   			"Resource": "*",
+   			"Condition": {
+   				"StringEquals": { "aws:RequestTag/tramline": ["node", "key"] },
+   				"ForAllValues:StringEquals": { "aws:TagKeys": ["tramline"] }
+   			}
+   		},
+   		{
+   			"Sid": "ChangeOnlyTagged",
+   			"Effect": "Allow",
+   			"Action": [
+   				"lightsail:DeleteInstance",
+   				"lightsail:PutInstancePublicPorts",
+   				"lightsail:OpenInstancePublicPorts",
+   				"lightsail:CloseInstancePublicPorts",
+   				"lightsail:UpdateInstanceMetadataOptions"
+   			],
+   			"Resource": "arn:aws:lightsail:*:*:Instance/*",
+   			"Condition": { "StringEquals": { "aws:ResourceTag/tramline": "node" } }
+   		},
+   		{
+   			"Sid": "NoLoginKey",
+   			"Effect": "Allow",
+   			"Action": "lightsail:ImportKeyPair",
+   			"Resource": "*"
+   		}
+   	]
+   }
+   ```
+
+   - `CreateOnlyTagged` means the key can only create instances tagged `tramline=node`, and `ChangeOnlyTagged` that it can only delete, open ports on, or change the metadata settings of instances with that tag. These are exactly the actions Tramline calls; there is no `lightsail:*`.
+   - `TagOnlyAsTramline`: Lightsail needs `lightsail:TagResource` to tag an instance as it's created, and to tag the `tramline-no-login` key pair. IAM can't tell tagging a new instance from tagging an existing one, so a leaked key could tag one of your other Lightsail instances `tramline=node` and then delete it. If the account runs Lightsail instances you care about, give Tramline an AWS account of its own (AWS Organizations makes that free and quick).
+   - `NoLoginKey` imports the public half of a key pair once per region (below). Lightsail doesn't support tag conditions on importing keys.
+
+2. Under IAM → Users, create a user, e.g. `tramline-lightsail`, with no console access, and attach the policy.
+3. Open the user → Security credentials → Create access key → "Application running outside AWS". Copy both the access key ID and the secret; the secret is shown once.
+
+Enter them under Nodes → Compute accounts → AWS Lightsail. Tramline stores the secret encrypted and never shows it again. Testing the account lists regions and instances, which shows the key works and the policy is attached.
+
+## 3. Reaching Tramline
+
+Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+
+## What Tramline creates
+
+- **Instances** named after the node, from the region's current Ubuntu 24.04 blueprint (looked up with `GetBlueprints`), tagged `tramline=node`, IPv4 only, in the region's first availability zone (by name) that has room; it tries the next when one is out of capacity.
+- **Sizes:** the region's active Linux bundles (Lightsail's "instance plans") with a public IPv4 address, up to 16 vCPUs. The disk is the bundle's own. The cheaper IPv6-only bundles (`*_ipv6_*`, from $3.50 a month) are left out: the mesh and edge nodes need IPv4. So the cheapest size is `nano_3_0`, $5 a month for 512 MB, 2 vCPUs, 20 GB and 1 TB of traffic.
+- **Prices:** Lightsail charges a fixed hourly price up to the bundle's monthly price; it publishes $0.0067 an hour for the $5 plan, which is the monthly price over 744 hours (31 days). Offers show that hourly price, and never more than the monthly price over 730 hours. Each size shows the traffic its plan includes a month (from `GetBundles`: half as much in Mumbai, Sydney, Jakarta, Malaysia, Hong Kong and São Paulo), and Lightsail's overage rate for traffic out past it in that region, from $0.09/GB in the US and Europe to $0.17/GB in Sydney ([source](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-faq-data-transfer-allowance.html)). Lightsail counts traffic in and out against the allowance, and pools it across instances of the same bundle in a region.
+- **No login:** Lightsail puts an SSH key on every instance, and its default one is a key pair whose private half anyone with console access can download. Tramline instead gives instances `tramline-no-login`: an RSA public key it generates and imports once per region, tagged `tramline=key`, whose private half is thrown away at once, so nobody holds a key that opens these instances. Tramline never needs SSH, and port 22 is closed anyway (below). It won't use a key pair with that name that it didn't tag.
+- **Ports:** Lightsail opens TCP 22 (and sometimes 80) on a new instance. Once the instance runs, Tramline replaces its firewall rules with one: UDP 51820 from anywhere, the WireGuard mesh. That also closes Lightsail's browser-based SSH.
+- **Edge nodes:** turning on a node's Edge switch opens TCP 80 and 443 from anywhere on that instance only (one rule each, so rules you add yourself stay); turning it off closes them. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private.
+- **Metadata:** the instance's metadata service is set to IMDSv2 tokens only with a hop limit of 1, so it answers the host but not containers on Docker's bridge network: a workload can't read the user data, which holds the join token. Lightsail has no instance roles, so there are no AWS credentials on the machine at all.
+- **The launch script:** Lightsail runs launch scripts after a shell script of its own (which sets up its browser SSH), so Tramline's user data is a shell script rather than cloud-config. It installs Docker and enrolls the machine, retrying for most of the join token's hour, the same script the other clouds run through cloud-init.
+- **The address:** the node offers the instance's public IPv4 address, read from the metadata service, as its mesh endpoint, so nodes elsewhere reach it directly. Tramline doesn't attach a static IP: the public address only changes when an instance is stopped and started, which Tramline never does, and a static IP left behind by a failed create would be billed. An instance you stop and start yourself comes back with a new address, while the node keeps offering the one it enrolled with, so replace such a node rather than restarting it from the Lightsail console.
+- **Disks don't grow:** a Lightsail bundle's disk can't be resized in place; a bigger one means a snapshot and a new instance with a new name and address. So Tramline can't grow a Lightsail node's disk; add a bigger node and move services to it instead.
+- **Safety:** Tramline only lists, deletes and changes instances with its tag, and refuses the rest. A create that fails part-way (a zone out of capacity, a port or metadata call refused, an instance that doesn't start within 5 minutes) deletes the instance it made. Removing a node that's already gone succeeds.
+
+## Conformance against a real account
+
+```sh
+TRAMLINE_LIGHTSAIL_KEY_ID=AKIA… TRAMLINE_LIGHTSAIL_SECRET=… TRAMLINE_LIGHTSAIL_REGION=us-east-1 \
+  pnpm --filter @tramline/adapter-lightsail test
+```
+
+It creates a `nano_3_0` (or `TRAMLINE_LIGHTSAIL_OFFER`), checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The key pair `tramline-no-login` stays, for the next run.

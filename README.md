@@ -143,7 +143,7 @@ Open **http://localhost:5173**, create an account, right-click the canvas and de
 When you're ready to connect more machines, open **Nodes** from the account menu (top right). On a fresh install, the Nodes canvas starts with just your **Tramline Control Plane** node:
 
 1. Click **+ Add** (or the **+** button on the Control Plane node, or press <kbd>⌘K</kbd>) and choose **Public Access Tunnel** to link a Cloudflare tunnel (API token → domain dropdown). If Tramline is already reachable on your LAN or has a public `TRAMLINE_AGENT_URL`, you can skip straight to providers or manual machines from the same menu.
-2. Once the **Control Plane → Public Access Tunnel** link is connected, click **+** on the tunnel node to add a compute provider (**Proxmox VE**, **AWS**, **Azure**, **Google Cloud**, **Hetzner Cloud**, **Lambda**) or a manual Docker host. Each provider appears as a group container holding its pools and machines.
+2. Once the **Control Plane → Public Access Tunnel** link is connected, click **+** on the tunnel node to add a compute provider (**Proxmox VE**, **AWS**, **AWS Lightsail**, **Azure**, **Google Cloud**, **Hetzner Cloud**, **Lambda**) or a manual Docker host. Each provider appears as a group container holding its pools and machines.
 3. Click any node on the canvas to open its inspector (metrics, cordon/drain, mesh, cost, or install admins), or switch to **List** view in the toolbar whenever you want a flat overview.
 
 ## Start from a template
@@ -428,6 +428,55 @@ Click **Connect**, then **Test connection**.
 - _No default VPC:_ recreate it under **VPC → Your VPCs → Actions → Create default VPC**.
 
 More: [docs/adapters/aws.md](docs/adapters/aws.md)
+
+</details>
+
+<details>
+<summary><strong>AWS Lightsail</strong>: small instances at a fixed monthly price, traffic included (about 10 minutes)</summary>
+
+<br>
+
+**You need:** an AWS account. The smallest size with an IPv4 address, `nano_3_0`, is $5 a month (512 MB, 2 vCPUs, 1 TB of traffic), billed by the hour.
+
+**1. Create a policy.** Go to **IAM → Policies → Create policy → JSON**. Paste [this policy](docs/adapters/lightsail.md#2-an-access-key) and name it `tramline-lightsail`. It lets the key create instances only with the tag `tramline=node`, and delete or open ports only on instances with that tag.
+
+**2. Create a user and key.**
+
+1. Go to **IAM → Users → Create user**, name it `tramline-lightsail`, give it no console access, and attach `tramline-lightsail`.
+2. Open the user, then **Security credentials → Create access key → Application running outside AWS**.
+3. Copy the **access key ID** and the **secret access key**. The secret is shown once.
+
+**3. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. Pick the one that fits:
+
+- **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
+  1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
+  3. Choose a subdomain (e.g. `tramline`) and your domain.
+  4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
+  5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
+
+  _I'll run it myself_ also works, but the command it shows has to keep running, e.g. as a service. If it stops, new machines can't join.
+
+- **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
+
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
+
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **AWS Lightsail**, and enter the key ID and secret. Click **Connect**, then **Test connection**.
+
+**5. Add a node.** Click **+** (or **Add machine**) inside your Lightsail provider group on the canvas, name it, pick a region such as **us-east-1 (Virginia)** and **Nano (nano_3_0)**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes a minute or two: Tramline waits for the instance to run, then closes every port but UDP 51820 (Tramline's encrypted WireGuard network). The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the Lightsail console it appears under **Instances** with the tag `tramline=node`.
+
+**6. Clean up.** Click **Remove** on the node. Tramline deletes the instance and its disk. The key pair `tramline-no-login` stays; it holds only a public key, and costs nothing.
+
+**If it goes wrong**
+
+- _"not authorized to perform: lightsail:…":_ the policy isn't attached to the user, or was changed.
+- _"can't use Lightsail in … yet":_ enable the region under **Account → AWS Regions**, or pick another.
+- _"No availability zone … can run":_ that size is out of capacity in the region. Pick another size or region.
+- _"The key pair tramline-no-login … wasn't created by Tramline":_ delete or rename that key pair under **Lightsail → Account → SSH keys**, then try again.
+
+More: [docs/adapters/lightsail.md](docs/adapters/lightsail.md)
 
 </details>
 

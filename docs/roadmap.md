@@ -788,7 +788,7 @@ What a hostile workload tries, from a published account of one on another platfo
   - **Not yet:**
     - reading the provider's interruption notice to move work before the machine goes;
     - checkpoints for training and batch jobs.
-- **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
+- **Budget VPS adapters ✅:** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
   - **Vultr** (`@tramline/adapter-vultr`, guide in `docs/adapters/vultr.md`; unit-tested against a fake API, not yet verified on a real account):
     - **Account:** an API key sent as a bearer token with plain `fetch`, no SDK. Vultr keys can't be scoped, so the guide limits them by Access Control (an IP allowlist) instead.
     - **Machines:** Ubuntu 24.04 instances (the image looked up in `GET /os`) with cloud-init user data, the `tramline` tag, the node's name as label and hostname, no IPv6 and no backups. Vultr always sets a root password; the activation email is off and cloud-init locks it. Sizes: each region's Cloud Compute and Optimized Cloud plans up to 16 vCPUs, from $3.50/month; the IPv6-only plans (from $2.50), GPU plans and block-storage VX1 plans are left out.
@@ -796,7 +796,12 @@ What a hostile workload tries, from a published account of one on another platfo
     - **The address:** read from Vultr's metadata service in cloud-init, rather than reserving one first ($3/month each). `createNode` waits up to two minutes for it so the node shows it from the start.
     - **Mesh:** a `tramline-mesh` firewall group allowing only UDP 51820 in. An instance has one group, so `setEdge` moves an edge node to `tramline-edge` (UDP 51820, TCP 80 and 443) and back.
     - **Safety:** only tagged instances are listed or deleted; a group counts as Tramline's only with its name and a rule noted `tramline`; a failed create deletes its instance. No `resizeDisk`: a Vultr disk comes with its plan.
-  - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.
+  - **AWS Lightsail** (`@tramline/adapter-lightsail`, guide and IAM policy in `docs/adapters/lightsail.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an IAM user's access key. Lightsail's own JSON API, not EC2's, signed with the AWS adapter's SigV4 code (now `@tramline/adapter-aws/sigv4`, checked against AWS's published test vectors), with no AWS SDK.
+    - **Sizes:** each region's active Linux bundles with a public IPv4 address, up to 16 vCPUs, from $5/month (the $3.50 bundles are IPv6-only, so they're left out). Hourly prices are the monthly price over 744 hours, as Lightsail publishes them, capped at the monthly price; each size includes its plan's traffic, with the region's overage rate past it.
+    - **Machines:** the region's Ubuntu 24.04 blueprint, IPv4 only, in the first availability zone with room. The user data is the enrollment script as a shell script, since Lightsail runs launch scripts after one of its own. A throwaway `tramline-no-login` key replaces Lightsail's default key pair, and the metadata service takes IMDSv2 tokens only, one hop.
+    - **Ports:** once an instance runs, its firewall is set to UDP 51820 only, closing the SSH Lightsail opens; edge nodes also get TCP 80 and 443. Disks can't grow in place on Lightsail, so `diskResize` is off.
+    - **Safety:** only instances tagged `tramline=node` are listed, deleted or changed, the policy limits deletes and port changes to them, and a failed create deletes the instance.
   - **DigitalOcean** from $4/month (`@tramline/adapter-digitalocean`, guide in `docs/adapters/digitalocean.md`; unit-tested against a fake API, not yet verified on a real account):
     - **Account:** a personal access token (Full Access, or the custom scopes in the guide), sent as a bearer token with plain `fetch`, with no DigitalOcean SDK.
     - **Machines:** Ubuntu 24.04 Droplets with cloud-init user data, the `tramline` tag, public IPv4, no IPv6, no web console agent, and a throwaway SSH key so DigitalOcean emails no root password. Sizes: each region's available x86 sizes up to 16 vCPUs; GPU Droplets are left out.
