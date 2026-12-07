@@ -805,7 +805,13 @@ What a hostile workload tries, from a published account of one on another platfo
     - **Mesh:** one `tramline-mesh` cloud firewall per account, allowing only UDP 51820 in, applied by tag. Edge nodes are added by ID to `tramline-edge`, for TCP 80 and 443.
     - **Safety:** only tagged Droplets are listed or deleted; firewalls and the SSH key have no labels, so it only uses ones whose contents match what it makes; a failed create removes the Droplet.
     - **Not supported:** growing a disk (DigitalOcean only grows one by moving the Droplet to a bigger size, powered off, for good) and spot machines.
-  - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
+  - **Linode (Akamai)** from $5/month (`@tramline/adapter-linode`, guide in `docs/adapters/linode.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token with Read/Write for Linodes and Firewalls, sent as a bearer token with plain `fetch`, with no Linode SDK.
+    - **Offers:** regions that are up with Linodes, Cloud Firewalls and the Metadata service (cloud-init's user data needs it). Sizes are the region's plans up to 16 vCPUs that it doesn't mark unavailable, without GPU or accelerated plans, at the region's price where it has its own, capped at the monthly price ÷ 730. Each carries its included transfer and the region's overage rate from Linode's API.
+    - **Machines:** Ubuntu 24.04 Linodes with cloud-init user data through Metadata and the `tramline` tag. Linode requires a root password, so each gets a long random one that's never kept, plus a throwaway SSH key; cloud-init turns off SSH password sign-in and locks the password.
+    - **Mesh:** the `tramline-mesh` Cloud Firewall (inbound DROP, UDP 51820 only) is attached at create. A Linode can be in only one firewall, so edge nodes are moved into `tramline-edge` (the mesh rule plus TCP 80 and 443) and back, in one call that replaces the Linode's firewall.
+    - **Safety:** only tagged Linodes are listed or deleted, firewalls are only used when Tramline made them, a Linode behind someone else's firewall is left alone, and a failed create deletes what it made.
+    - **Not supported:** disk resizing (a Linode's disk can't outgrow its plan) and spot.
   - **What to check for each:**
     - These providers bill hourly up to a monthly cap, so a size's hourly price is its monthly price ÷ 730 when that's lower.
     - The cheapest plans can be IPv6-only or limited to a few regions. The mesh and edge nodes need IPv4, so sizes say which they have.
