@@ -71,6 +71,7 @@ describe('Tramline MCP server', () => {
 			'list_nodes',
 			'list_projects',
 			'list_templates',
+			'save_environment_as_template',
 			'set_variables',
 			'update_service_config'
 		]);
@@ -91,6 +92,19 @@ describe('Tramline MCP server', () => {
 			'POST',
 			'/projects/prj_1/templates',
 			{ template: 'supabase', answers: { SITE_URL: 'https://a.example' }, deploy: null }
+		],
+		[
+			'save_environment_as_template',
+			{ environmentId: 'env_1', id: 'our-stack', name: 'Our stack', tagline: 'API and Postgres' },
+			'POST',
+			'/environments/env_1/template',
+			{
+				id: 'our-stack',
+				name: 'Our stack',
+				tagline: 'API and Postgres',
+				description: '',
+				save: true
+			}
 		],
 		[
 			'list_environments',

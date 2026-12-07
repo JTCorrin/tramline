@@ -5,8 +5,9 @@ import { VariableKey } from './variables';
 
 /**
  * Templates: a whole stack (services, volumes, references and generated
- * secrets) added to a project at once, from Tramline's gallery. A template
- * is the `tramline.json` format: what each service is, and what it needs.
+ * secrets) added to a project at once, from Tramline's gallery or the
+ * organization's own templates. A template is the `tramline.json` format:
+ * what each service is, and what it needs.
  *
  * In variable values and file contents:
  *
@@ -134,6 +135,8 @@ export type TemplateInput = z.input<typeof Template>;
 /** What the gallery shows of a template. */
 export const TemplateSummary = z.object({
 	id: z.string(),
+	/** Tramline's gallery, or one the organization saved for itself. */
+	source: z.enum(['gallery', 'organization']),
 	version: z.number(),
 	name: z.string(),
 	tagline: z.string(),
@@ -157,6 +160,37 @@ export const TemplateSummary = z.object({
 	notes: z.array(z.string())
 });
 export type TemplateSummary = z.infer<typeof TemplateSummary>;
+
+/** A template's id: lowercase letters, numbers and dashes. */
+export const TEMPLATE_ID = KEY;
+
+/**
+ * Exports an environment as a template: what to call it. Its services come
+ * from the environment as they'd be on its next deploy.
+ */
+export const ExportTemplate = z
+	.object({
+		id: KEY,
+		name: z.string().trim().min(1).max(60),
+		tagline: z.string().trim().min(1).max(120),
+		description: z.string().trim().max(2000).default(''),
+		/** Save it among the organization's templates too, replacing one of the same id. */
+		save: z.boolean().default(false)
+	})
+	.strict();
+export type ExportTemplate = z.input<typeof ExportTemplate>;
+
+/** An environment as a template, and what couldn't go in it. */
+export const ExportedTemplate = z.object({
+	template: Template,
+	/** Services left out, and why: built from source, say, or never deployed. */
+	leftOut: z.array(z.object({ service: z.string(), reason: z.string() })),
+	/** What changed on the way: sealed values made new secrets, shared variables made questions. */
+	notes: z.array(z.string()),
+	/** It was saved among the organization's templates (as this version). */
+	saved: z.object({ version: z.number() }).nullable()
+});
+export type ExportedTemplate = z.infer<typeof ExportedTemplate>;
 
 export const InstallTemplate = z
 	.object({

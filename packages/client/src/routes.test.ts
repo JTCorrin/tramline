@@ -26,6 +26,27 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 	['projects.costs', (c) => c.projects.costs('p'), 'GET /projects/p/costs'],
 	['templates.list', (c) => c.templates.list(), 'GET /templates'],
 	['templates.get', (c) => c.templates.get('t'), 'GET /templates/t'],
+	['templates.source', (c) => c.templates.source('t'), 'GET /templates/t/source'],
+	['templates.remove', (c) => c.templates.remove('t'), 'DELETE /templates/t'],
+	[
+		'templates.save',
+		(c) =>
+			c.templates.save({
+				id: 't',
+				version: 1,
+				name: 'T',
+				tagline: 't',
+				description: '',
+				icon: 'layers',
+				services: []
+			}),
+		'POST /templates'
+	],
+	[
+		'templates.export',
+		(c) => c.templates.export('e', { id: 't', name: 'T', tagline: 't' }),
+		'POST /environments/e/template'
+	],
 	[
 		'templates.install',
 		(c) => c.templates.install('p', { template: 't' }),

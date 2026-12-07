@@ -106,7 +106,9 @@ describe('the gallery', () => {
 		for (const t of templates.TEMPLATES) {
 			for (const s of t.services) expect(s.image).toMatch(/@sha256:[0-9a-f]{64}$/);
 		}
-		expect(templates.get('n8n')).toMatchObject({
+		const ctx = seedCtx();
+		expect(templates.get(ctx, 'n8n')).toMatchObject({
+			source: 'gallery',
 			name: 'n8n',
 			services: [
 				{ key: 'n8n', publicDomain: true, volume: true },
@@ -114,7 +116,7 @@ describe('the gallery', () => {
 			],
 			requests: { memoryMb: 640, cpus: 0.5 }
 		});
-		expect(() => templates.get('nope')).toThrow();
+		expect(() => templates.get(ctx, 'nope')).toThrow();
 	});
 });
 
@@ -422,10 +424,11 @@ describe('installing a template', () => {
 
 describe('the gallery', () => {
 	it('says roughly how much disk each template needs, beside what it reserves', () => {
-		for (const t of templates.list()) {
+		const ctx = seedCtx();
+		for (const t of templates.list(ctx)) {
 			expect(t.requests.diskGb, t.id).toBeGreaterThan(0);
 			expect(t.requests.memoryMb, t.id).toBeGreaterThan(0);
 		}
-		expect(templates.list().find((t) => t.id === 'supabase')!.requests.diskGb).toBe(6);
+		expect(templates.list(ctx).find((t) => t.id === 'supabase')!.requests.diskGb).toBe(6);
 	});
 });
