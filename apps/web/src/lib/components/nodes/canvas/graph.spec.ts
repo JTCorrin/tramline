@@ -92,19 +92,14 @@ function makeAccount(id: string, adapter: string, name: string): AdapterAccount 
 }
 
 function makePool(id: string, account: AdapterAccount, name = 'web'): NodePool {
+	const size = { id: 'cx22', name: 'CX22', vcpus: 2, memoryMb: 4096, gpu: null, hourly: 0.01 };
 	return {
 		id,
 		name,
 		account: { id: account.id, name: account.name, adapter: account.adapter },
 		region: 'eu-central',
-		offer: {
-			id: 'cx22',
-			name: 'CX22',
-			vcpus: 2,
-			memoryMb: 4096,
-			gpu: null,
-			hourly: 0.01
-		},
+		offer: size,
+		sizes: [size],
 		spot: false,
 		environment: null,
 		orphaned: false,

@@ -92,7 +92,9 @@ export const AdapterOffer = z.object({
 		.nullable(),
 	hourly: z.number().nullable(),
 	spotHourly: z.number().nullable(),
-	egressPerGb: z.number().nullable()
+	egressPerGb: z.number().nullable(),
+	/** GB of traffic out a month included with the size; null when none is. */
+	includedEgressGb: z.number().nullable()
 });
 export type AdapterOffer = z.infer<typeof AdapterOffer>;
 
@@ -184,8 +186,9 @@ export const Placement = z.object({
 			/** `hourly` over an average month (730 hours), plus `egress`. */
 			monthly: z.number().nullable(),
 			/**
-			 * What `egressGb` costs a month at the provider's rate; null when
-			 * traffic was asked about and the provider doesn't say.
+			 * What `egressGb` costs a month at the provider's rate, after the
+			 * traffic the size includes; null when traffic was asked about and
+			 * the provider doesn't say.
 			 */
 			egress: z.number().nullable(),
 			spot: z.boolean(),

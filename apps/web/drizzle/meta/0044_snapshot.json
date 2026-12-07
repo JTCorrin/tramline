@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "428f8d73-dbda-453b-8651-e572419dd171",
+  "id": "a52e5ac7-df4a-4b34-b873-e9e68e88c8f6",
   "prevId": "1a57329c-3a39-47c3-9575-099de265cbb6",
   "tables": {
     "account": {
@@ -5596,6 +5596,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "included_egress_gb": {
+          "name": "included_egress_gb",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "fetched_at": {
           "name": "fetched_at",
           "type": "integer",
@@ -5793,95 +5800,6 @@
             "environment_id"
           ],
           "name": "service_spend_day_service_id_environment_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "organization_template": {
-      "name": "organization_template",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "key": {
-          "name": "key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "template": {
-          "name": "template",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "organization_template_organization_id_organization_id_fk": {
-          "name": "organization_template_organization_id_organization_id_fk",
-          "tableFrom": "organization_template",
-          "tableTo": "organization",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "organization_template_created_by_user_id_fk": {
-          "name": "organization_template_created_by_user_id_fk",
-          "tableFrom": "organization_template",
-          "tableTo": "user",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "organization_template_organization_id_key_pk": {
-          "columns": [
-            "organization_id",
-            "key"
-          ],
-          "name": "organization_template_organization_id_key_pk"
         }
       },
       "uniqueConstraints": {},

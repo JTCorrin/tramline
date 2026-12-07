@@ -1,0 +1,1 @@
+ALTER TABLE `price_offer` ADD `included_egress_gb` real;

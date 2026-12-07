@@ -1,6 +1,6 @@
 name: Deploy to Proxmox
 
-# Runs on the local Forgejo runners (https://forge.purecambo.org, label: ubuntu-latest).
+# Runs on your own Forgejo's runners (label: ubuntu-latest).
 # Ignored by GitHub Actions; deploys the Tramline control plane (+ optional agent)
 # to the Proxmox Docker Compose host over SSH whenever main passes CI.
 on:

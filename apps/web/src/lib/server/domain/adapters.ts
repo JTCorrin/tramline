@@ -221,7 +221,8 @@ export async function offers(ctx: Ctx, id: string, region: string): Promise<Adap
 	requireInstallAdmin(ctx, 'add nodes');
 	const row = requireAccount(ctx, id);
 	const { adapter, creds } = connect(ctx, row);
-	return call(row, () => adapter.listOffers(creds, region));
+	const list = await call(row, () => adapter.listOffers(creds, region));
+	return list.map((o) => ({ ...o, includedEgressGb: o.includedEgressGb ?? null }));
 }
 
 /**

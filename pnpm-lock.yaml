@@ -75,6 +75,9 @@ importers:
       '@tramline/adapter-azure':
         specifier: workspace:*
         version: link:../../packages/adapters/azure
+      '@tramline/adapter-digitalocean':
+        specifier: workspace:*
+        version: link:../../packages/adapters/digitalocean
       '@tramline/adapter-gcp':
         specifier: workspace:*
         version: link:../../packages/adapters/gcp
@@ -84,6 +87,9 @@ importers:
       '@tramline/adapter-lambda':
         specifier: workspace:*
         version: link:../../packages/adapters/lambda
+      '@tramline/adapter-linode':
+        specifier: workspace:*
+        version: link:../../packages/adapters/linode
       '@tramline/adapter-manual':
         specifier: workspace:*
         version: link:../../packages/adapters/manual
@@ -93,6 +99,9 @@ importers:
       '@tramline/adapter-sdk':
         specifier: workspace:*
         version: link:../../packages/adapter-sdk
+      '@tramline/adapter-vultr':
+        specifier: workspace:*
+        version: link:../../packages/adapters/vultr
       '@tramline/client':
         specifier: workspace:*
         version: link:../../packages/client
@@ -287,6 +296,25 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
+  packages/adapters/digitalocean:
+    dependencies:
+      '@tramline/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../adapter-sdk
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24
+        version: 24.19.4
+      '@vitest/coverage-v8':
+        specifier: ^4.1.12
+        version: 4.1.12(@vitest/browser@4.1.12)(vitest@4.1.12)
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
   packages/adapters/gcp:
     dependencies:
       '@tramline/adapter-sdk':
@@ -344,6 +372,25 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
+  packages/adapters/linode:
+    dependencies:
+      '@tramline/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../adapter-sdk
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24
+        version: 24.19.4
+      '@vitest/coverage-v8':
+        specifier: ^4.1.12
+        version: 4.1.12(@vitest/browser@4.1.12)(vitest@4.1.12)
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
   packages/adapters/manual:
     dependencies:
       '@tramline/adapter-sdk':
@@ -361,6 +408,25 @@ importers:
         version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
   packages/adapters/proxmox:
+    dependencies:
+      '@tramline/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../adapter-sdk
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24
+        version: 24.19.4
+      '@vitest/coverage-v8':
+        specifier: ^4.1.12
+        version: 4.1.12(@vitest/browser@4.1.12)(vitest@4.1.12)
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@24.19.4)(@vitest/browser-playwright@4.1.12)(@vitest/coverage-v8@4.1.12)(vite@8.3.5(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
+  packages/adapters/vultr:
     dependencies:
       '@tramline/adapter-sdk':
         specifier: workspace:*

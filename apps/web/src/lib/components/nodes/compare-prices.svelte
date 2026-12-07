@@ -117,7 +117,7 @@
 		const cost =
 			o.monthly === null
 				? `${o.account.name} doesn't say what ${o.offer.name} costs.`
-				: `${o.offer.name} costs about ${money(o.monthly - (o.egress ?? 0))} a month${o.spot ? ' at today’s spot price, and the provider may take it back' : ''}, for as long as it runs, whether or not anything uses it.${o.egress ? ` Traffic out is extra: about ${money(o.egress)} for ${egressGb} GB.` : ''}`;
+				: `${o.offer.name} costs about ${money(o.monthly - (o.egress ?? 0))} a month${o.spot ? ' at today’s spot price, and the provider may take it back' : ''}, for as long as it runs, whether or not anything uses it.${o.egress ? ` Traffic out is extra: about ${money(o.egress)} for ${egressGb} GB${o.offer.includedEgressGb ? `, past the ${o.offer.includedEgressGb} GB it includes` : ''}.` : o.offer.includedEgressGb ? ` It includes ${o.offer.includedEgressGb} GB of traffic out a month.` : ''}`;
 		if (
 			!(await confirmAction({
 				title: `Create ${name.trim()} on ${o.account.name}?`,
@@ -304,8 +304,14 @@
 													>+ traffic</span
 												>{:else if o.egress > 0}<span
 													class="ml-1 text-xs text-muted-foreground"
-													title="Traffic out at the provider's first-tier rate, without free allowances."
+													title={o.offer.includedEgressGb
+														? `Traffic past the ${o.offer.includedEgressGb} GB a month this size includes, at the provider's rate.`
+														: "Traffic out at the provider's first-tier rate, without free allowances."}
 													>incl. {money(o.egress)} traffic</span
+												>{:else if o.offer.includedEgressGb}<span
+													class="ml-1 text-xs text-muted-foreground"
+													title="Traffic out this size includes each month."
+													>{o.offer.includedEgressGb} GB traffic incl.</span
 												>{/if}{#if o.spot}<Badge variant="outline" class="ml-1.5">spot</Badge>{/if}
 										{:else}
 											<span class="text-muted-foreground">Price unknown</span>
