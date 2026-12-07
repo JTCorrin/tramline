@@ -42,8 +42,30 @@ registerAdapter({
 	destroyNode: (creds: Creds, id: string) => fake.adapter.destroyNode(creds, id)
 } as never);
 
+const size = (
+	id: string,
+	vcpus: number,
+	memoryMb: number,
+	hourly: number,
+	spot: number | null
+) => ({
+	id,
+	name: id[0]!.toUpperCase() + id.slice(1),
+	vcpus,
+	memoryMb,
+	diskGb: 80,
+	arch: 'amd64' as const,
+	gpu: null,
+	hourly,
+	spotHourly: spot,
+	egressPerGb: 0.01
+});
+
 beforeEach(() => {
-	fake = fakeAdapter({ onCreate: (spec) => created.push(spec) });
+	fake = fakeAdapter({
+		onCreate: (spec) => created.push(spec),
+		extraOffers: [size('large', 8, 16_384, 0.04, 0.016), size('steady', 4, 8192, 0.02, null)]
+	});
 	created = [];
 	failCreate = null;
 });
@@ -203,7 +225,7 @@ describe('node pools', () => {
 		);
 		await scale(ctx, later(3 * 24 * 3600 + 120));
 		expect(created).toHaveLength(1);
-		pools.update(ctx, capped.id, { monthlyCap: 10 });
+		await pools.update(ctx, capped.id, { monthlyCap: 10 });
 		await scale(ctx, later(3 * 24 * 3600 + 180));
 		expect(created.map((c) => c.name)).toEqual([
 			expect.stringMatching(/^web-/),
@@ -335,7 +357,7 @@ describe('node pools', () => {
 		await expect(createPool(ctx, account.id, { minNodes: 3, maxNodes: 1 })).rejects.toThrow();
 		const pool = await createPool(ctx, account.id);
 		await expect(createPool(ctx, account.id)).rejects.toThrow('already a node pool called web');
-		expect(() => pools.update(ctx, pool.id, { minNodes: 5 })).toThrow('minimum is more');
+		await expect(pools.update(ctx, pool.id, { minNodes: 5 })).rejects.toThrow('minimum is more');
 		expect(() => adapters.removeAccount(ctx, account.id)).toThrow('node pool web uses Lab');
 	});
 });
@@ -541,6 +563,119 @@ describe('GPU pools', () => {
 		expect(machine.offerGpu).toEqual({ model: 'NVIDIA L4', count: 1, vramGb: 24 });
 		reconcile(ctx.db, ctx.settings);
 		expect(row()).toMatchObject({ nodeId: machine.id, replicaGpus: [['0']] });
+	});
+});
+
+describe('pools with several sizes', () => {
+	/** A machine of `memoryMb` enrolls with the next spec the adapter was asked for. */
+	function enrollAs(ctx: Ctx, spec: NodeSpec, memoryMb: number) {
+		const joined = join(ctx.db, spec.install.token, { ...hello(memoryMb), cpus: 8 });
+		recordReport(ctx.db, joined.nodeId, { containers: [], revision: null });
+		return ctx.db.select().from(node).where(eq(node.id, joined.nodeId)).get()!;
+	}
+	/** Makes `dep` look as if it had been queued `seconds` earlier. */
+	const queuedBefore = (ctx: Ctx, id: string, seconds: number) =>
+		ctx.db
+			.update(deployment)
+			.set({ createdAt: new Date(Date.now() - seconds * 1000) })
+			.where(eq(deployment.id, id))
+			.run();
+
+	it('keeps its sizes cheapest first, and prices its maximum at the dearest', async () => {
+		const { ctx, account } = setup();
+		const pool = await createPool(ctx, account.id, {
+			offer: undefined,
+			offers: ['large', 'small']
+		});
+		expect(pool.sizes.map((s) => s.id)).toEqual(['small', 'large']);
+		expect(pool.offer).toMatchObject({ id: 'small', hourly: 0.01 });
+		// two machines of the $0.04 size
+		expect(pool.monthly).toEqual({ now: 0, max: 58.4 });
+	});
+
+	it('grows with the cheapest size that fits the deployment that has waited longest', async () => {
+		const { ctx, account, project, env } = setup();
+		const pool = await createPool(ctx, account.id, {
+			offer: undefined,
+			offers: ['small', 'large']
+		});
+		// 8 GB only fits the large size, and has waited longer than the 2 GB one
+		const big = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 8192 } });
+		const small = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 2048 } });
+		queuedBefore(ctx, big.row().id, 60);
+		queuedBefore(ctx, small.row().id, 30);
+
+		await scale(ctx, later(20));
+		expect(created.map((c) => c.offer)).toEqual(['large']);
+		expect(pools.list(ctx)[0]!.activity).toMatch(/^Adding web-[0-9a-f]{4} \(Large\) for 2 waiting/);
+		// the machine says it has 12 GB for work, room for both with 2 GB to spare
+		const large = enrollAs(ctx, created[0]!, 12_288);
+		reconcile(ctx.db, ctx.settings);
+		expect(big.row().nodeId).toBe(large.id);
+		expect(small.row().nodeId).toBe(large.id);
+
+		// 3 GB doesn't fit there any more, and the small size is enough for it
+		const more = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 3072 } });
+		expect(more.row().status).toBe('queued');
+		await scale(ctx, later(200));
+		expect(created.map((c) => c.offer)).toEqual(['large', 'small']);
+		const smallMachine = enrollAs(ctx, created[1]!, 4096);
+		reconcile(ctx.db, ctx.settings);
+		expect(more.row().nodeId).toBe(smallMachine.id);
+
+		const listed = pools.list(ctx).find((p) => p.id === pool.id)!;
+		expect(listed.nodes.map((n) => n.size)).toEqual(['Large', 'Small']);
+		// each machine at its own size's price
+		expect(listed.monthly).toEqual({ now: 36.5, max: 58.4 });
+	});
+
+	it("passes over a size the spend cap can't cover, for work a cheaper size can take", async () => {
+		const { ctx, account, project, env } = setup();
+		// $20 a month covers a $7.30 machine, not a $29.20 one
+		await createPool(ctx, account.id, {
+			offer: undefined,
+			offers: ['small', 'large'],
+			monthlyCap: 20
+		});
+		const big = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 8192 } });
+		const small = deploy(ctx, project.id, env.id, { deploy: { memoryMb: 2048 } });
+		queuedBefore(ctx, big.row().id, 60);
+		queuedBefore(ctx, small.row().id, 30);
+		await scale(ctx, later(20));
+		expect(created.map((c) => c.offer)).toEqual(['small']);
+		enrollAs(ctx, created[0]!, 4096);
+		reconcile(ctx.db, ctx.settings);
+		await scale(ctx, later(200));
+		expect(created).toHaveLength(1);
+		expect(big.row().status).toBe('queued');
+	});
+
+	it('checks its sizes, and can change them later', async () => {
+		const { ctx, account, project, env } = setup();
+		await expect(
+			createPool(ctx, account.id, { offer: undefined, offers: ['small', 'gpu'] })
+		).rejects.toThrow('either all have GPUs or none do');
+		await expect(
+			createPool(ctx, account.id, { offer: undefined, offers: ['small', 'steady'], spot: true })
+		).rejects.toThrow('no spot price for Steady');
+		await expect(
+			createPool(ctx, account.id, { offer: undefined, offers: ['small', 'huge'] })
+		).rejects.toThrow("huge isn't offered");
+
+		const pool = await createPool(ctx, account.id, { offer: undefined, offers: ['small'] });
+		deploy(ctx, project.id, env.id);
+		await scale(ctx, later(20));
+		enrollAs(ctx, created[0]!, 4096);
+
+		const changed = await pools.update(ctx, pool.id, { offers: ['large', 'steady'] });
+		expect(changed.sizes.map((s) => s.id)).toEqual(['steady', 'large']);
+		expect(changed.offer.id).toBe('steady');
+		// the small machine stays, counted at the dearest size it could be
+		expect(changed.nodes.map((n) => n.size)).toEqual([null]);
+		expect(changed.monthly).toEqual({ now: 29.2, max: 58.4 });
+		await expect(pools.update(ctx, pool.id, { offers: ['gpu', 'large'] })).rejects.toThrow(
+			'either all have GPUs'
+		);
 	});
 });
 

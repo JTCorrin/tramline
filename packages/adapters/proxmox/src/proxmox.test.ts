@@ -540,9 +540,9 @@ describe('blocked addresses', () => {
 		['fe80::1%eth0', true],
 		['[fe80::abcd]', true],
 		['fd00:ec2::254', true],
-		['192.168.5.3', false],
+		['192.168.1.3', false],
 		['10.0.0.1', false],
-		['::ffff:192.168.5.3', false],
+		['::ffff:192.168.1.3', false],
 		['::ffff:zz', false],
 		['2001:db8::1', false],
 		['pve.lan', false]

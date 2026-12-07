@@ -9,7 +9,8 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
-	import { defaultOffer, formatMemory, tooSmall } from '#lib/offers.js';
+	import PoolSizesField from '#lib/components/nodes/pool-sizes-field.svelte';
+	import { defaultOffer } from '#lib/offers.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import type { AdapterAccount, AdapterOffer, AdapterRegion, NodePool } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -36,6 +37,7 @@
 	let region = $state('');
 	let offers = $state<AdapterOffer[]>([]);
 	let offer = $state('');
+	let extra = $state<string[]>([]);
 	let scope = $state(ALL);
 	let minNodes = $state(0);
 	let maxNodes = $state(3);
@@ -44,10 +46,18 @@
 	let spot = $state(false);
 	let envs = $state<{ id: string; label: string }[]>([]);
 
-	const chosen = $derived(offers.find((o) => o.id === offer));
-	const spotOffered = $derived(chosen?.spotHourly != null);
+	const sizes = $derived(
+		[offer, ...extra].map((id) => offers.find((o) => o.id === id)).filter((o) => !!o)
+	);
+	const spotOffered = $derived(!!sizes.length && sizes.every((o) => o.spotHourly != null));
 	const useSpot = $derived(spot && spotOffered);
-	const hourly = $derived((useSpot ? chosen?.spotHourly : chosen?.hourly) ?? null);
+	// what a machine of its dearest size costs: the most it can pay
+	const hourly = $derived.by(() => {
+		const prices = sizes.map((o) => (useSpot ? o.spotHourly : o.hourly));
+		return !prices.length || prices.some((p) => p == null)
+			? null
+			: Math.max(...(prices as number[]));
+	});
 	const money = (n: number) => `$${n.toFixed(2)}`;
 	const perMonth = (h: number | null, machines: number) =>
 		h === null ? null : h * HOURS_PER_MONTH * machines;
@@ -101,6 +111,7 @@
 		offers = [];
 		region = '';
 		offer = '';
+		extra = [];
 		try {
 			regions = await api().adapters.regions(value);
 			if (regions[0]) await chooseRegion(regions[0].id);
@@ -112,6 +123,7 @@
 	async function chooseRegion(value: string) {
 		region = value;
 		offer = '';
+		extra = [];
 		try {
 			offers = await api().adapters.offers(account, value);
 			offer = defaultOffer(offers);
@@ -123,6 +135,10 @@
 	function costLine(machines: number, h: number | null, cap: number | null) {
 		const max = perMonth(h, machines);
 		if (max === null) return `up to ${machines} machine${machines === 1 ? '' : 's'}`;
+		if (sizes.length > 1) {
+			const limit = cap !== null && cap < max ? ` (capped at ${money(cap)})` : '';
+			return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month if all are its dearest size${limit}`;
+		}
 		const limit = cap !== null && cap < max ? ` (capped at ${money(cap)})` : '';
 		return `up to ${machines} machine${machines === 1 ? '' : 's'}, about ${money(max)} a month${limit}`;
 	}
@@ -145,7 +161,7 @@
 				name: name.trim(),
 				account,
 				region,
-				offer,
+				...(extra.length ? { offers: [offer, ...extra] } : { offer }),
 				environmentId: scope === ALL ? null : scope,
 				minNodes,
 				maxNodes,
@@ -162,16 +178,6 @@
 			busy = false;
 		}
 	}
-
-	const describe = (o: { name: string; vcpus: number; memoryMb: number; hourly: number | null }) =>
-		[
-			o.name,
-			`${o.vcpus} vCPU`,
-			formatMemory(o.memoryMb),
-			o.hourly !== null ? `$${o.hourly.toFixed(3)}/h` : null
-		]
-			.filter(Boolean)
-			.join(' · ');
 </script>
 
 <Dialog.Root bind:open>
@@ -221,24 +227,7 @@
 				</Select.Root>
 			</Field.Field>
 
-			<Field.Field>
-				<Field.Label for="dialog-pool-size">Size</Field.Label>
-				<Select.Root type="single" value={offer} onValueChange={(value) => (offer = value)}>
-					<Select.Trigger id="dialog-pool-size" class="w-full" aria-label="Size">
-						{chosen ? describe(chosen) : offers.length ? 'Choose…' : 'No sizes here'}
-					</Select.Trigger>
-					<Select.Content>
-						{#each offers as option (option.id)}
-							<Select.Item value={option.id}>{describe(option)}</Select.Item>
-						{/each}
-					</Select.Content>
-				</Select.Root>
-				{#if tooSmall(chosen)}
-					<Field.Description class="text-amber-600 dark:text-amber-400" data-testid="too-small">
-						{tooSmall(chosen)}
-					</Field.Description>
-				{/if}
-			</Field.Field>
+			<PoolSizesField id="dialog-pool-size" {offers} bind:offer bind:extra />
 
 			{#if spotOffered}
 				<Field.Field>

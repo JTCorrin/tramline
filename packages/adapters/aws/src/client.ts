@@ -1,5 +1,5 @@
 import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
-import { createHash, createHmac } from 'node:crypto';
+import { signV4, type AccessKey } from './sigv4';
 import { at, items, parseXml, text, type XmlNode } from './xml';
 
 /**
@@ -7,10 +7,7 @@ import { at, items, parseXml, text, type XmlNode } from './xml';
  * from an access key, so nothing beyond Node is needed.
  */
 
-export interface AccessKey {
-	accessKeyId: string;
-	secretAccessKey: string;
-}
+export type { AccessKey };
 
 export const EC2_VERSION = '2016-11-15';
 const AWS_REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
@@ -29,10 +26,6 @@ export interface ClientOptions {
 
 /** An EC2 error, with the code AWS gives (`AuthFailure`, `InvalidInstanceID.NotFound`, …). */
 export class AwsError extends ProviderError {}
-
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const hmac = (key: string | Buffer, value: string) =>
-	createHmac('sha256', key).update(value).digest();
 
 /** RFC 3986 encoding, as SigV4 wants it. */
 const encode = (value: string) =>
@@ -64,38 +57,15 @@ export class AwsClient {
 			'content-type': 'application/x-www-form-urlencoded; charset=utf-8'
 		}
 	) {
-		const now = this.options.now?.() ?? new Date();
-		const stamp = now
-			.toISOString()
-			.replace(/[-:]/g, '')
-			.replace(/\.\d{3}/, '');
-		const day = stamp.slice(0, 8);
-		const headers: Record<string, string> = {
-			...extra,
-			host: url.host,
-			'x-amz-date': stamp
-		};
-		const signed = Object.keys(headers).sort();
-		const canonical = [
-			'POST',
-			url.pathname,
-			'',
-			...signed.map((name) => `${name}:${headers[name]}`),
-			'',
-			signed.join(';'),
-			sha256(body)
-		].join('\n');
-		const scope = `${day}/${region}/${service}/aws4_request`;
-		const toSign = ['AWS4-HMAC-SHA256', stamp, scope, sha256(canonical)].join('\n');
-		const signingKey = hmac(
-			hmac(hmac(hmac(`AWS4${this.key.secretAccessKey}`, day), region), service),
-			'aws4_request'
-		);
-		const signature = createHmac('sha256', signingKey).update(toSign).digest('hex');
-		return {
-			...headers,
-			authorization: `AWS4-HMAC-SHA256 Credential=${this.key.accessKeyId}/${scope}, SignedHeaders=${signed.join(';')}, Signature=${signature}`
-		};
+		return signV4({
+			key: this.key,
+			region,
+			service,
+			url,
+			body,
+			headers: extra,
+			now: this.options.now?.() ?? new Date()
+		});
 	}
 
 	/** One EC2 action in a region; returns the response's root element. */

@@ -143,7 +143,7 @@ Open **http://localhost:5173**, create an account, right-click the canvas and de
 When you're ready to connect more machines, open **Nodes** from the account menu (top right). On a fresh install, the Nodes canvas starts with just your **Tramline Control Plane** node:
 
 1. Click **+ Add** (or the **+** button on the Control Plane node, or press <kbd>⌘K</kbd>) and choose **Public Access Tunnel** to link a Cloudflare tunnel (API token → domain dropdown). If Tramline is already reachable on your LAN or has a public `TRAMLINE_AGENT_URL`, you can skip straight to providers or manual machines from the same menu.
-2. Once the **Control Plane → Public Access Tunnel** link is connected, click **+** on the tunnel node to add a compute provider (**Proxmox VE**, **AWS**, **Azure**, **Google Cloud**, **Hetzner Cloud**, **Lambda**) or a manual Docker host. Each provider appears as a group container holding its pools and machines.
+2. Once the **Control Plane → Public Access Tunnel** link is connected, click **+** on the tunnel node to add a compute provider (**Proxmox VE**, **AWS**, **AWS Lightsail**, **Azure**, **Google Cloud**, **Hetzner Cloud**, **Lambda**) or a manual Docker host. Each provider appears as a group container holding its pools and machines.
 3. Click any node on the canvas to open its inspector (metrics, cordon/drain, mesh, cost, or install admins), or switch to **List** view in the toolbar whenever you want a flat overview.
 
 ## Start from a template
@@ -432,6 +432,55 @@ More: [docs/adapters/aws.md](docs/adapters/aws.md)
 </details>
 
 <details>
+<summary><strong>AWS Lightsail</strong>: small instances at a fixed monthly price, traffic included (about 10 minutes)</summary>
+
+<br>
+
+**You need:** an AWS account. The smallest size with an IPv4 address, `nano_3_0`, is $5 a month (512 MB, 2 vCPUs, 1 TB of traffic), billed by the hour.
+
+**1. Create a policy.** Go to **IAM → Policies → Create policy → JSON**. Paste [this policy](docs/adapters/lightsail.md#2-an-access-key) and name it `tramline-lightsail`. It lets the key create instances only with the tag `tramline=node`, and delete or open ports only on instances with that tag.
+
+**2. Create a user and key.**
+
+1. Go to **IAM → Users → Create user**, name it `tramline-lightsail`, give it no console access, and attach `tramline-lightsail`.
+2. Open the user, then **Security credentials → Create access key → Application running outside AWS**.
+3. Copy the **access key ID** and the **secret access key**. The secret is shown once.
+
+**3. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. Pick the one that fits:
+
+- **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
+  1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
+  3. Choose a subdomain (e.g. `tramline`) and your domain.
+  4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
+  5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
+
+  _I'll run it myself_ also works, but the command it shows has to keep running, e.g. as a service. If it stops, new machines can't join.
+
+- **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
+
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
+
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **AWS Lightsail**, and enter the key ID and secret. Click **Connect**, then **Test connection**.
+
+**5. Add a node.** Click **+** (or **Add machine**) inside your Lightsail provider group on the canvas, name it, pick a region such as **us-east-1 (Virginia)** and **Nano (nano_3_0)**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes a minute or two: Tramline waits for the instance to run, then closes every port but UDP 51820 (Tramline's encrypted WireGuard network). The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the Lightsail console it appears under **Instances** with the tag `tramline=node`.
+
+**6. Clean up.** Click **Remove** on the node. Tramline deletes the instance and its disk. The key pair `tramline-no-login` stays; it holds only a public key, and costs nothing.
+
+**If it goes wrong**
+
+- _"not authorized to perform: lightsail:…":_ the policy isn't attached to the user, or was changed.
+- _"can't use Lightsail in … yet":_ enable the region under **Account → AWS Regions**, or pick another.
+- _"No availability zone … can run":_ that size is out of capacity in the region. Pick another size or region.
+- _"The key pair tramline-no-login … wasn't created by Tramline":_ delete or rename that key pair under **Lightsail → Account → SSH keys**, then try again.
+
+More: [docs/adapters/lightsail.md](docs/adapters/lightsail.md)
+
+</details>
+
+<details>
 <summary><strong>Hetzner Cloud</strong>: cloud servers in Europe, the US and Singapore (about 5 minutes)</summary>
 
 <br>
@@ -473,6 +522,125 @@ Click **Connect**, then **Test connection**.
 - _"isn't available in this location right now":_ that size is sold out there. Pick another size or location.
 
 More: [docs/adapters/hetzner.md](docs/adapters/hetzner.md)
+
+</details>
+
+<details>
+<summary><strong>DigitalOcean</strong>: Droplets in the Americas, Europe, Asia and Australia (about 5 minutes)</summary>
+
+<br>
+
+**You need:** a DigitalOcean account. There's no free tier, but the smallest Droplet costs $4 a month, billed by the second.
+
+**1. Create a token.** In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **API → Tokens → Generate New Token**. Name it `tramline`, and choose **Full Access** (or the custom scopes listed in the guide below). Copy the token. It's shown once.
+
+**2. Let the Droplets reach Tramline.** Droplets join over the internet, so they need a public address for Tramline: a Cloudflare tunnel (**Public Access Tunnel** on **Nodes**) when Tramline runs at home, or `TRAMLINE_AGENT_URL` when it already has a public HTTPS address. The Hetzner Cloud steps above walk through both.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **DigitalOcean**, and paste the token. **Image** can stay as Ubuntu 24.04.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your DigitalOcean provider group on the canvas, name it, pick a region such as **nyc3 (New York 3)** and a size such as **s-1vcpu-1gb**, then **Create machine**.
+
+**Create machine** takes about a minute while DigitalOcean creates the Droplet. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. In the control panel it appears under **Droplets** with the tag `tramline`, behind the cloud firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Droplet. The firewall `tramline-mesh`, the tag and the SSH key `tramline-no-login` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API token":_ copy the whole token again; it may also have expired. Generate a new one and edit the account.
+- _"The token may be read-only or missing a scope":_ generate a token with **Full Access** or every scope in the guide, and edit the account.
+- _"reached its DigitalOcean Droplet limit":_ new accounts can run only a few Droplets. Remove one, or ask DigitalOcean to raise the limit.
+- _"isn't available in this region right now":_ pick another size or region.
+
+More: [docs/adapters/digitalocean.md](docs/adapters/digitalocean.md)
+
+</details>
+
+<details>
+<summary><strong>Vultr</strong>: small cloud instances in 30-odd regions (about 5 minutes)</summary>
+
+<br>
+
+**You need:** a Vultr account with a payment method. Sizes with a public IPv4 address start at a few dollars a month, billed by the hour up to that.
+
+**1. Create an API key.** In the [Vultr customer portal](https://my.vultr.com/), open **Account → API**, enable the API, and copy the key. Under **Access Control** on the same page, allow only the public address Tramline connects from (e.g. `198.51.100.7/32`): a Vultr key can do anything your account can, so this is how you keep it from working anywhere else.
+
+**2. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. Pick the one that fits:
+
+- **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
+  1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
+  3. Choose a subdomain (e.g. `tramline`) and your domain.
+  4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
+  5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
+
+  _I'll run it myself_ also works, but the command it shows has to keep running, e.g. as a service. If it stops, new machines can't join.
+
+- **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
+
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Vultr**, and paste the key. Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Vultr provider group on the canvas, name it, pick a region such as **ewr (New Jersey)** and a size such as **vc2-1c-1gb**, then **Create machine**. Sizes show their hourly price and the traffic they include a month; the IPv6-only sizes aren't offered, because nodes need IPv4. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes up to a minute while Vultr creates the instance. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the portal it appears under **Compute** with the tag `tramline`, in the firewall group `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Vultr gives it a root password, as it does every instance; Tramline doesn't keep it, and the instance locks it as it boots.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the instance, and billing stops. The firewall groups `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API key":_ copy the whole key again, and check **Access Control** lets in the address Tramline connects from.
+- _"reached a Vultr limit":_ new accounts have a spending limit and a cap on instances. Pick a smaller size, or ask Vultr to raise the limit.
+- _"firewall group … wasn't created by Tramline":_ you have a group with that name already. Rename it, then try again.
+
+More: [docs/adapters/vultr.md](docs/adapters/vultr.md)
+
+</details>
+
+<details>
+<summary><strong>Linode (Akamai Cloud)</strong>: budget VPSes in the Americas, Europe and Asia-Pacific (about 5 minutes)</summary>
+
+<br>
+
+**You need:** a Linode account with a payment method. There's no free tier, but a Nanode (1 vCPU, 1 GB) costs $5 a month, billed by the hour, with 1 TB of traffic out included.
+
+**1. Create a token.** In [Cloud Manager](https://cloud.linode.com/), open your profile menu (top right) → **API Tokens** → **Create a Personal Access Token**. Name it `tramline`, pick an expiry, set **Linodes** and **Firewalls** to **Read/Write** and everything else to **No Access**, then **Create Token** and copy it. It's shown once.
+
+**2. Let the Linodes reach Tramline.** Linodes join over the internet, so they need a public address for Tramline. Pick the one that fits:
+
+- **Tramline runs at home or on a private network** (most people): use a Cloudflare tunnel. It needs a domain on Cloudflare; the free plan is fine.
+  1. In Cloudflare, go to **My Profile → API Tokens → Create Token → Create Custom Token**. Give it **Account → Cloudflare Tunnel → Edit** and **Zone → DNS → Edit**, limited to your domain.
+  2. In Tramline, open **Nodes**, click **+ Add** (or the **+** button on **Tramline Control Plane**) and choose **Public Access Tunnel**. Paste the token and click **Next**.
+  3. Choose a subdomain (e.g. `tramline`) and your domain.
+  4. Set **Run the connector on** to a node that's always on, and **Tramline's address for the connector** to where that node reaches Tramline (e.g. `http://192.168.1.20:3000`). Click **Create tunnel**.
+  5. Wait for the tunnel's badge to say **Connected**. Machines can't join until it does.
+
+  _I'll run it myself_ also works, but the command it shows has to keep running, e.g. as a service. If it stops, new machines can't join.
+
+- **Tramline already has a public HTTPS address:** set `TRAMLINE_AGENT_URL=https://<that address>` in `apps/web/.env`, then restart Tramline.
+
+Either way, the **Public Access Tunnel** node (or **Control Plane** inspector) should now show `https://…`.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Linode**, and paste the token.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Linode provider group on the canvas, name it, pick a region such as **us-east (Newark, NJ)** and a size such as **Nanode 1GB**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+The node shows _Waiting to enroll_ for a few minutes while the Linode boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In Cloud Manager it appears under **Linodes** with the tag `tramline`, behind the Cloud Firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Its root password is random, never kept, and locked, and password sign-in over SSH is off.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Linode, and billing stops. The firewalls `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the personal access token":_ copy the whole token again, or create a new one; check it hasn't expired.
+- _"needs Read/Write for Linodes and Firewalls":_ create a token with both scopes, and edit the account.
+- _"needs configuration-profile interfaces":_ under **Account → Settings**, let new Linodes use configuration-profile interfaces, not only Linode interfaces.
+- _A region is missing:_ only regions with the Metadata service (which cloud-init needs) and Cloud Firewalls are listed.
+
+More: [docs/adapters/linode.md](docs/adapters/linode.md)
 
 </details>
 
@@ -525,7 +693,7 @@ More: [docs/adapters/lambda.md](docs/adapters/lambda.md)
 
 ## Grow and shrink automatically
 
-On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. When a deployment has nowhere to run, the pool creates a machine for it; once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
+On **Nodes**, click **New pool** inside a provider group (or via **+ Add** / <kbd>⌘K</kbd>) and pick a compute account, a region and a size, with a minimum and a maximum. **Add a size** gives it up to five: when a deployment has nowhere to run, the pool creates a machine of the cheapest size that fits it, so small services get small machines and a big one still gets room. Once a machine has run nothing for 15 minutes, it's destroyed. A pool can serve every environment or just one, and a monthly cap keeps it from growing past what you want to spend. Tramline shows the cost and asks before a pool can grow.
 
 ## Compare where to run something
 

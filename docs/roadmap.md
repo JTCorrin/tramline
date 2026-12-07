@@ -678,14 +678,19 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
 **7c: node pools**
 
 - **Node pools ✅** (unit-tested against the fake adapter), on the Nodes page:
-  - **A pool** is an adapter account, a region and a size, with a minimum, a maximum, an idle time (15 minutes by default) and an optional monthly spend cap. It serves every environment, or just one. Its machines take no other environment's work, and a pool whose environment is deleted takes none and shrinks to nothing.
+  - **A pool** is an adapter account, a region and one or more sizes, with a minimum, a maximum, an idle time (15 minutes by default) and an optional monthly spend cap. It serves every environment, or just one. Its machines take no other environment's work, and a pool whose environment is deleted takes none and shrinks to nothing.
   - **Growing:** every 30 seconds, a pool adds a machine when a deployment has been queued with nowhere to run, isn't tied to another node by its data or a pin, and fits the pool's size (90% of its memory, to leave room for the system). It adds one at a time, and waits for each to join and take the work. It never goes past its maximum or its cap (at 730 hours a month), and keeps its minimum.
   - **Shrinking:** a machine that has run nothing for the idle time is removed like any node: cordoned, its machine destroyed, then forgotten. One holding a service's data, serving as an edge node or running the tunnel's connector stays.
   - **Failures:** a provider error shows on the pool and backs off for 5 minutes. A machine that hasn't enrolled within an hour is destroyed.
   - **Guardrails:** creating a pool, raising its maximum or loosening its cap asks first, saying what it can cost a month.
   - **Removing a pool** drains its machines (deployments move to other nodes), destroys each once it's empty, and then the pool goes. It refuses while a machine holds a service's data.
   - **Leftover machines:** **Find leftovers** on a compute account lists machines with Tramline's tag that no node or enrolling machine accounts for, from `listNodes`, each with a Destroy button.
-  - **Not yet:** spot machines, several sizes per pool, and GPU pools (7d).
+  - **Several sizes ✅** (unit-tested against the fake adapter, with a component test for the form): up to five per pool, kept cheapest first.
+    - **Growing:** it adds the cheapest size that fits the deployment that has waited longest. When the cap can't cover that size, the next deployment in line gets a go. The minimum is kept with the cheapest size.
+    - **Costs:** each machine counts at its own size's price, now and against the cap; the most it can cost is its maximum at its dearest size, which is what the guardrails confirm.
+    - **Rules:** a pool's sizes either all have GPUs or none do, and a spot pool's all have spot prices.
+    - **Changing them:** `PATCH /node-pools/:id` with `offers` replaces the sizes; machines it has keep theirs, and one whose size is gone counts at the dearest size. The Nodes page sets sizes when a pool is made.
+  - Spot pools are under Phase 8 (opt-in spot), and GPU pools under 7d.
 - **Agent updates ✅** (unit-tested): **Update agent** on the Nodes page, so nodes (and later pools) don't run old agents.
   - **How:** the agent pulls its own image again. If it's newer, it starts a short-lived helper from the new image, with only the Docker socket and no network. The helper renames and stops the old agent, starts a new one under its name with the same settings and state volume, and removes the old one once the new one has stayed up for 15 seconds. Otherwise it puts the old one back.
   - **Outcome:** kept in the state volume, so whichever agent runs afterwards reports it: up to date, updated from one image to another, or failed and why. One that doesn't finish within 15 minutes counts as failed.
@@ -712,7 +717,7 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Mesh:** Lambda's firewall rules are one account-wide list, replaced on every write, so Tramline reads it, adds a UDP 51820 rule if none covers it, and writes back every rule it had. A node offers its interface's address as its mesh endpoint only when that port is open and the address is public. No edge nodes: the firewall can't open TCP 80 and 443 to one machine.
   - **Safety:** instances carry the tag `tramline=node`, and only those (or ones launched with only the throwaway key) are listed or terminated.
   - **Later:** per-instance firewall rulesets (attached at launch) could scope the mesh rule to Tramline's nodes and allow edge nodes; Lambda's docs don't yet say how they combine with the account-wide rules.
-- **Spending guardrails** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool, idle shutdown, and opt-in spot for training and batch jobs with checkpoints to a volume or bucket.
+- **Spending guardrails ✅** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool and idle shutdown come with every pool (7c), and opt-in spot with Phase 8. Checkpoints for training and batch jobs wait for Phase 8.7's buckets.
 - **Later:** providers that run the container for you (RunPod pods and serverless, Modal, Vast.ai containers) can't run the agent, so they need a different "runtime adapter" contract. That waits until after Phase 8.
 
 **Exit (7):** add a GCP/Azure account → deploy a service with no capacity available → a VM is provisioned, the service runs on it, and removing the pool cleans up the VM. A service asking for one GPU lands on a Lambda (or other GPU) node and sees the GPU with `nvidia-smi`.
@@ -784,16 +789,45 @@ What a hostile workload tries, from a published account of one on another platfo
     - **Watching:** each adapter says how its spot machines hear (`capabilities.spotNotice`): AWS's IMDSv2 `spot/instance-action` (two minutes' notice), GCP's `instance/preempted` (about 30 seconds) or Azure's Scheduled Events `Preempt` (at least 30 seconds). On a spot machine, the agent runs a spot watcher (its own image, host network, no capabilities, nothing mounted) that asks every 5 seconds.
     - **Acting on it:** the agent reports the notice, and the node is taken back at once: it costs nothing from then on, its work moves as when draining while it still runs, and its pool grows a replacement in the next pass. The 90-second offline check stays, for machines that go without notice or with an older agent.
   - **Not yet:** checkpoints for training and batch jobs (with Phase 8.7's buckets).
-- **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
-  - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
-  - **AWS Lightsail** from $3.50/month. It has its own API (`CreateInstances`, bundles from `GetBundles`), not EC2's, so it's a separate adapter that can reuse the AWS signing code.
-  - **DigitalOcean** from $4/month (API v2, bearer token; sizes from `GET /v2/sizes` with hourly and monthly prices).
-  - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
+- **Budget VPS adapters ✅:** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
+  - **Vultr** (`@tramline/adapter-vultr`, guide in `docs/adapters/vultr.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an API key sent as a bearer token with plain `fetch`, no SDK. Vultr keys can't be scoped, so the guide limits them by Access Control (an IP allowlist) instead.
+    - **Machines:** Ubuntu 24.04 instances (the image looked up in `GET /os`) with cloud-init user data, the `tramline` tag, the node's name as label and hostname, no IPv6 and no backups. Vultr always sets a root password; the activation email is off and cloud-init locks it. Sizes: each region's Cloud Compute and Optimized Cloud plans up to 16 vCPUs, from $3.50/month; the IPv6-only plans (from $2.50), GPU plans and block-storage VX1 plans are left out.
+    - **Prices:** `cappedHourly` over the region's own price (`location_cost`), the plan's `bandwidth` as included traffic out, and $0.01/GB past it, Vultr's published overage rate.
+    - **The address:** read from Vultr's metadata service in cloud-init, rather than reserving one first ($3/month each). `createNode` waits up to two minutes for it so the node shows it from the start.
+    - **Mesh:** a `tramline-mesh` firewall group allowing only UDP 51820 in. An instance has one group, so `setEdge` moves an edge node to `tramline-edge` (UDP 51820, TCP 80 and 443) and back.
+    - **Safety:** only tagged instances are listed or deleted; a group counts as Tramline's only with its name and a rule noted `tramline`; a failed create deletes its instance. No `resizeDisk`: a Vultr disk comes with its plan.
+  - **AWS Lightsail** (`@tramline/adapter-lightsail`, guide and IAM policy in `docs/adapters/lightsail.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an IAM user's access key. Lightsail's own JSON API, not EC2's, signed with the AWS adapter's SigV4 code (now `@tramline/adapter-aws/sigv4`, checked against AWS's published test vectors), with no AWS SDK.
+    - **Sizes:** each region's active Linux bundles with a public IPv4 address, up to 16 vCPUs, from $5/month (the $3.50 bundles are IPv6-only, so they're left out). Hourly prices are the monthly price over 744 hours, as Lightsail publishes them, capped at the monthly price; each size includes its plan's traffic, with the region's overage rate past it.
+    - **Machines:** the region's Ubuntu 24.04 blueprint, IPv4 only, in the first availability zone with room. The user data is the enrollment script as a shell script, since Lightsail runs launch scripts after one of its own. A throwaway `tramline-no-login` key replaces Lightsail's default key pair, and the metadata service takes IMDSv2 tokens only, one hop.
+    - **Ports:** once an instance runs, its firewall is set to UDP 51820 only, closing the SSH Lightsail opens; edge nodes also get TCP 80 and 443. Disks can't grow in place on Lightsail, so `diskResize` is off.
+    - **Safety:** only instances tagged `tramline=node` are listed, deleted or changed, the policy limits deletes and port changes to them, and a failed create deletes the instance.
+  - **DigitalOcean** from $4/month (`@tramline/adapter-digitalocean`, guide in `docs/adapters/digitalocean.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token (Full Access, or the custom scopes in the guide), sent as a bearer token with plain `fetch`, with no DigitalOcean SDK.
+    - **Machines:** Ubuntu 24.04 Droplets with cloud-init user data, the `tramline` tag, public IPv4, no IPv6, no web console agent, and a throwaway SSH key so DigitalOcean emails no root password. Sizes: each region's available x86 sizes up to 16 vCPUs; GPU Droplets are left out.
+    - **Prices:** the hourly price or the monthly cap ÷ 730, whichever is lower; the size's included transfer (1 TB = 1,000 GiB, counted as 1,000 GB), and $0.01/GiB past it. Transfer is pooled across an account's Droplets, so the per-machine figure is conservative.
+    - **The address:** the Droplet's own public IPv4, read from the metadata service by cloud-init. No reserved IP: it can only be assigned once the Droplet runs, and replies to traffic on it leave from the Droplet's own address.
+    - **Mesh:** one `tramline-mesh` cloud firewall per account, allowing only UDP 51820 in, applied by tag. Edge nodes are added by ID to `tramline-edge`, for TCP 80 and 443.
+    - **Safety:** only tagged Droplets are listed or deleted; firewalls and the SSH key have no labels, so it only uses ones whose contents match what it makes; a failed create removes the Droplet.
+    - **Not supported:** growing a disk (DigitalOcean only grows one by moving the Droplet to a bigger size, powered off, for good) and spot machines.
+  - **Linode (Akamai)** from $5/month (`@tramline/adapter-linode`, guide in `docs/adapters/linode.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token with Read/Write for Linodes and Firewalls, sent as a bearer token with plain `fetch`, with no Linode SDK.
+    - **Offers:** regions that are up with Linodes, Cloud Firewalls and the Metadata service (cloud-init's user data needs it). Sizes are the region's plans up to 16 vCPUs that it doesn't mark unavailable, without GPU or accelerated plans, at the region's price where it has its own, capped at the monthly price ÷ 730. Each carries its included transfer and the region's overage rate from Linode's API.
+    - **Machines:** Ubuntu 24.04 Linodes with cloud-init user data through Metadata and the `tramline` tag. Linode requires a root password, so each gets a long random one that's never kept, plus a throwaway SSH key; cloud-init turns off SSH password sign-in and locks the password.
+    - **Mesh:** the `tramline-mesh` Cloud Firewall (inbound DROP, UDP 51820 only) is attached at create. A Linode can be in only one firewall, so edge nodes are moved into `tramline-edge` (the mesh rule plus TCP 80 and 443) and back, in one call that replaces the Linode's firewall.
+    - **Safety:** only tagged Linodes are listed or deleted, firewalls are only used when Tramline made them, a Linode behind someone else's firewall is left alone, and a failed create deletes what it made.
+    - **Not supported:** disk resizing (a Linode's disk can't outgrow its plan) and spot.
   - **What to check for each:**
     - These providers bill hourly up to a monthly cap, so a size's hourly price is its monthly price ÷ 730 when that's lower.
     - The cheapest plans can be IPv6-only or limited to a few regions. The mesh and edge nodes need IPv4, so sizes say which they have.
     - 512 MB to 1 GB of memory leaves little room once Docker and the agent are running, so placement counts that overhead.
     - Included transfer: most plans include some traffic out each month, so the egress estimate charges only what's past it.
+  - **Ready in core ✅** (unit-tested):
+    - An offer can say how much traffic out it includes a month (`includedEgressGb`), and the comparison charges only what's past it.
+    - A new machine is judged by the memory it leaves for services: a tenth is kept back for the system, Docker and the agent, and never less than 256 MB. So a 512 MB size takes 256 MB of requests and a 1 GB size 768. Pools use the same rule; nodes already running are still judged by the scheduler as before.
+    - `cappedHourly` in the adapter SDK prices an hour at the monthly cap ÷ 730 when that's lower.
+    - Sizes without a public IPv4 address are left out: the mesh and edge nodes need one.
 - **As planned:**
   - Catalog sync jobs call each adapter's `listOffers`, GPU offers included, so the same card can be compared across providers. Behind them: AWS Price List Query API (already in the AWS adapter), GCP Cloud Billing Catalog API, Azure Retail Prices API (public), Hetzner API, and a Proxmox cost entered by the user. Results are cached in `price_offer` (vcpu, mem, arch, on-demand/spot $/hr, egress $/GB, fetchedAt).
   - Placement engine: requirements (cpu/mem/arch/region constraints) → use existing capacity first (zero marginal cost) → otherwise ranked offers, including an egress estimate for cross-group traffic.
@@ -822,10 +856,11 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - On a canvas: **Template…** in the right-click menu, each template by name in ⌘K, and **Start from a template** on an empty canvas.
     - The dialog shows the services (which ones are public or have a volume), what they reserve, the questions, and **Add to canvas** or **Deploy**, warning when deploying also sends other staged changes.
   - **API and MCP:** `GET /templates`, `POST /projects/:id/templates`, and the `list_templates` and `add_template` tools.
-  - **In the gallery:** Supabase, n8n (with its own Postgres) and Uptime Kuma.
+  - **In the gallery:** Supabase, Convex (with an admin key issued without SSH), n8n (with its own Postgres) and Uptime Kuma.
+  - **Start order ✅:** a service lists the ones it starts after (`deploy.dependsOn`). It's placed once they're online, and one that crash-loops while they finish starting gets a grace period rather than counting as failed.
+  - **Private dashboards ✅** (#77): a service with a port and no public domain, like Supabase's Studio, has an **Open** button. It gets an address of its own (through the tunnel, or under the base domain), and the edge lets in only people still in the organization, each with a key of their own for 12 hours.
+  - **Pre-deploy command ✅** (#78): runs once, before a deploy's replicas start, e.g. migrations.
   - **Not yet:**
-    - a sign-in-gated route to Studio and other private dashboards;
-    - start order: services that need the database restart until it's ready;
     - Mailcow and the AI sandbox;
     - organization-private templates and exporting an environment as one.
 - **Supabase ✅** (not yet deployed end to end; that's the exit test):
@@ -837,12 +872,13 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - Realtime's keys and pg-meta's key;
     - Storage's S3 keys;
     - a seed for pgsodium's root key, which the database writes on each start, so Vault secrets survive a new container.
-  - **Left out:** imgproxy, Logflare and Vector, Supavisor and Edge Functions.
+  - **Edge Functions ✅** (#76): the functions runtime, behind Kong.
+  - **Left out:** imgproxy, Logflare and Vector, and Supavisor.
 - **Supabase (as planned):**
   - **The stack:** Postgres, Auth (GoTrue), the REST API (PostgREST), Realtime, Storage, the meta API and Studio, behind its Kong gateway.
   - **Generated values:** the JWT secret, and anon and service-role keys signed with it.
   - **Reaching it:** one public domain on the gateway, and Postgres through the TLS-only TCP proxy for outside tools.
-  - **Security:** Studio has no login of its own, so it is never given a public domain. It stays private, reachable through Tramline itself (a sign-in-gated route, or a port-forward from the CLI).
+  - **Security:** Studio has no login of its own, so it is never given a public domain. It stays private, reachable through Tramline itself (**Open**, signed in, as above).
   - **Backups:** the Postgres volume is backed up like any database.
 - **Mailcow second:** a full mail server ([mailcow-dockerized](https://github.com/mailcow/mailcow-dockerized)). It needs things no other template does, so it shows what the format and the nodes are missing:
   - **The stack:** Postfix, Dovecot, Rspamd, SOGo webmail, MariaDB, Redis, Unbound, ClamAV (optional, it wants about 1.5 GB of memory), and the admin UI behind Tramline's ingress.

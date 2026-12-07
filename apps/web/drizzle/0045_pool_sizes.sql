@@ -1,0 +1,1 @@
+ALTER TABLE `node_pool` ADD `sizes` text;

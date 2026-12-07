@@ -36,7 +36,13 @@ export const Offer = z.object({
 	/** US dollars an hour; null when unknown (hardware you own, say). */
 	hourly: z.number().nonnegative().nullable(),
 	spotHourly: z.number().nonnegative().nullable(),
-	egressPerGb: z.number().nonnegative().nullable()
+	egressPerGb: z.number().nonnegative().nullable(),
+	/**
+	 * GB of traffic out a month the size comes with, which budget providers
+	 * include; only what's past it is charged at `egressPerGb`. Missing or null
+	 * when nothing is included.
+	 */
+	includedEgressGb: z.number().nonnegative().nullable().optional()
 });
 export type Offer = z.infer<typeof Offer>;
 

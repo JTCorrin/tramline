@@ -1,5 +1,5 @@
 export * from './contract';
-export { cloudInit } from './cloud-init';
+export { cloudInit, enrollScript, type EnrollInstall } from './cloud-init';
 export { conformance, type ConformanceOptions } from './conformance';
 export {
 	credentialFields,
@@ -10,6 +10,8 @@ export {
 } from './fields';
 export { fakeAdapter, FAKE_TOKEN } from './fake';
 export {
+	cappedHourly,
+	HOURS_PER_MONTH,
 	mapConcurrent,
 	pollUntil,
 	ProviderError,
