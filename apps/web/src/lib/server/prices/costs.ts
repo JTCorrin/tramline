@@ -61,13 +61,19 @@ export function nodeCosts(db: DbOrTx): Map<string, NodeCost> {
 			.all()
 			.map((o) => [`${o.accountId}\n${o.region}\n${o.offerId}`, o])
 	);
+	// a pool machine without a catalog price pays its size's price in the pool
 	const pools = new Map(
 		db
-			.select({ id: nodePool.id, hourly: nodePool.hourly })
+			.select({ id: nodePool.id, hourly: nodePool.hourly, sizes: nodePool.sizes })
 			.from(nodePool)
 			.all()
-			.map((p) => [p.id, p.hourly])
+			.map((p) => [p.id, p])
 	);
+	const poolHourly = (poolId: string, offer: string | null) => {
+		const pool = pools.get(poolId);
+		if (!pool) return null;
+		return pool.sizes?.find((s) => s.offer === offer)?.hourly ?? pool.hourly;
+	};
 	const costs = new Map<string, NodeCost>();
 	for (const n of db
 		.select({
@@ -96,7 +102,7 @@ export function nodeCosts(db: DbOrTx): Map<string, NodeCost> {
 				: undefined;
 		const hourly =
 			(n.spot ? offer?.spotHourly : offer?.hourly) ??
-			(n.poolId ? pools.get(n.poolId) : null) ??
+			(n.poolId ? poolHourly(n.poolId, n.offer) : null) ??
 			null;
 		costs.set(
 			n.id,

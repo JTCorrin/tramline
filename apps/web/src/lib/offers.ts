@@ -18,6 +18,19 @@ export function defaultOffer<T extends { id: string; memoryMb: number }>(offers:
 	return (offers.find((o) => o.memoryMb >= MIN_MEMORY_MB) ?? offers[0])?.id ?? '';
 }
 
+/** A pool's dearest size's price an hour, the most one machine costs; null when one has no price. */
+export function dearestHourly(sizes: { hourly: number | null }[]) {
+	const prices = sizes.map((s) => s.hourly);
+	return !prices.length || prices.some((p) => p === null)
+		? null
+		: Math.max(...(prices as number[]));
+}
+
+/** "Small, Large": a pool's sizes by name, cheapest first. */
+export function sizeNames(sizes: { name: string }[]) {
+	return sizes.map((s) => s.name).join(', ');
+}
+
 /** Why a size is too small, or null when it's fine. */
 export function tooSmall(offer: { memoryMb: number } | undefined) {
 	if (!offer || offer.memoryMb >= MIN_MEMORY_MB) return null;

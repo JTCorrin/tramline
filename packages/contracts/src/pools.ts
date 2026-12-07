@@ -3,11 +3,31 @@ import { EntityId } from './ids';
 
 /**
  * Node pools: machines Tramline creates and destroys by itself. A pool is an
- * adapter account, a region and a size. When a deployment can't be placed
- * anywhere and would fit that size, the pool adds a machine (up to its
- * maximum and spend cap); a machine that has run nothing for `idleMinutes`
- * is destroyed (down to its minimum).
+ * adapter account, a region and one or more sizes. When a deployment can't be
+ * placed anywhere and would fit one of them, the pool adds a machine of the
+ * cheapest size that fits (up to its maximum and spend cap); a machine that
+ * has run nothing for `idleMinutes` is destroyed (down to its minimum).
  */
+
+/** Sizes one pool can grow with. */
+export const MAX_POOL_SIZES = 5;
+
+const OFFER_ID = z.string().trim().min(1).max(128);
+
+/** A size a pool grows with, and what it pays for one. */
+export const PoolSize = z.object({
+	id: z.string(),
+	name: z.string(),
+	vcpus: z.number().int(),
+	memoryMb: z.number().int(),
+	/** Its GPUs; a pool of GPU machines only grows for work that needs GPUs. */
+	gpu: z
+		.object({ model: z.string(), count: z.number().int(), vramGb: z.number().nullable() })
+		.nullable(),
+	/** What it pays: the spot price for a spot pool. null when the provider doesn't say (e.g. Proxmox without a price). */
+	hourly: z.number().nullable()
+});
+export type PoolSize = z.infer<typeof PoolSize>;
 
 const POOL_NAME = z
 	.string()
@@ -36,18 +56,10 @@ export const NodePool = z.object({
 	name: z.string(),
 	account: z.object({ id: z.string(), name: z.string(), adapter: z.string() }),
 	region: z.string(),
-	offer: z.object({
-		id: z.string(),
-		name: z.string(),
-		vcpus: z.number().int(),
-		memoryMb: z.number().int(),
-		/** Its GPUs; a pool of GPU machines only grows for work that needs GPUs. */
-		gpu: z
-			.object({ model: z.string(), count: z.number().int(), vramGb: z.number().nullable() })
-			.nullable(),
-		/** What it pays: the spot price for a spot pool. null when the provider doesn't say (e.g. Proxmox without a price). */
-		hourly: z.number().nullable()
-	}),
+	/** Its cheapest size: the first of `sizes`. */
+	offer: PoolSize,
+	/** The sizes it grows with, cheapest first. */
+	sizes: z.array(PoolSize).min(1),
 	/**
 	 * Its machines are spot machines: they take only services that allow spot,
 	 * and one the provider takes back is replaced.
@@ -60,10 +72,19 @@ export const NodePool = z.object({
 	...limits,
 	/** Its machines: enrolled nodes, and ones still being created. */
 	nodes: z.array(
-		z.object({ id: z.string(), name: z.string(), idleSince: z.iso.datetime().nullable() })
+		z.object({
+			id: z.string(),
+			name: z.string(),
+			/** Its size's name; null when the machine's size isn't known. */
+			size: z.string().nullable(),
+			idleSince: z.iso.datetime().nullable()
+		})
 	),
 	provisioning: z.number().int(),
-	/** Estimated monthly cost now, and at its maximum (730 hours a month). */
+	/**
+	 * Estimated monthly cost now, each machine at its size's price, and at its
+	 * maximum with every machine of its dearest size (730 hours a month).
+	 */
 	monthly: z.object({ now: z.number(), max: z.number() }).nullable(),
 	/** Removing: its machines are draining, and it goes once they're destroyed. */
 	removing: z.boolean(),
@@ -82,7 +103,10 @@ export const CreateNodePool = z
 		name: POOL_NAME,
 		account: EntityId,
 		region: z.string().trim().min(1).max(64),
-		offer: z.string().trim().min(1).max(128),
+		/** One size; or give `offers`. */
+		offer: OFFER_ID.optional(),
+		/** The sizes it may grow with; it picks the cheapest that fits the work. */
+		offers: z.array(OFFER_ID).min(1).max(MAX_POOL_SIZES).optional(),
 		environmentId: EntityId.nullable().default(null),
 		minNodes: limits.minNodes.default(0),
 		maxNodes: limits.maxNodes.default(3),
@@ -94,11 +118,19 @@ export const CreateNodePool = z
 	.refine((p) => p.minNodes <= p.maxNodes, {
 		message: 'The minimum is more than the maximum',
 		path: ['minNodes']
+	})
+	.refine((p) => !!p.offer !== !!p.offers, {
+		message: 'Give a size (offer) or sizes (offers)',
+		path: ['offers']
 	});
 export type CreateNodePool = z.input<typeof CreateNodePool>;
 
 export const UpdateNodePool = z
-	.object(limits)
+	.object({
+		...limits,
+		/** Replaces the sizes it grows with. Machines it already has keep theirs. */
+		offers: z.array(OFFER_ID).min(1).max(MAX_POOL_SIZES)
+	})
 	.partial()
 	.strict()
 	.refine((p) => p.minNodes === undefined || p.maxNodes === undefined || p.minNodes <= p.maxNodes, {

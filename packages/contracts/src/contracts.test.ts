@@ -24,6 +24,7 @@ import {
 	StageVariables,
 	UpdateNode,
 	UpdateNodePool,
+	CreateNodePool,
 	UpdateProject,
 	UpdatePublicTunnel,
 	Variable,
@@ -449,6 +450,18 @@ describe('contract hardening', () => {
 
 		expect(UpdateNodePool.safeParse({ minNodes: 5, maxNodes: 2 }).success).toBe(false);
 		expect(UpdateNodePool.safeParse({ minNodes: 2, maxNodes: 5 }).success).toBe(true);
+		const pool = { name: 'web', account: 'acct_1', region: 'eu-1', maxNodes: 2 };
+		expect(CreateNodePool.safeParse({ ...pool, offer: 'small' }).success).toBe(true);
+		expect(CreateNodePool.safeParse({ ...pool, offers: ['small', 'large'] }).success).toBe(true);
+		// a size or sizes, not both or neither, and not too many
+		expect(CreateNodePool.safeParse({ ...pool, offer: 'small', offers: ['large'] }).success).toBe(
+			false
+		);
+		expect(CreateNodePool.safeParse(pool).success).toBe(false);
+		expect(
+			CreateNodePool.safeParse({ ...pool, offers: ['a', 'b', 'c', 'd', 'e', 'f'] }).success
+		).toBe(false);
+		expect(UpdateNodePool.safeParse({ offers: [] }).success).toBe(false);
 		expect(
 			CreateOidcTrust.safeParse({
 				repository: '../evil',

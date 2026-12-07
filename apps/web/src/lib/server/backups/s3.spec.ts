@@ -10,7 +10,7 @@ describe('S3 endpoint safety', () => {
 		['10.231.0.5', true],
 		['10.0.0.8', true],
 		['172.20.1.1', true],
-		['192.168.5.3', true],
+		['192.168.1.3', true],
 		['100.64.0.1', true],
 		['::ffff:169.254.169.254', true],
 		['::ffff:a9fe:a9fe', true],
@@ -30,7 +30,7 @@ describe('S3 endpoint safety', () => {
 	});
 
 	it('allows private ranges when asked (a MinIO on the LAN), but never loopback, metadata or the mesh', () => {
-		expect(isBlockedS3Ip('192.168.5.3', true)).toBe(false);
+		expect(isBlockedS3Ip('192.168.1.3', true)).toBe(false);
 		expect(isBlockedS3Ip('10.0.0.8', true)).toBe(false);
 		expect(isBlockedS3Ip('fd12:3456::1', true)).toBe(false);
 		expect(isBlockedS3Ip('10.231.0.5', true)).toBe(true);
@@ -70,7 +70,7 @@ describe('S3 endpoint safety', () => {
 			'cannot point at 169.254.169.254'
 		);
 		expect(() => assertSafeS3Endpoint('http://[::1]:9000')).toThrow('cannot point at [::1]');
-		expect(assertSafeS3Endpoint('http://192.168.5.3:9000', { allowPrivate: true }).port).toBe(
+		expect(assertSafeS3Endpoint('http://192.168.1.3:9000', { allowPrivate: true }).port).toBe(
 			'9000'
 		);
 	});
