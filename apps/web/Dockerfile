@@ -18,6 +18,7 @@ COPY packages/adapters/digitalocean/package.json packages/adapters/digitalocean/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
 COPY packages/adapters/hetzner/package.json packages/adapters/hetzner/
 COPY packages/adapters/lambda/package.json packages/adapters/lambda/
+COPY packages/adapters/lightsail/package.json packages/adapters/lightsail/
 COPY packages/adapters/linode/package.json packages/adapters/linode/
 COPY packages/adapters/manual/package.json packages/adapters/manual/
 COPY packages/adapters/proxmox/package.json packages/adapters/proxmox/

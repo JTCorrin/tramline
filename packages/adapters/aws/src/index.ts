@@ -341,6 +341,7 @@ export function awsAdapter(options: ClientOptions = {}) {
 		credentials,
 		capabilities: {
 			spot: true,
+			spotNotice: 'aws-imds',
 			arch: ['amd64'],
 			autoProvision: true,
 			gpus: false,

@@ -22,7 +22,33 @@ function assertSafeValue(name: string, value: string) {
 	}
 }
 
-export function cloudInit(install: { url: string; token: string; publicAddress?: string }) {
+export interface EnrollInstall {
+	url: string;
+	token: string;
+	publicAddress?: string;
+}
+
+export function cloudInit(install: EnrollInstall) {
+	const script = enrollScript(install);
+	return [
+		'#cloud-config',
+		'write_files:',
+		'  - path: /run/tramline-enroll.sh',
+		"    permissions: '0700'",
+		'    content: |',
+		...script.split('\n').map((line) => `      ${line}`),
+		'runcmd:',
+		'  - [sh, /run/tramline-enroll.sh]',
+		''
+	].join('\n');
+}
+
+/**
+ * The shell script inside `cloudInit`'s user data, which installs Docker and
+ * enrolls the machine, for providers whose user data must be a shell script
+ * rather than cloud-config (Lightsail runs it after a script of its own).
+ */
+export function enrollScript(install: EnrollInstall) {
 	assertSafeValue('url', install.url);
 	assertSafeValue('token', install.token);
 	if (install.publicAddress !== undefined) assertSafeValue('publicAddress', install.publicAddress);
@@ -41,7 +67,7 @@ export function cloudInit(install: { url: string; token: string; publicAddress?:
 	}
 
 	const quote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
-	const script = [
+	return [
 		'set -eu',
 		"trap 's=$?; command -v rm >/dev/null 2>&1 && rm -f /run/tramline-install.sh || true; exit $s' EXIT",
 		'if ! command -v docker >/dev/null 2>&1; then',
@@ -78,16 +104,5 @@ export function cloudInit(install: { url: string; token: string; publicAddress?:
 		'  attempt=$((attempt + 1))',
 		`  sleep ${ENROLL_DELAY_SECONDS}`,
 		'done'
-	].join('\n');
-	return [
-		'#cloud-config',
-		'write_files:',
-		'  - path: /run/tramline-enroll.sh',
-		"    permissions: '0700'",
-		'    content: |',
-		...script.split('\n').map((line) => `      ${line}`),
-		'runcmd:',
-		'  - [sh, /run/tramline-enroll.sh]',
-		''
 	].join('\n');
 }

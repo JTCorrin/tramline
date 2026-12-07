@@ -22,6 +22,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `files`: it writes a service's config files (`DesiredContainer.files`) into its containers.
  * `args`: it runs an image with arguments for its entrypoint (`DesiredContainer.args`).
  * `private-routes`: its ingress lets only holders of a key through (`IngressRoute.gate`).
+ * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
  */
 export const AGENT_FEATURES = [
 	'tunnel',
@@ -29,7 +30,8 @@ export const AGENT_FEATURES = [
 	'self-update',
 	'files',
 	'args',
-	'private-routes'
+	'private-routes',
+	'spot-notice'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -395,6 +397,31 @@ export const DesiredTunnel = z.object({
 
 export type DesiredTunnel = z.infer<typeof DesiredTunnel>;
 
+/**
+ * How a spot machine hears it's about to be taken back, from its metadata
+ * service: AWS's IMDSv2 `spot/instance-action` (two minutes' notice), GCP's
+ * `instance/preempted` (30 seconds) or Azure's Scheduled Events `Preempt`
+ * (at least 30 seconds). The adapter says which its machines speak.
+ */
+export const SPOT_NOTICE_PROTOCOLS = [
+	'aws-imds',
+	'gcp-metadata',
+	'azure-scheduled-events'
+] as const;
+export const SpotNoticeProtocol = z.enum(SPOT_NOTICE_PROTOCOLS);
+export type SpotNoticeProtocol = z.infer<typeof SpotNoticeProtocol>;
+
+/** A spot machine's provider said it's taking the machine back. */
+export const SpotNotice = z.object({
+	/** What the provider will do, as it says it: `terminate`, `stop`, `preempt`. */
+	action: z.string().max(64),
+	/** When, if it says; null when it doesn't (GCP). */
+	at: z.iso.datetime().nullable(),
+	/** When the watcher first saw it. */
+	seenAt: z.iso.datetime()
+});
+export type SpotNotice = z.infer<typeof SpotNotice>;
+
 export const DesiredState = z.object({
 	/** Hash of the document; the agent echoes it to long-poll for changes. */
 	revision: z.string(),
@@ -418,6 +445,11 @@ export const DesiredState = z.object({
 	 * so it never runs one twice.
 	 */
 	agentUpdate: z.object({ id: z.string() }).nullable().default(null),
+	/**
+	 * This is a spot machine: watch its metadata service for the provider's
+	 * notice that it's taking the machine back, so its work can move first.
+	 */
+	spotNotice: SpotNoticeProtocol.nullable().optional(),
 	ingress: z.object({
 		httpPort: z.number().int(),
 		/** Serve HTTPS with automatic certificates (real domains only). */
@@ -549,7 +581,9 @@ export const AgentReport = z.object({
 	/** What service containers tried since the last report. */
 	security: z.array(SecurityCount).max(1000).optional(),
 	/** Whether failed SSH logins on the node are being read. Absent from older agents. */
-	sshWatch: SshWatch.optional()
+	sshWatch: SshWatch.optional(),
+	/** The provider's notice that it's taking this spot machine back, once one came. */
+	spotNotice: SpotNotice.nullable().optional()
 });
 
 export type AgentReport = z.infer<typeof AgentReport>;

@@ -70,6 +70,7 @@
 		"@tramline/adapter-gcp": "workspace:*",
 		"@tramline/adapter-hetzner": "workspace:*",
 		"@tramline/adapter-lambda": "workspace:*",
+		"@tramline/adapter-lightsail": "workspace:*",
 		"@tramline/adapter-linode": "workspace:*",
 		"@tramline/adapter-manual": "workspace:*",
 		"@tramline/adapter-proxmox": "workspace:*",
