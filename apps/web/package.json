@@ -73,6 +73,7 @@
 		"@tramline/adapter-manual": "workspace:*",
 		"@tramline/adapter-proxmox": "workspace:*",
 		"@tramline/adapter-sdk": "workspace:*",
+		"@tramline/adapter-vultr": "workspace:*",
 		"@tramline/client": "workspace:*",
 		"@tramline/contracts": "workspace:*",
 		"@tramline/mcp": "workspace:*",

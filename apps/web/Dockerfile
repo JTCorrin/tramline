@@ -20,6 +20,7 @@ COPY packages/adapters/hetzner/package.json packages/adapters/hetzner/
 COPY packages/adapters/lambda/package.json packages/adapters/lambda/
 COPY packages/adapters/manual/package.json packages/adapters/manual/
 COPY packages/adapters/proxmox/package.json packages/adapters/proxmox/
+COPY packages/adapters/vultr/package.json packages/adapters/vultr/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @tramline/web...
 
