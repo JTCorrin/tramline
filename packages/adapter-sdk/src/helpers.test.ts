@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { mapConcurrent, pollUntil, ProviderError, sanitizeMachineName, TtlCache } from './helpers';
+import {
+	cappedHourly,
+	mapConcurrent,
+	pollUntil,
+	ProviderError,
+	sanitizeMachineName,
+	TtlCache
+} from './helpers';
 import { throwawaySshKey } from './ssh';
 
 describe('adapter-sdk helpers', () => {
+	it('prices an hour at the monthly cap spread over 730 hours when that is lower', () => {
+		// $5 a month, or $0.007 an hour: a whole month costs $5, not $5.11
+		expect(cappedHourly(0.007, 5)).toBeCloseTo(5 / 730);
+		expect(cappedHourly(0.006, 5)).toBe(0.006);
+		expect(cappedHourly(null, 7.3)).toBeCloseTo(0.01);
+		expect(cappedHourly(0.02, null)).toBe(0.02);
+		expect(cappedHourly(null, null)).toBeNull();
+	});
+
 	it('sanitizes machine names in linear time', () => {
 		expect(sanitizeMachineName('GPU_Box.1', { maxLength: 50 })).toBe('gpu-box-1');
 		expect(sanitizeMachineName('1st')).toBe('tl-1st');

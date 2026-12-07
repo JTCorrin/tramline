@@ -12,6 +12,7 @@ import {
 } from '../../db/schema';
 import { notifyNodes } from '../../nodes/bus';
 import { gpuRequest, offerFits } from '../../nodes/gpus';
+import { usableMemoryMb } from '../../nodes/overhead';
 import { mayUseSpot, replicaRequest } from '../../nodes/placement';
 import { isOnline, ONLINE_WINDOW_MS } from '../../nodes/registry';
 import { notOnline } from '../../nodes/reconciler/schedule';
@@ -38,8 +39,6 @@ export const WAITING_MS = 15_000;
 const SETTLING_MS = 2 * 60_000;
 /** After a provider error, wait this long before asking it again. */
 export const ERROR_BACKOFF_MS = 5 * 60_000;
-/** Some of a machine's memory goes to the system, Docker and the agent. */
-const USABLE_MEMORY = 0.9;
 
 /** A spot machine offline this long is looked up at its provider, to see if it was taken back. */
 export const RECLAIM_CHECK_MS = ONLINE_WINDOW_MS + 60_000;
@@ -77,7 +76,7 @@ export function waitingFor(db: Db, row: PoolRow, now: number) {
 					? 1
 					: dep.config.deploy.replicas;
 			return (
-				one.memoryMb * together <= row.memoryMb * USABLE_MEMORY &&
+				one.memoryMb * together <= usableMemoryMb(row.memoryMb) &&
 				one.cpus * together <= row.vcpus &&
 				(!gpus || gpus.count * together <= row.gpu!.count)
 			);

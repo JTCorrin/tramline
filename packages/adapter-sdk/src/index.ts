@@ -10,6 +10,8 @@ export {
 } from './fields';
 export { fakeAdapter, FAKE_TOKEN } from './fake';
 export {
+	cappedHourly,
+	HOURS_PER_MONTH,
 	mapConcurrent,
 	pollUntil,
 	ProviderError,

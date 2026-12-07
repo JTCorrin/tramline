@@ -11,6 +11,22 @@ export class ProviderError extends AdapterError {
 	}
 }
 
+/** The hours in an average month, which monthly prices are spread over. */
+export const HOURS_PER_MONTH = 730;
+
+/**
+ * What a size costs an hour, for providers that bill by the hour up to a
+ * monthly cap (Vultr, DigitalOcean, Linode, Lightsail): the hourly rate, or
+ * the cap spread over an average month when that's lower, since a machine
+ * that runs all month never pays more than the cap. Null when neither is known.
+ */
+export function cappedHourly(hourly: number | null, monthly: number | null): number | null {
+	const fromMonthly = monthly === null ? null : monthly / HOURS_PER_MONTH;
+	if (hourly === null) return fromMonthly;
+	if (fromMonthly === null) return hourly;
+	return Math.min(hourly, fromMonthly);
+}
+
 /**
  * Normalizes a node name into a lowercase DNS/VM-safe identifier in linear time.
  */
