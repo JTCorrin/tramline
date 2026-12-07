@@ -8,7 +8,8 @@ import {
 	joinToken,
 	node,
 	nodePool,
-	publicTunnel
+	publicTunnel,
+	type PoolSizeRow
 } from '../../db/schema';
 import { notifyNodes } from '../../nodes/bus';
 import { gpuRequest, offerFits } from '../../nodes/gpus';
@@ -17,6 +18,7 @@ import { mayUseSpot, replicaRequest } from '../../nodes/placement';
 import { isOnline, ONLINE_WINDOW_MS } from '../../nodes/registry';
 import { notOnline } from '../../nodes/reconciler/schedule';
 import { volumeFor } from '../../nodes/volumes';
+import { HOURS_PER_MONTH } from '../../prices/costs';
 import type { PlatformSettings } from '../../settings';
 import { call, connect, destroyPending, provisionMachine, requireAccount } from '../adapters';
 import type { Ctx } from '../context';
@@ -26,10 +28,11 @@ import {
 	fail,
 	holdsData,
 	members,
-	monthly,
+	monthlyNow,
 	note,
 	pending,
 	poolCtx,
+	sizesOf,
 	type PoolRow
 } from './helpers';
 
@@ -43,12 +46,32 @@ export const ERROR_BACKOFF_MS = 5 * 60_000;
 /** A spot machine offline this long is looked up at its provider, to see if it was taken back. */
 export const RECLAIM_CHECK_MS = ONLINE_WINDOW_MS + 60_000;
 
+/** Whether one machine of `size` could take the whole deployment. */
+function fits(dep: typeof deployment.$inferSelect, size: PoolSizeRow) {
+	// GPU machines are dear: they're only added for work that needs their GPUs
+	const gpus = gpuRequest(dep.config);
+	if (size.gpu ? !gpus || !offerFits(size.gpu, gpus) : gpus) return false;
+	const one = replicaRequest(dep.config);
+	// replicas of a registry image spread over machines; anything else needs them all on one
+	const together =
+		dep.config.source?.type === 'image' || dep.config.deploy.cronSchedule
+			? 1
+			: dep.config.deploy.replicas;
+	return (
+		one.memoryMb * together <= usableMemoryMb(size.memoryMb) &&
+		one.cpus * together <= size.vcpus &&
+		(!gpus || gpus.count * together <= size.gpu!.count)
+	);
+}
+
 /**
  * Deployments a new machine in this pool would take: queued long enough to
  * have found no room, not tied to another node by data or a pin, in the
- * pool's environment, and small enough for its size.
+ * pool's environment, and small enough for one of its sizes. The longest
+ * waiting come first.
  */
 export function waitingFor(db: Db, row: PoolRow, now: number) {
+	const sizes = sizesOf(row);
 	if (row.forEnvironment && !row.environmentId) return [];
 	return db
 		.select()
@@ -66,33 +89,38 @@ export function waitingFor(db: Db, row: PoolRow, now: number) {
 			if (dep.config.volume?.mountPath && volumeFor(db, dep.serviceId, dep.environmentId)?.nodeId) {
 				return false;
 			}
-			// GPU machines are dear: they're only added for work that needs their GPUs
-			const gpus = gpuRequest(dep.config);
-			if (row.gpu ? !gpus || !offerFits(row.gpu, gpus) : gpus) return false;
-			const one = replicaRequest(dep.config);
-			// replicas of a registry image spread over machines; anything else needs them all on one
-			const together =
-				dep.config.source?.type === 'image' || dep.config.deploy.cronSchedule
-					? 1
-					: dep.config.deploy.replicas;
-			return (
-				one.memoryMb * together <= usableMemoryMb(row.memoryMb) &&
-				one.cpus * together <= row.vcpus &&
-				(!gpus || gpus.count * together <= row.gpu!.count)
-			);
-		});
+			return sizes.some((size) => fits(dep, size));
+		})
+		.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 }
 
-/** One machine more, if the pool's maximum and spend cap allow it. */
-function roomToGrow(row: PoolRow, machines: number) {
+/** One machine of `size` more, if the pool's maximum and spend cap allow it. */
+function roomFor(db: Db, row: PoolRow, machines: number, size: PoolSizeRow) {
 	if (machines >= row.maxNodes) return false;
-	if (row.monthlyCap !== null && row.hourly !== null) {
-		return monthly(row, machines + 1)! <= row.monthlyCap;
-	}
-	return true;
+	if (row.monthlyCap === null || size.hourly === null) return true;
+	const now = monthlyNow(db, row);
+	return now === null || now + size.hourly * HOURS_PER_MONTH <= row.monthlyCap + 0.005;
 }
 
-async function grow(ctx: Ctx, row: PoolRow, reason: string, now: number) {
+/**
+ * The size to grow with for waiting work: the cheapest that fits the
+ * deployment that has waited longest, within the cap. When that can't be
+ * afforded, the next deployment in line gets a go.
+ */
+export function sizeFor(
+	db: Db,
+	row: PoolRow,
+	work: (typeof deployment.$inferSelect)[],
+	machines: number
+) {
+	for (const dep of work) {
+		const size = sizesOf(row).find((s) => fits(dep, s));
+		if (size && roomFor(db, row, machines, size)) return size;
+	}
+	return null;
+}
+
+async function grow(ctx: Ctx, row: PoolRow, size: PoolSizeRow, reason: string, now: number) {
 	const account = requireAccount(ctx, row.adapterAccountId);
 	const name = `${row.name}-${randomBytes(2).toString('hex')}`;
 	try {
@@ -103,16 +131,17 @@ async function grow(ctx: Ctx, row: PoolRow, reason: string, now: number) {
 			{
 				name,
 				region: row.region,
-				offer: row.offer,
+				offer: size.offer,
 				cordoned: false,
 				poolId: row.id,
-				gpu: row.gpu ?? null,
+				gpu: size.gpu,
 				spot: row.spot
 			},
 			origin
 		);
-		note(ctx.db, row.id, `Adding ${name} ${reason}`, now);
-		console.log(`[pools] ${row.name}: adding ${name} ${reason}`);
+		const what = sizesOf(row).length > 1 ? `${name} (${size.offerName})` : name;
+		note(ctx.db, row.id, `Adding ${what} ${reason}`, now);
+		console.log(`[pools] ${row.name}: adding ${what} ${reason}`);
 	} catch (error) {
 		fail(ctx.db, row.id, error, now);
 		console.error(`[pools] ${row.name}: couldn't add a machine:`, error);
@@ -217,16 +246,26 @@ export async function autoscale(
 			(n) => now - n.createdAt.getTime() < SETTLING_MS && (!isOnline(n, now) || !!n.idleSince)
 		);
 		const machines = nodes.length + waiting.length;
-		if (!backingOff && !waiting.length && !settling && roomToGrow(row, machines)) {
-			if (machines < minNodes) {
-				await grow(ctx, row, `to keep ${minNodes} machine${minNodes === 1 ? '' : 's'}`, now);
-				continue;
-			}
-			const work = waitingFor(db, row, now);
-			if (work.length) {
+		if (!backingOff && !waiting.length && !settling) {
+			// the minimum is kept with the cheapest size
+			const cheapest = sizesOf(row)[0]!;
+			if (machines < minNodes && roomFor(db, row, machines, cheapest)) {
 				await grow(
 					ctx,
 					row,
+					cheapest,
+					`to keep ${minNodes} machine${minNodes === 1 ? '' : 's'}`,
+					now
+				);
+				continue;
+			}
+			const work = waitingFor(db, row, now);
+			const size = work.length ? sizeFor(db, row, work, machines) : null;
+			if (size) {
+				await grow(
+					ctx,
+					row,
+					size,
 					`for ${work.length} waiting deployment${work.length === 1 ? '' : 's'}`,
 					now
 				);

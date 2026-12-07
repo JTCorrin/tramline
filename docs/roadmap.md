@@ -678,14 +678,19 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
 **7c: node pools**
 
 - **Node pools ✅** (unit-tested against the fake adapter), on the Nodes page:
-  - **A pool** is an adapter account, a region and a size, with a minimum, a maximum, an idle time (15 minutes by default) and an optional monthly spend cap. It serves every environment, or just one. Its machines take no other environment's work, and a pool whose environment is deleted takes none and shrinks to nothing.
+  - **A pool** is an adapter account, a region and one or more sizes, with a minimum, a maximum, an idle time (15 minutes by default) and an optional monthly spend cap. It serves every environment, or just one. Its machines take no other environment's work, and a pool whose environment is deleted takes none and shrinks to nothing.
   - **Growing:** every 30 seconds, a pool adds a machine when a deployment has been queued with nowhere to run, isn't tied to another node by its data or a pin, and fits the pool's size (90% of its memory, to leave room for the system). It adds one at a time, and waits for each to join and take the work. It never goes past its maximum or its cap (at 730 hours a month), and keeps its minimum.
   - **Shrinking:** a machine that has run nothing for the idle time is removed like any node: cordoned, its machine destroyed, then forgotten. One holding a service's data, serving as an edge node or running the tunnel's connector stays.
   - **Failures:** a provider error shows on the pool and backs off for 5 minutes. A machine that hasn't enrolled within an hour is destroyed.
   - **Guardrails:** creating a pool, raising its maximum or loosening its cap asks first, saying what it can cost a month.
   - **Removing a pool** drains its machines (deployments move to other nodes), destroys each once it's empty, and then the pool goes. It refuses while a machine holds a service's data.
   - **Leftover machines:** **Find leftovers** on a compute account lists machines with Tramline's tag that no node or enrolling machine accounts for, from `listNodes`, each with a Destroy button.
-  - **Not yet:** spot machines, several sizes per pool, and GPU pools (7d).
+  - **Several sizes ✅** (unit-tested against the fake adapter, with a component test for the form): up to five per pool, kept cheapest first.
+    - **Growing:** it adds the cheapest size that fits the deployment that has waited longest. When the cap can't cover that size, the next deployment in line gets a go. The minimum is kept with the cheapest size.
+    - **Costs:** each machine counts at its own size's price, now and against the cap; the most it can cost is its maximum at its dearest size, which is what the guardrails confirm.
+    - **Rules:** a pool's sizes either all have GPUs or none do, and a spot pool's all have spot prices.
+    - **Changing them:** `PATCH /node-pools/:id` with `offers` replaces the sizes; machines it has keep theirs, and one whose size is gone counts at the dearest size. The Nodes page sets sizes when a pool is made.
+  - Spot pools are under Phase 8 (opt-in spot), and GPU pools under 7d.
 - **Agent updates ✅** (unit-tested): **Update agent** on the Nodes page, so nodes (and later pools) don't run old agents.
   - **How:** the agent pulls its own image again. If it's newer, it starts a short-lived helper from the new image, with only the Docker socket and no network. The helper renames and stops the old agent, starts a new one under its name with the same settings and state volume, and removes the old one once the new one has stayed up for 15 seconds. Otherwise it puts the old one back.
   - **Outcome:** kept in the state volume, so whichever agent runs afterwards reports it: up to date, updated from one image to another, or failed and why. One that doesn't finish within 15 minutes counts as failed.
@@ -783,16 +788,35 @@ What a hostile workload tries, from a published account of one on another platfo
   - **Not yet:**
     - reading the provider's interruption notice to move work before the machine goes;
     - checkpoints for training and batch jobs.
-- **Budget VPS adapters (planned):** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
-  - **Vultr** from $2.50/month (API v2, bearer token; plans and their regions are in `GET /plans`).
+- **Budget VPS adapters ✅:** small, cheap machines for light services, edge nodes and pool minimums. Each one is a package on the same contract that passes the conformance suite. Entry prices as listed today:
+  - **Vultr** (`@tramline/adapter-vultr`, guide in `docs/adapters/vultr.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** an API key sent as a bearer token with plain `fetch`, no SDK. Vultr keys can't be scoped, so the guide limits them by Access Control (an IP allowlist) instead.
+    - **Machines:** Ubuntu 24.04 instances (the image looked up in `GET /os`) with cloud-init user data, the `tramline` tag, the node's name as label and hostname, no IPv6 and no backups. Vultr always sets a root password; the activation email is off and cloud-init locks it. Sizes: each region's Cloud Compute and Optimized Cloud plans up to 16 vCPUs, from $3.50/month; the IPv6-only plans (from $2.50), GPU plans and block-storage VX1 plans are left out.
+    - **Prices:** `cappedHourly` over the region's own price (`location_cost`), the plan's `bandwidth` as included traffic out, and $0.01/GB past it, Vultr's published overage rate.
+    - **The address:** read from Vultr's metadata service in cloud-init, rather than reserving one first ($3/month each). `createNode` waits up to two minutes for it so the node shows it from the start.
+    - **Mesh:** a `tramline-mesh` firewall group allowing only UDP 51820 in. An instance has one group, so `setEdge` moves an edge node to `tramline-edge` (UDP 51820, TCP 80 and 443) and back.
+    - **Safety:** only tagged instances are listed or deleted; a group counts as Tramline's only with its name and a rule noted `tramline`; a failed create deletes its instance. No `resizeDisk`: a Vultr disk comes with its plan.
   - **AWS Lightsail** (`@tramline/adapter-lightsail`, guide and IAM policy in `docs/adapters/lightsail.md`; unit-tested against a fake API, not yet verified on a real account):
     - **Account:** an IAM user's access key. Lightsail's own JSON API, not EC2's, signed with the AWS adapter's SigV4 code (now `@tramline/adapter-aws/sigv4`, checked against AWS's published test vectors), with no AWS SDK.
     - **Sizes:** each region's active Linux bundles with a public IPv4 address, up to 16 vCPUs, from $5/month (the $3.50 bundles are IPv6-only, so they're left out). Hourly prices are the monthly price over 744 hours, as Lightsail publishes them, capped at the monthly price; each size includes its plan's traffic, with the region's overage rate past it.
     - **Machines:** the region's Ubuntu 24.04 blueprint, IPv4 only, in the first availability zone with room. The user data is the enrollment script as a shell script, since Lightsail runs launch scripts after one of its own. A throwaway `tramline-no-login` key replaces Lightsail's default key pair, and the metadata service takes IMDSv2 tokens only, one hop.
     - **Ports:** once an instance runs, its firewall is set to UDP 51820 only, closing the SSH Lightsail opens; edge nodes also get TCP 80 and 443. Disks can't grow in place on Lightsail, so `diskResize` is off.
     - **Safety:** only instances tagged `tramline=node` are listed, deleted or changed, the policy limits deletes and port changes to them, and a failed create deletes the instance.
-  - **DigitalOcean** from $4/month (API v2, bearer token; sizes from `GET /v2/sizes` with hourly and monthly prices).
-  - **Linode (Akamai)** from $5/month (API v4, bearer token; types from `GET /v4/linode/types`, with per-region prices).
+  - **DigitalOcean** from $4/month (`@tramline/adapter-digitalocean`, guide in `docs/adapters/digitalocean.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token (Full Access, or the custom scopes in the guide), sent as a bearer token with plain `fetch`, with no DigitalOcean SDK.
+    - **Machines:** Ubuntu 24.04 Droplets with cloud-init user data, the `tramline` tag, public IPv4, no IPv6, no web console agent, and a throwaway SSH key so DigitalOcean emails no root password. Sizes: each region's available x86 sizes up to 16 vCPUs; GPU Droplets are left out.
+    - **Prices:** the hourly price or the monthly cap ÷ 730, whichever is lower; the size's included transfer (1 TB = 1,000 GiB, counted as 1,000 GB), and $0.01/GiB past it. Transfer is pooled across an account's Droplets, so the per-machine figure is conservative.
+    - **The address:** the Droplet's own public IPv4, read from the metadata service by cloud-init. No reserved IP: it can only be assigned once the Droplet runs, and replies to traffic on it leave from the Droplet's own address.
+    - **Mesh:** one `tramline-mesh` cloud firewall per account, allowing only UDP 51820 in, applied by tag. Edge nodes are added by ID to `tramline-edge`, for TCP 80 and 443.
+    - **Safety:** only tagged Droplets are listed or deleted; firewalls and the SSH key have no labels, so it only uses ones whose contents match what it makes; a failed create removes the Droplet.
+    - **Not supported:** growing a disk (DigitalOcean only grows one by moving the Droplet to a bigger size, powered off, for good) and spot machines.
+  - **Linode (Akamai)** from $5/month (`@tramline/adapter-linode`, guide in `docs/adapters/linode.md`; unit-tested against a fake API, not yet verified on a real account):
+    - **Account:** a personal access token with Read/Write for Linodes and Firewalls, sent as a bearer token with plain `fetch`, with no Linode SDK.
+    - **Offers:** regions that are up with Linodes, Cloud Firewalls and the Metadata service (cloud-init's user data needs it). Sizes are the region's plans up to 16 vCPUs that it doesn't mark unavailable, without GPU or accelerated plans, at the region's price where it has its own, capped at the monthly price ÷ 730. Each carries its included transfer and the region's overage rate from Linode's API.
+    - **Machines:** Ubuntu 24.04 Linodes with cloud-init user data through Metadata and the `tramline` tag. Linode requires a root password, so each gets a long random one that's never kept, plus a throwaway SSH key; cloud-init turns off SSH password sign-in and locks the password.
+    - **Mesh:** the `tramline-mesh` Cloud Firewall (inbound DROP, UDP 51820 only) is attached at create. A Linode can be in only one firewall, so edge nodes are moved into `tramline-edge` (the mesh rule plus TCP 80 and 443) and back, in one call that replaces the Linode's firewall.
+    - **Safety:** only tagged Linodes are listed or deleted, firewalls are only used when Tramline made them, a Linode behind someone else's firewall is left alone, and a failed create deletes what it made.
+    - **Not supported:** disk resizing (a Linode's disk can't outgrow its plan) and spot.
   - **What to check for each:**
     - These providers bill hourly up to a monthly cap, so a size's hourly price is its monthly price ÷ 730 when that's lower.
     - The cheapest plans can be IPv6-only or limited to a few regions. The mesh and edge nodes need IPv4, so sizes say which they have.

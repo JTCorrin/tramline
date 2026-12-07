@@ -3,7 +3,15 @@ import { CreateNodePool as CreateSchema } from '@tramline/contracts';
 import { asc, eq } from 'drizzle-orm';
 import { AppError, notFound } from '../api/errors';
 import type { Db } from '../db/client';
-import { adapterAccount, environment, node, nodePool, project, volume } from '../db/schema';
+import {
+	adapterAccount,
+	environment,
+	node,
+	nodePool,
+	project,
+	volume,
+	type PoolSizeRow
+} from '../db/schema';
 import { newId } from '../ids';
 import { notifyNodes } from '../nodes/bus';
 import { HOURS_PER_MONTH } from '../prices/costs';
@@ -21,7 +29,15 @@ import {
 	WAITING_MS,
 	waitingFor
 } from './pools/autoscale';
-import { members, monthly, pending, type PoolRow } from './pools/helpers';
+import {
+	bySize,
+	members,
+	monthlyMax,
+	monthlyNow,
+	pending,
+	sizesOf,
+	type PoolRow
+} from './pools/helpers';
 
 /**
  * Node pools add machines when work is waiting and remove them when they're
@@ -55,20 +71,23 @@ function toDto(db: Db, row: PoolRow): NodePool {
 		: null;
 	const nodes = members(db, row.id);
 	const waiting = pending(db, row.id).length;
-	const now = monthly(row, nodes.length + waiting);
+	const now = monthlyNow(db, row);
+	const max = monthlyMax(row);
+	const sizes = sizesOf(row).map((s) => ({
+		id: s.offer,
+		name: s.offerName,
+		vcpus: s.vcpus,
+		memoryMb: s.memoryMb,
+		gpu: s.gpu,
+		hourly: s.hourly
+	}));
 	return {
 		id: row.id,
 		name: row.name,
 		account: { id: account.id, name: account.name, adapter: account.adapter },
 		region: row.region,
-		offer: {
-			id: row.offer,
-			name: row.offerName,
-			vcpus: row.vcpus,
-			memoryMb: row.memoryMb,
-			gpu: row.gpu ?? null,
-			hourly: row.hourly
-		},
+		offer: sizes[0]!,
+		sizes,
 		spot: row.spot,
 		environment: env ?? null,
 		orphaned: row.forEnvironment && !row.environmentId,
@@ -79,10 +98,11 @@ function toDto(db: Db, row: PoolRow): NodePool {
 		nodes: nodes.map((n) => ({
 			id: n.id,
 			name: n.name,
+			size: sizes.find((s) => s.id === n.offer)?.name ?? null,
 			idleSince: n.idleSince?.toISOString() ?? null
 		})),
 		provisioning: waiting,
-		monthly: now === null ? null : { now, max: monthly(row, row.maxNodes)! },
+		monthly: now === null || max === null ? null : { now, max },
 		removing: row.removing,
 		error: row.error,
 		errorAt: row.errorAt?.toISOString() ?? null,
@@ -115,9 +135,61 @@ export function list(ctx: Ctx): NodePool[] {
 }
 
 /**
- * A pool on an account, in one region, of one size. The size and price come
- * from the account's offers now, and are kept: they decide what fits on its
- * machines, and what it can cost.
+ * The sizes a pool may grow with, from the account's offers now, cheapest
+ * first. They're kept: they decide what fits on its machines, and what it
+ * can cost. A pool's sizes either all have GPUs or none do, and a spot
+ * pool's all have spot prices.
+ */
+async function chooseSizes(
+	ctx: Ctx,
+	account: typeof adapterAccount.$inferSelect,
+	region: string,
+	ids: string[],
+	spot: boolean
+): Promise<PoolSizeRow[]> {
+	const { adapter, creds } = connect(ctx, account);
+	const offers = await call(account, () => adapter.listOffers(creds, region));
+	const sizes = [...new Set(ids)].map((id) => {
+		const offer = offers.find((o) => o.id === id);
+		if (!offer) throw new AppError('validation_failed', `${id} isn't offered in ${region}`);
+		if (spot && offer.spotHourly === null) {
+			throw new AppError(
+				'validation_failed',
+				`${account.name} has no spot price for ${offer.name} in ${region}`
+			);
+		}
+		return {
+			offer: offer.id,
+			offerName: offer.name,
+			vcpus: offer.vcpus,
+			memoryMb: offer.memoryMb,
+			gpu: offer.gpu,
+			hourly: spot ? offer.spotHourly : offer.hourly
+		};
+	});
+	if (sizes.some((s) => s.gpu) && sizes.some((s) => !s.gpu)) {
+		throw new AppError(
+			'validation_failed',
+			"A pool's sizes either all have GPUs or none do: make a separate pool for GPU machines"
+		);
+	}
+	return sizes.sort(bySize);
+}
+
+/** The pool's columns for its sizes: the cheapest in the columns of old, and all of them. */
+const sizeColumns = (sizes: PoolSizeRow[]) => ({
+	offer: sizes[0]!.offer,
+	offerName: sizes[0]!.offerName,
+	vcpus: sizes[0]!.vcpus,
+	memoryMb: sizes[0]!.memoryMb,
+	gpu: sizes[0]!.gpu,
+	hourly: sizes[0]!.hourly,
+	sizes
+});
+
+/**
+ * A pool on an account, in one region, with one or more sizes. It grows with
+ * the cheapest of them that fits the work waiting for it.
  */
 export async function create(ctx: Ctx, input: CreateNodePool, origin: string): Promise<NodePool> {
 	requireInstallAdmin(ctx, 'create node pools');
@@ -129,7 +201,7 @@ export async function create(ctx: Ctx, input: CreateNodePool, origin: string): P
 		throw new AppError('conflict', `There is already a node pool called ${parsed.name}`);
 	}
 	if (parsed.environmentId) environments.get(ctx, parsed.environmentId);
-	const { adapter, creds } = connect(ctx, account);
+	const { adapter } = connect(ctx, account);
 	if (adapter.capabilities.inventory === false) {
 		throw new AppError(
 			'validation_failed',
@@ -139,16 +211,13 @@ export async function create(ctx: Ctx, input: CreateNodePool, origin: string): P
 	if (parsed.spot && !adapter.capabilities.spot) {
 		throw new AppError('validation_failed', `${adapter.meta.name} doesn't make spot machines`);
 	}
-	const offers = await call(account, () => adapter.listOffers(creds, parsed.region));
-	const offer = offers.find((o) => o.id === parsed.offer);
-	if (!offer)
-		throw new AppError('validation_failed', `${parsed.offer} isn't offered in ${parsed.region}`);
-	if (parsed.spot && offer.spotHourly === null) {
-		throw new AppError(
-			'validation_failed',
-			`${account.name} has no spot price for ${offer.name} in ${parsed.region}`
-		);
-	}
+	const sizes = await chooseSizes(
+		ctx,
+		account,
+		parsed.region,
+		parsed.offers ?? [parsed.offer!],
+		parsed.spot
+	);
 	const row = ctx.db
 		.insert(nodePool)
 		.values({
@@ -156,12 +225,7 @@ export async function create(ctx: Ctx, input: CreateNodePool, origin: string): P
 			name: parsed.name,
 			adapterAccountId: account.id,
 			region: parsed.region,
-			offer: offer.id,
-			offerName: offer.name,
-			vcpus: offer.vcpus,
-			memoryMb: offer.memoryMb,
-			gpu: offer.gpu,
-			hourly: parsed.spot ? offer.spotHourly : offer.hourly,
+			...sizeColumns(sizes),
 			spot: parsed.spot,
 			forEnvironment: !!parsed.environmentId,
 			environmentId: parsed.environmentId,
@@ -178,15 +242,33 @@ export async function create(ctx: Ctx, input: CreateNodePool, origin: string): P
 	return toDto(ctx.db, row);
 }
 
-export function update(ctx: Ctx, id: string, input: UpdateNodePool): NodePool {
+/**
+ * Changes a pool's limits, or the sizes it grows with. New sizes are priced
+ * from the account's offers now; machines it already has keep their size.
+ */
+export async function update(ctx: Ctx, id: string, input: UpdateNodePool): Promise<NodePool> {
 	requireInstallAdmin(ctx, 'change node pools');
 	const row = requirePool(ctx, id);
-	const next = { ...row, ...input };
-	checkLimits(next);
+	const { offers, ...limits } = input;
+	checkLimits({ ...row, ...limits });
+	const sizes = offers
+		? sizeColumns(
+				await chooseSizes(
+					ctx,
+					requireAccount(ctx, row.adapterAccountId),
+					row.region,
+					offers,
+					row.spot
+				)
+			)
+		: {};
+	if (offers && row.removing) {
+		throw new AppError('conflict', `${row.name} is being removed`);
+	}
 	ctx.db
 		.update(nodePool)
 		// new limits get a fresh try at the provider
-		.set({ ...input, error: null, errorAt: null })
+		.set({ ...limits, ...sizes, error: null, errorAt: null })
 		.where(eq(nodePool.id, id))
 		.run();
 	notifyNodes();
