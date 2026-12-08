@@ -750,6 +750,16 @@ Each node's inspector on **Nodes** shows how full its disk is; Tramline warns wh
 
 On a machine Tramline created on GCP, click **Resize** beside the disk, choose a size and confirm: the provider grows the disk, and the machine restarts so Ubuntu can use the room, so its services are down for a minute or two. Disks only grow. Elsewhere, grow the disk with your provider and restart the machine. New cloud machines get 40 GB unless you change **Disk size (GB)** on the compute account; templates say about how much disk their images take.
 
+## Update Tramline
+
+Tramline updates itself from its [GitHub releases](https://github.com/JTCorrin/tramline/releases). Twice a day it asks GitHub for the latest one. When there's a newer release than it runs, install admins see it on **Nodes**: click the **Tramline Control Plane** node, and the bar at the top says **0.2.0 is available**, with a link to what's new. Click **Update**.
+
+- **What happens:** the agent next to Tramline (the `local` node, which Docker Compose runs beside it) pulls the release's images, pinned by digest. It stops Tramline, copies its database aside (to `backups/before-<version>-<time>/` in its data volume), and starts the new version in its place with the same settings. Then it updates itself to the release's agent.
+- **How long:** Tramline can't be reached for a minute or two while it restarts; deployments keep running. The page reloads on the new version once it answers.
+- **If it goes wrong:** if the new version isn't healthy within 5 minutes, the agent puts the database copy back and starts the old version again. The bar says what the new version logged.
+- **What it needs:** Tramline running a release (a build of main, or `pnpm dev`, isn't offered one), in Docker Compose with its agent, as `docker-compose.yml` sets it up. Leave `TRAMLINE_IMAGE` and `TRAMLINE_AGENT_IMAGE` unset, so `docker compose up` later runs the same release.
+- **Checks:** `TRAMLINE_UPDATES` names the repository releases come from (default `JTCorrin/tramline`), or `off` stops the checks; they're the only requests Tramline makes to GitHub unprompted, and say nothing but its version.
+
 ## Update a node's agent
 
 Agents keep themselves up to date. Every 6 hours Tramline asks each node's agent to pull its image again, and the agent restarts only if there's a newer one. Deployments keep running; the mesh and TCP proxies on the node restart with it, which takes a few seconds. Nodes update one at a time, and never while a build or backup runs on them. If a node goes offline within an hour of updating, the others wait, so a broken image doesn't reach every node.

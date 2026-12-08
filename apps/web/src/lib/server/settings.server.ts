@@ -10,7 +10,9 @@ import {
 	TRAMLINE_ANONYMIZE_IPS,
 	TRAMLINE_TRUSTED_PROXIES,
 	TRAMLINE_ASN_DATA_URL,
-	TRAMLINE_AGENT_UPDATE_HOURS
+	TRAMLINE_AGENT_UPDATE_HOURS,
+	TRAMLINE_UPDATES,
+	TRAMLINE_VERSION
 } from '$app/env/private';
 import type { PlatformSettings } from './settings';
 
@@ -22,6 +24,8 @@ export const settings: PlatformSettings = {
 	agentUrl: TRAMLINE_AGENT_URL ?? null,
 	signup: TRAMLINE_SIGNUP,
 	agentUpdateHours: TRAMLINE_AGENT_UPDATE_HOURS,
+	releases: TRAMLINE_UPDATES,
+	version: TRAMLINE_VERSION,
 	traffic: {
 		retentionDays: TRAMLINE_ACCESS_LOG_DAYS,
 		maxRows: TRAMLINE_ACCESS_LOG_MAX_ROWS,

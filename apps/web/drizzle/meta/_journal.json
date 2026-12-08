@@ -330,6 +330,13 @@
       "when": 1796660695791,
       "tag": "0046_organization_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1796729522686,
+      "tag": "0047_control_plane_updates",
+      "breakpoints": true
     }
   ]
 }

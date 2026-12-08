@@ -25,6 +25,7 @@ import { ImageJanitor } from './images';
 import { MetricsSampler, readDisk } from './metrics';
 import type { ContainerRuntime, ManagedContainer } from './runtime';
 import type { SelfUpdater } from './self-update';
+import type { ControlPlaneUpdater } from './control-plane-update';
 import { observe } from './state';
 
 export interface AgentOptions {
@@ -66,6 +67,8 @@ export interface AgentOptions {
 	sshWatch?: { image: string };
 	/** Updates the agent when the control plane asks; absent where it can't (outside a container). */
 	selfUpdate?: SelfUpdater;
+	/** The agent Docker Compose runs next to the control plane: it can update the control plane. */
+	controlPlaneUpdate?: ControlPlaneUpdater;
 }
 
 /** How long a build may run (the control plane gives up after 30 minutes too). */
@@ -272,7 +275,8 @@ export class Agent {
 				(f) =>
 					(f !== 'self-update' || !!this.options.selfUpdate?.image) &&
 					// the spot watcher runs the agent's own image
-					(f !== 'spot-notice' || !!this.options.mesh?.image)
+					(f !== 'spot-notice' || !!this.options.mesh?.image) &&
+					(f !== 'control-plane-update' || !!this.options.controlPlaneUpdate)
 			),
 			hostname: os.hostname(),
 			os: os.platform(),
@@ -304,6 +308,7 @@ export class Agent {
 		if (!next) return;
 		this.desired = next;
 		this.options.selfUpdate?.want(next.agentUpdate);
+		this.options.controlPlaneUpdate?.want(next.controlPlaneUpdate);
 		if (!this.dockerError) {
 			this.#startBuilds(next);
 			this.#answerQueries(next);
@@ -517,6 +522,7 @@ export class Agent {
 			restores: [...this.jobs.restore.values()],
 			drills: [...this.jobs.drill.values()],
 			agentUpdate: this.options.selfUpdate?.report ?? null,
+			controlPlaneUpdate: this.options.controlPlaneUpdate?.report ?? null,
 			volumes,
 			revision: desired?.revision ?? null,
 			dockerError: this.dockerError,

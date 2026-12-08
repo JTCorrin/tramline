@@ -143,6 +143,22 @@ export const variables = defineEnvVars({
 			return hours;
 		}
 	},
+	TRAMLINE_VERSION: {
+		description:
+			'The version running: set by the image (a release such as 0.2.0, or the commit of a build of main). Not for setting by hand.',
+		schema: (value) => value?.trim().replace(/^v/, '') || 'dev'
+	},
+	TRAMLINE_UPDATES: {
+		description:
+			'Where to look for new releases of Tramline, as a GitHub owner/repository (default JTCorrin/tramline). Tramline asks GitHub for the latest release twice a day; install admins update to it from the control plane on Nodes. `off` stops the checks.',
+		schema: (value) => {
+			const repo = value?.trim() || 'JTCorrin/tramline';
+			if (repo === 'off') return null;
+			if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo))
+				throw new Error('TRAMLINE_UPDATES must be a GitHub owner/repository, or off');
+			return repo;
+		}
+	},
 	TRAMLINE_ASN_DATA_URL: {
 		description:
 			'Where to download the IP-to-network data that names who each visitor’s address belongs to (default https://iptoasn.com/data/ip2asn-combined.tsv.gz, public domain; refreshed weekly). Addresses are looked up locally and never sent anywhere. `off` turns network names off.',

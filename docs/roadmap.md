@@ -698,6 +698,11 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Versions:** published images carry their commit, which the Nodes page shows.
   - **Automatic ✅** (unit-tested): every `TRAMLINE_AGENT_UPDATE_HOURS` (default 6; 0 turns it off), the control plane makes the same request for each node that can update itself, so nobody has to. One node at a time, the longest waiting first, skipping nodes with a build, scan, backup, restore, drill or query running. The rollout waits while a node it updated in the last hour is offline. Checks that find nothing new don't show on the Nodes page.
   - **Older agents** (and ones not in a container) can't replace themselves. `install.sh --update` updates one once on the machine, keeping its identity and settings, and the Nodes page shows that command for them.
+- **Updating Tramline from releases ✅** (unit-tested; the agent's swap against a fake Docker, not yet run on a real release): replaces the Forgejo deploy.
+  - **Releases:** the Release workflow builds both images for a commit CI passed on and publishes a GitHub Release with `tramline-release.json`, which pins them by digest. `latest` is the latest release; `main` is main.
+  - **Checking:** twice a day the control plane asks GitHub for `TRAMLINE_UPDATES`'s latest release, and install admins see it on the Control Plane node, with **Update**. Only a release is offered one, and only a newer one.
+  - **Doing it:** the agent Docker Compose runs next to the control plane (the control plane has no Docker socket) pulls both images, stops the control plane, copies its database aside with the old image, and starts the new one with the same name, settings, volume, network aliases and health check. Unhealthy within 5 minutes: the copy goes back and the old one starts again. Then the agent replaces itself with the release's, as an agent update does.
+  - **Not yet:** other nodes' agents still follow `latest` on their own schedule, rather than the control plane's version.
 
 **7d: GPU nodes**
 

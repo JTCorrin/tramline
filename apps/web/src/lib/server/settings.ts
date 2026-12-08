@@ -14,6 +14,10 @@ export interface PlatformSettings {
 	signup?: 'open' | 'invite';
 	/** TRAMLINE_AGENT_UPDATE_HOURS: how often agents are updated; 0 or absent: never automatically. */
 	agentUpdateHours?: number;
+	/** TRAMLINE_VERSION: what's running, a release (`0.2.0`) or a build of main's commit; absent: `dev`. */
+	version?: string;
+	/** TRAMLINE_UPDATES: the GitHub repository Tramline's releases come from; null: don't look. */
+	releases?: string | null;
 	/** Access logs; absent in tests that don't need them. */
 	traffic?: TrafficSettings;
 }
