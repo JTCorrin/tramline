@@ -1,0 +1,129 @@
+name: Release
+
+# Cuts a release of main: run it from the Actions tab with a version. It checks
+# that CI passed on main's latest commit, builds both images for that commit
+# (tagged with the version, and `latest` unless it's a pre-release), then tags
+# the commit and publishes the GitHub Release that installs update from.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0 (or 0.2.0-rc.1 for a pre-release, which installs aren't offered)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check the version and main's CI
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          set -eu
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Run the release from main, not $REF"
+            exit 1
+          fi
+          VERSION="${INPUT#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+            echo "::error::'$INPUT' isn't a version like 0.2.0 or 0.2.0-rc.1"
+            exit 1
+          fi
+          if gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "::error::v$VERSION is already released"
+            exit 1
+          fi
+          # only a commit CI passed on is released
+          passed=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&per_page=1" -q '.total_count')
+          if [ "$passed" = "0" ]; then
+            echo "::error::CI hasn't passed on main's latest commit (${SHA:0:12}). Wait for it, or re-run it, then release again."
+            exit 1
+          fi
+          case "$VERSION" in *-*) PRE=true ;; *) PRE=false ;; esac
+          {
+            echo "version=$VERSION"
+            echo "sha=$SHA"
+            echo "prerelease=$PRE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing v$VERSION from ${SHA:0:12}"
+
+  web:
+    name: Web image
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/web-image.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      sha: ${{ needs.prepare.outputs.sha }}
+
+  agent:
+    name: Agent image
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/agent-image.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      sha: ${{ needs.prepare.outputs.sha }}
+
+  release:
+    name: Publish the release
+    needs: [prepare, web, agent]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+          AGENT_DIGEST: ${{ needs.agent.outputs.digest }}
+        run: |
+          set -eu
+          case "$WEB_DIGEST$AGENT_DIGEST" in
+            sha256:*sha256:*) ;;
+            *) echo "::error::An image build didn't report its digest"; exit 1 ;;
+          esac
+          # what an install updates to: both images pinned by digest, so it runs exactly what was built here
+          jq -n --arg version "$VERSION" --arg commit "$SHA" \
+            --arg web "ghcr.io/jtcorrin/tramline@$WEB_DIGEST" \
+            --arg agent "ghcr.io/jtcorrin/tramline-agent@$AGENT_DIGEST" \
+            '{format: 1, version: $version, commit: $commit, images: {web: $web, agent: $agent}}' \
+            > tramline-release.json
+          cat tramline-release.json
+          flags=(--target "$SHA" --title "Tramline $VERSION" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease --latest=false)
+          else
+            flags+=(--latest)
+          fi
+          gh release create "v$VERSION" "${flags[@]}" tramline-release.json docker-compose.yml

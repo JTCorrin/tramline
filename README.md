@@ -752,7 +752,7 @@ On a machine Tramline created on GCP, click **Resize** beside the disk, choose a
 
 ## Update a node's agent
 
-Agents keep themselves up to date. Every 6 hours Tramline asks each node's agent to pull its image again, and the agent restarts only if there's a newer one. Deployments keep running; the mesh and TCP proxies on the node restart with it, which takes a few seconds. Nodes update one at a time, and never while a build or backup runs on them. If a node goes offline within an hour of updating, the others wait, so a broken image doesn't reach every node.
+Agents keep themselves up to date with the latest release. Every 6 hours Tramline asks each node's agent to pull its image (`tramline-agent:latest`, which moves with each release) again, and the agent restarts only if there's a newer one. Deployments keep running; the mesh and TCP proxies on the node restart with it, which takes a few seconds. Nodes update one at a time, and never while a build or backup runs on them. If a node goes offline within an hour of updating, the others wait, so a broken image doesn't reach every node.
 
 To update a node now, click it on **Nodes** to open its inspector and click **Update agent**. Set `TRAMLINE_AGENT_UPDATE_HOURS` to check more or less often, or to `0` to update only from that button.
 

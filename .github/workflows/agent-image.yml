@@ -14,6 +14,21 @@ on:
       - apps/agent/**
       - packages/contracts/**
   workflow_dispatch:
+  # A release (release.yml) builds both images for its commit, tagged with its version.
+  workflow_call:
+    inputs:
+      version:
+        description: 'The release, e.g. 0.2.0 (latest moves to it unless it has a pre-release part)'
+        type: string
+        required: true
+      sha:
+        description: 'The commit to build'
+        type: string
+        required: true
+    outputs:
+      digest:
+        description: 'The multi-arch image index'
+        value: ${{ jobs.publish.outputs.digest }}
 
 permissions:
   contents: read
@@ -47,8 +62,12 @@ jobs:
       # signed provenance for the published image
       id-token: write
       attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.sha || github.sha }}
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -56,6 +75,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # main is published as `main`; `latest` is the latest release, which installs update to
+      - id: tags
+        env:
+          RELEASE: ${{ inputs.version }}
+          SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          set -eu
+          {
+            echo "list<<EOF"
+            echo "ghcr.io/jtcorrin/tramline-agent:$SHA"
+            if [ -n "$RELEASE" ]; then
+              echo "ghcr.io/jtcorrin/tramline-agent:$RELEASE"
+              case "$RELEASE" in
+                *-*) ;;
+                *) echo "ghcr.io/jtcorrin/tramline-agent:latest" ;;
+              esac
+            else
+              echo "ghcr.io/jtcorrin/tramline-agent:main"
+            fi
+            echo "EOF"
+            echo "version=${RELEASE:-$SHA}"
+          } >> "$GITHUB_OUTPUT"
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -64,10 +105,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            VERSION=${{ github.sha }}
-          tags: |
-            ghcr.io/jtcorrin/tramline-agent:latest
-            ghcr.io/jtcorrin/tramline-agent:${{ github.sha }}
+            VERSION=${{ steps.tags.outputs.version }}
+          tags: ${{ steps.tags.outputs.list }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-name: ghcr.io/jtcorrin/tramline-agent
