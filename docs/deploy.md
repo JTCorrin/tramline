@@ -1,61 +1,60 @@
-# Deploying Tramline with Docker & Forgejo Actions
+# Running Tramline with Docker Compose
 
-Tramline's control plane builds into a standalone Alpine container via [`apps/web/Dockerfile`](../apps/web/Dockerfile) and runs with [`docker-compose.yml`](../docker-compose.yml).
+Tramline's control plane runs as a container with [`docker-compose.yml`](../docker-compose.yml), next to the agent of its built-in `local` node. Both images come from Tramline's [GitHub releases](https://github.com/JTCorrin/tramline/releases), and Tramline updates itself to new ones.
 
-## 1. One-time Proxmox VM setup
+## 1. Install
 
-The VM needs Docker Engine with the Compose plugin, and a user for deploys that's in the `docker` group and accepts your deploy key:
-
-```sh
-sudo useradd --create-home --groups docker deploy
-sudo install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
-echo '<deploy public key>' | sudo tee /home/deploy/.ssh/authorized_keys
-sudo install -d -m 750 -o deploy -g deploy /opt/tramline
-```
-
-That's all. The first deploy writes `/opt/tramline/.env` itself, with a new `TRAMLINE_SECRET_KEY` (made on the VM and never printed) and `TRAMLINE_URL=http://<DEPLOY_HOST>:3000`. Edit `TRAMLINE_URL` there if you reach Tramline at another address. Other settings from [`apps/web/.env.example`](../apps/web/.env.example) go in the same file.
-
-The stack runs Tramline and the agent of its built-in `local` node, so a fresh install can deploy services and run the Cloudflare tunnel's connector on this VM straight away. To keep services off it, cordon `local` on the Nodes page.
-
-**Claiming the install:** until someone does, each deploy's log ends with a notice holding the setup token: sign up, open **Nodes**, and paste it. Only people who can see the repository's Actions can read it.
-
-## 2. Forgejo Actions setup
-
-The workflow [`.forgejo/workflows/deploy.yml`](../.forgejo/workflows/deploy.yml) runs on your local `ubuntu-latest` Forgejo runners on every push to `main` (and via manual `workflow_dispatch`):
-
-1. Runs lint, type-check, and unit/server tests.
-2. Builds `apps/web/Dockerfile` (and `apps/agent/Dockerfile` whenever `apps/agent/**` or `packages/contracts/**` changes).
-3. Transfers the image(s) to your Proxmox VM over SSH (or via a container registry if `DEPLOY_REGISTRY` is set), syncs `docker-compose.yml`, runs `docker compose up -d`, and waits for `GET /api/health` to return `200`.
-
-### Required Forgejo repository secrets
-
-| Secret                   | Description                                                                         |
-| ------------------------ | ----------------------------------------------------------------------------------- |
-| `DEPLOY_HOST`            | Hostname or LAN IP of the Proxmox Tramline VM                                       |
-| `DEPLOY_USER`            | SSH username on the Proxmox VM (must have Docker access)                            |
-| `DEPLOY_SSH_KEY`         | Private SSH key authorized on the Proxmox VM                                        |
-| `DEPLOY_SSH_KNOWN_HOSTS` | The VM's host key: `ssh-keyscan -t ed25519 <host>`. The job refuses any other host. |
-
-### Optional Forgejo repository secrets / variables
-
-| Name                    | Type     | Default               | Description                                                                                                   |
-| ----------------------- | -------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `DEPLOY_PORT`           | Variable | `22`                  | SSH port on the Proxmox VM                                                                                    |
-| `DEPLOY_DIR`            | Variable | `/opt/tramline`       | Directory containing `.env` and `docker-compose.yml`                                                          |
-| `DEPLOY_REGISTRY`       | Variable | _(SSH stream)_        | Optional registry prefix (e.g. `forge.example.com/<owner>`) to push/pull instead of streaming images over SSH |
-| `DEPLOY_REGISTRY_USER`  | Secret   | `${{ github.actor }}` | Registry username when `DEPLOY_REGISTRY` is set                                                               |
-| `DEPLOY_REGISTRY_TOKEN` | Secret   | `${{ github.token }}` | Registry token when `DEPLOY_REGISTRY` is set                                                                  |
-
-### Pushing to both GitHub and Forgejo
-
-Add Forgejo as a second remote (or mirror from GitHub in Forgejo):
+On a machine with Docker Engine and the Compose plugin:
 
 ```sh
-git remote add forge https://forge.example.com/<owner>/tramline.git
-git push origin main && git push forge main
+sudo install -d -m 750 -o "$USER" /opt/tramline && cd /opt/tramline
+curl -fsSLO https://github.com/JTCorrin/tramline/releases/latest/download/docker-compose.yml
+# a new secret, made here and never printed, and where you'll reach Tramline
+umask 077
+printf 'TRAMLINE_SECRET_KEY=%s\nTRAMLINE_URL=http://<this machine>:3000\n' "$(openssl rand -base64 32)" > .env
+# pull first: the file can also build the images from source, which needs the repository
+docker compose pull && docker compose up -d
 ```
 
-## 3. Releases
+Other settings from [`apps/web/.env.example`](../apps/web/.env.example) go in the same `.env`. Leave `TRAMLINE_IMAGE` and `TRAMLINE_AGENT_IMAGE` unset: the stack then runs the latest release, and stays on whichever one Tramline updates itself to.
+
+The stack runs Tramline and the agent of its `local` node, so a fresh install can deploy services and run the Cloudflare tunnel's connector on this machine straight away. To keep services off it, cordon `local` on the Nodes page.
+
+**Claiming the install:** sign up, open **Nodes**, and paste the setup token, which is only on this machine:
+
+```sh
+docker compose exec web cat /data/setup-token
+```
+
+## 2. Updating
+
+When there's a newer release, install admins see it on **Nodes**, on the **Tramline Control Plane** node, with an **Update** button. The agent next to Tramline pulls the release, copies the database aside, swaps the container, and goes back to the old version and that copy if the new one isn't healthy. See [Update Tramline](../README.md#update-tramline).
+
+To update by hand instead, in `/opt/tramline`:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+## 3. Moving from the Forgejo deploy
+
+Installs deployed by the old Forgejo workflow (`.forgejo/workflows/deploy.yml`, now removed) run images built on Forgejo's runners, pinned when each deploy ran `docker compose up`. To move one onto releases, once:
+
+1. Cut a release that includes what the install runs (see below): **Actions → Release → Run workflow**.
+2. On the VM, in the deploy directory (`/opt/tramline` unless `DEPLOY_DIR` said otherwise), fetch the release's `docker-compose.yml` over the one the deploy copied there:
+   ```sh
+   cd /opt/tramline
+   curl -fsSLO https://github.com/JTCorrin/tramline/releases/latest/download/docker-compose.yml
+   ```
+3. Check `.env` doesn't set `TRAMLINE_IMAGE` or `TRAMLINE_AGENT_IMAGE` (the deploy only ever set them for its own run), then start the release:
+   ```sh
+   docker compose pull && docker compose up -d
+   ```
+   Compose recreates both containers on the release's images. The data volume, and with it the database and the `local` node's identity, is the same one: it's named after the directory.
+4. On **Nodes**, the Tramline Control Plane node now shows the release's version. From here, updates come from there.
+5. Tidy up: the Forgejo repository's deploy secrets and `MIRROR_TOKEN`, the deploy user's SSH key on the VM (`~deploy/.ssh/authorized_keys`) if nothing else uses it, and the old images (`docker image prune -a` removes any no container uses).
+
+## 4. Releases
 
 Images are published to the GitHub Container Registry for `linux/amd64` and `linux/arm64`, with signed SLSA provenance:
 
