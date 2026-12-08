@@ -58,6 +58,7 @@ import { preDeployRuns, preparing } from './predeploy';
 import type { AgentUpdate } from '../db/schema/nodes';
 import { agentUpdateState } from './registry';
 import { spotNoticeFor } from './spot-notice';
+import { pendingUpdate } from '../updates';
 
 /** An update the agent should run: asked for, and not finished or timed out. */
 function pendingAgentUpdate(update: AgentUpdate | null) {
@@ -397,6 +398,7 @@ export function buildDesiredState(
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
 		tunnel: desiredTunnel(db, secrets, nodeId),
 		agentUpdate: pendingAgentUpdate(self?.agentUpdate ?? null),
+		controlPlaneUpdate: pendingUpdate(db, nodeId),
 		// only on spot machines, so other nodes' desired states don't change
 		...(spotNotice ? { spotNotice } : {}),
 		ingress: {

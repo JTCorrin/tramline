@@ -23,6 +23,7 @@ import { containerName } from './names';
 import { onNode, replicaNode } from './placement';
 import { recordVolumes } from './volumes';
 import { recordJobReports } from '../domain/backups';
+import { recordReport as recordControlPlaneUpdate } from '../updates';
 
 /** A node counts as online if its agent reported within this window. */
 export const ONLINE_WINDOW_MS = 30_000;
@@ -283,6 +284,7 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 			.where(eq(node.id, nodeId))
 			.run();
 		if (report.agentUpdate) recordAgentUpdate(tx, nodeId, report.agentUpdate);
+		if (report.controlPlaneUpdate) recordControlPlaneUpdate(tx, nodeId, report.controlPlaneUpdate);
 		// what its service containers tried, counted by the minute; only for its own deployments
 		const bucket = new Date(Math.floor(Date.now() / 60_000) * 60_000);
 		for (const s of report.security ?? []) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ControlPlaneVersion from './control-plane-version.svelte';
 	import Logo from '#lib/components/logo.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -136,6 +137,10 @@
 				<XIcon />
 			</Button>
 		</header>
+
+		{#if canManage}
+			<ControlPlaneVersion />
+		{/if}
 
 		{#if canManage && !access?.tunnel}
 			<div class="flex items-center justify-between gap-3 border-b bg-muted/30 px-4 py-2.5 text-xs">

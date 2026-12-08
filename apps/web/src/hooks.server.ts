@@ -34,6 +34,7 @@ import {
 	TRAMLINE_GIT_POLL_SECONDS
 } from '$app/env/private';
 import { registerFakeAdapter } from '#lib/server/adapters/registry.js';
+import { checkForUpdates, RELEASE_CHECK_INTERVAL_MS } from '#lib/server/updates/index.js';
 import { createInitialModeExpression } from 'mode-watcher';
 
 const RECONCILE_INTERVAL_MS = 2_000;
@@ -42,6 +43,20 @@ const METRICS_INTERVAL_MS = 60_000;
 const AUTOSCALE_INTERVAL_MS = 30_000;
 const PRICE_SYNC_INTERVAL_MS = 10 * 60_000;
 const THEME_SCRIPT = createInitialModeExpression({ defaultMode: 'dark' });
+
+/** Runs `fn` once, `delayMs` after starting; `delayMs <= 0` never. Failures are the job's to report. */
+function onceAfter(delayMs: number, fn: () => unknown | Promise<unknown>) {
+	if (delayMs <= 0) return () => {};
+	const timer = setTimeout(
+		() =>
+			void Promise.resolve()
+				.then(fn)
+				.catch(() => {}),
+		delayMs
+	);
+	timer.unref?.();
+	return () => clearTimeout(timer);
+}
 
 /**
  * Schedules a non-overlapping periodic job. Both synchronous throws and rejected
@@ -150,7 +165,12 @@ export const init: ServerInit = () => {
 		scheduleJob('agent-updates', METRICS_INTERVAL_MS, () =>
 			autoUpdateAgents(db, secrets, settings)
 		),
-		scheduleJob('pools', AUTOSCALE_INTERVAL_MS, () => autoscale(db, secrets, settings))
+		scheduleJob('pools', AUTOSCALE_INTERVAL_MS, () => autoscale(db, secrets, settings)),
+		scheduleJob('releases', settings.releases ? RELEASE_CHECK_INTERVAL_MS : 0, () =>
+			checkForUpdates(settings)
+		),
+		// and once soon after starting, so a fresh start knows the latest release
+		onceAfter(settings.releases ? 30_000 : 0, () => checkForUpdates(settings))
 	];
 
 	const stopAll = () => {

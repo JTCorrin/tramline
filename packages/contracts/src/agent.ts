@@ -31,7 +31,8 @@ export const AGENT_FEATURES = [
 	'files',
 	'args',
 	'private-routes',
-	'spot-notice'
+	'spot-notice',
+	'control-plane-update'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -422,6 +423,30 @@ export const SpotNotice = z.object({
 });
 export type SpotNotice = z.infer<typeof SpotNotice>;
 
+/** An image pinned by digest, as a release names it: `ghcr.io/owner/tramline@sha256:…`. */
+export const PINNED_IMAGE = z
+	.string()
+	.max(300)
+	.regex(
+		/^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\.[a-z0-9-]+)*(?::\d+)?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}$/
+	);
+
+/** A release's version: `0.2.0`, or `0.3.0-rc.1`. */
+export const RELEASE_VERSION = z
+	.string()
+	.max(64)
+	.regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/);
+
+export const DesiredControlPlaneUpdate = z.object({
+	id: z.string().max(64),
+	version: RELEASE_VERSION,
+	/** The control plane's own container, which the agent replaces. */
+	container: z.string().regex(/^[0-9a-f]{12,64}$/),
+	web: PINNED_IMAGE,
+	agent: PINNED_IMAGE
+});
+export type DesiredControlPlaneUpdate = z.infer<typeof DesiredControlPlaneUpdate>;
+
 export const DesiredState = z.object({
 	/** Hash of the document; the agent echoes it to long-poll for changes. */
 	revision: z.string(),
@@ -445,6 +470,14 @@ export const DesiredState = z.object({
 	 * so it never runs one twice.
 	 */
 	agentUpdate: z.object({ id: z.string() }).nullable().default(null),
+	/**
+	 * Update the control plane to a release: only ever sent to the agent that
+	 * Docker Compose runs next to it. The agent swaps the control plane's
+	 * container for one on the release's image, keeping a copy of the database
+	 * from just before, and goes back to the old one (and that copy) if the new
+	 * one isn't healthy; then it updates itself to the release's agent.
+	 */
+	controlPlaneUpdate: DesiredControlPlaneUpdate.nullable().optional(),
 	/**
 	 * This is a spot machine: watch its metadata service for the provider's
 	 * notice that it's taking the machine back, so its work can move first.
@@ -568,6 +601,8 @@ export const AgentReport = z.object({
 	drills: z.array(JobReport).max(500).default([]),
 	/** How the latest agent update went; `detail` says what changed. */
 	agentUpdate: JobReport.nullable().optional(),
+	/** How the latest control plane update went (the agent next to the control plane only). */
+	controlPlaneUpdate: JobReport.nullable().optional(),
 	/** Volumes this node's agent manages that exist on the node; absent when Docker can't be asked. */
 	volumes: z.array(z.string().max(256)).max(2000).optional(),
 	/** The desired revision the agent last converged to. */

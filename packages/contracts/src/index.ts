@@ -17,3 +17,4 @@ export * from './services';
 export * from './templates';
 export * from './tokens';
 export * from './variables';
+export * from './updates';

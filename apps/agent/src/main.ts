@@ -8,6 +8,7 @@ import { ControlPlane } from './client';
 import { DockerRuntime } from './docker';
 import { enroll, nodeTokenFile } from './enroll';
 import { DEFAULT_MESH_IMAGE } from './mesh';
+import { ControlPlaneUpdater } from './control-plane-update';
 import { ownContainerId, ownImage, SelfUpdater, swapAgent } from './self-update';
 
 /** Published images are stamped with their commit. */
@@ -91,7 +92,8 @@ async function token(agent: Agent) {
 
 const client = new ControlPlane(url, '');
 const runtime = new DockerRuntime();
-const self = await ownImage(new Docker(), ownContainerId());
+const docker = new Docker();
+const self = await ownImage(docker, ownContainerId());
 
 const agent = new Agent({
 	runtime,
@@ -131,9 +133,16 @@ const agent = new Agent({
 		process.env.TRAMLINE_SSH_WATCH === 'off'
 			? undefined
 			: { image: self?.id ?? process.env.TRAMLINE_MESH_IMAGE ?? DEFAULT_MESH_IMAGE },
-	// an agent Docker Compose runs is updated by redeploying the stack, not by replacing itself
+	// an agent Docker Compose runs is updated with the control plane, not on its own
 	selfUpdate:
-		self && !self.compose ? new SelfUpdater(runtime, { stateDir, image: self }) : undefined
+		self && !self.compose ? new SelfUpdater(runtime, { stateDir, image: self }) : undefined,
+	controlPlaneUpdate:
+		self?.compose && process.env.TRAMLINE_CONTROL_PLANE_UPDATE !== 'off'
+			? new ControlPlaneUpdater(runtime, docker, {
+					stateDir,
+					self: { ...self, compose: self.compose }
+				})
+			: undefined
 });
 
 try {

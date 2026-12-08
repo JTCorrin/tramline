@@ -16,6 +16,7 @@ import { projects } from './resources/projects';
 import { publicAccess } from './resources/public-access';
 import { services } from './resources/services';
 import { templates } from './resources/templates';
+import { updates } from './resources/updates';
 import { tokens } from './resources/tokens';
 import { variables } from './resources/variables';
 
@@ -31,6 +32,7 @@ export function createClient(options: ClientOptions) {
 		environments: environments(http),
 		services: services(http),
 		templates: templates(http),
+		updates: updates(http),
 		variables: variables(http),
 		deployments: deployments(http),
 		nodes: nodes(http),
