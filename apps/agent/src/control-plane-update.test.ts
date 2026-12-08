@@ -3,7 +3,12 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ControlPlaneUpdater, controlPlaneSpec, swapControlPlane } from './control-plane-update';
+import {
+	ControlPlaneUpdater,
+	controlPlaneSpec,
+	demuxLogs,
+	swapControlPlane
+} from './control-plane-update';
 import { HELPER_NAME } from './self-update';
 
 const WEB_ID = 'a'.repeat(64);
@@ -67,6 +72,12 @@ function fakeDocker(
 		health?: 'healthy' | 'unhealthy' | 'starting';
 		exits?: boolean;
 		backupFails?: boolean;
+		restoreFails?: boolean;
+		alreadyStopped?: boolean;
+		stopFails?: boolean;
+		/** Removing any container but the old control plane fails. */
+		removeFails?: boolean;
+		leftover?: boolean;
 		web?: ReturnType<typeof webInfo>;
 	} = {}
 ) {
@@ -75,6 +86,14 @@ function fakeDocker(
 	const containers = new Map<string, { id: string; name: string; info: unknown; running: boolean }>(
 		[[WEB_ID, { id: WEB_ID, name: 'tramline-web-1', info: web, running: true }]]
 	);
+	if (options.leftover) {
+		containers.set('stale', {
+			id: 'stale',
+			name: 'tramline-web-1-previous',
+			info: {},
+			running: false
+		});
+	}
 	const images = new Map<string, string>([
 		[OLD_WEB, OLD_WEB],
 		[WEB_PIN, NEW_WEB],
@@ -105,6 +124,9 @@ function fakeDocker(
 			find(ref)!.name = name;
 		},
 		stop: async () => {
+			if (options.alreadyStopped)
+				throw Object.assign(new Error('not modified'), { statusCode: 304 });
+			if (options.stopFails) throw Object.assign(new Error('Docker is busy'), { statusCode: 500 });
 			events.push(`stop ${find(ref)!.name}`);
 			find(ref)!.running = false;
 		},
@@ -115,13 +137,17 @@ function fakeDocker(
 		remove: async () => {
 			const c = find(ref);
 			if (!c) return;
+			if (options.removeFails && c.id !== WEB_ID) throw new Error('device busy');
 			events.push(`remove ${c.name}`);
 			containers.delete(c.id);
 		},
 		wait: async () => {
 			const c = find(ref)!;
 			const spec = c.info as { Cmd: string[] };
-			return { StatusCode: options.backupFails && spec.Cmd[1] === 'backup' ? 1 : 0 };
+			const fails =
+				(options.backupFails && spec.Cmd[1] === 'backup') ||
+				(options.restoreFails && spec.Cmd[1] === 'restore');
+			return { StatusCode: fails ? 1 : 0 };
 		},
 		logs: async () => {
 			const text = Buffer.from('Error: migration 0047 failed\n');
@@ -251,6 +277,88 @@ describe('swapControlPlane', () => {
 		expect(events.some((e) => e.startsWith('create tramline-web-1'))).toBe(false);
 		expect(events.some((e) => e.startsWith('data restore'))).toBe(false);
 		expect(events.at(-1)).toBe('start tramline-web-1');
+	});
+});
+
+describe('demuxLogs', () => {
+	it("reads Docker's framed log stream, and plain text as it is", () => {
+		const frame = (stream: number, text: string) => {
+			const body = Buffer.from(text);
+			const header = Buffer.alloc(8);
+			header[0] = stream;
+			header.writeUInt32BE(body.length, 4);
+			return Buffer.concat([header, body]);
+		};
+		expect(demuxLogs(Buffer.concat([frame(1, 'listening\n'), frame(2, 'boom\n')]))).toBe(
+			'listening\nboom\n'
+		);
+		expect(demuxLogs(Buffer.from('a TTY says this\n'))).toBe('a TTY says this\n');
+	});
+});
+
+describe('swapControlPlane, when things are already half done or go wrong twice', () => {
+	it('clears a container left by an earlier swap, and copes with the old one already stopped', async () => {
+		const { docker, events } = fakeDocker({ leftover: true, alreadyStopped: true });
+		await swapControlPlane(docker, webInfo() as never, 'img', '0.2.0', {
+			pollMs: 1,
+			log: () => {}
+		});
+		expect(events[0]).toBe('remove tramline-web-1-previous');
+		expect(events).not.toContain('stop tramline-web-1-previous');
+		expect(events.at(-1)).toBe('remove tramline-web-1-previous');
+	});
+
+	it("says where the copy is when it can't be put back", async () => {
+		const { docker, events } = fakeDocker({ health: 'unhealthy', restoreFails: true });
+		await expect(
+			swapControlPlane(docker, webInfo() as never, 'img', '0.2.0', { pollMs: 1, log: () => {} })
+		).rejects.toThrow(
+			/previous version is running again\. Putting the database back failed \(exit code 1\); the copy is in \/data\/backups\/before-0\.2\.0-/
+		);
+		expect(events.at(-1)).toBe('start tramline-web-1');
+	});
+
+	it("puts the old one's name back when it can't be stopped", async () => {
+		const { docker, events } = fakeDocker({ stopFails: true });
+		await expect(
+			swapControlPlane(docker, webInfo() as never, 'img', '0.2.0', { pollMs: 1, log: () => {} })
+		).rejects.toThrow('Docker is busy');
+		expect(events).toEqual([
+			'rename tramline-web-1 -> tramline-web-1-previous',
+			'rename tramline-web-1-previous -> tramline-web-1'
+		]);
+	});
+
+	it("carries on when the containers it's done with won't go", async () => {
+		const ok = fakeDocker({ removeFails: true });
+		await swapControlPlane(ok.docker, webInfo() as never, 'img', '0.2.0', {
+			pollMs: 1,
+			log: () => {}
+		});
+		expect(ok.events.at(-1)).toBe('remove tramline-web-1-previous');
+
+		const back = fakeDocker({ removeFails: true, health: 'unhealthy' });
+		await expect(
+			swapControlPlane(back.docker, webInfo() as never, 'img', '0.2.0', {
+				pollMs: 1,
+				log: () => {}
+			})
+		).rejects.toThrow(/with its database as it was/);
+		expect(back.events.at(-1)).toBe('start tramline-web-1');
+	});
+
+	it('logs what it does by default', async () => {
+		const logged: string[] = [];
+		const log = console.log;
+		console.log = (m: string) => void logged.push(m);
+		try {
+			await swapControlPlane(fakeDocker().docker, webInfo() as never, 'img', '0.2.0', {
+				pollMs: 1
+			});
+		} finally {
+			console.log = log;
+		}
+		expect(logged).toContain('[agent] control plane on 0.2.0');
 	});
 });
 
@@ -393,6 +501,45 @@ describe('ControlPlaneUpdater', () => {
 			state: 'failed',
 			error: expect.stringMatching(/container \(bbbbbbbbbbbb\) isn't on this machine/)
 		});
+	});
+
+	it("fails without touching the control plane when a pull doesn't work", async () => {
+		const fake = fakeDocker();
+		runtime.pull = async () => {
+			throw new Error('manifest unknown');
+		};
+		const updater = new ControlPlaneUpdater(runtime as never, fake.docker, {
+			stateDir,
+			self: self(),
+			log: () => {}
+		});
+		updater.want(update);
+		await flush();
+		expect(updater.report).toMatchObject({ state: 'failed', error: 'manifest unknown' });
+		expect(fake.events.some((e) => e.startsWith('stop'))).toBe(false);
+	});
+
+	it('gives up on a pull that never finishes, and logs to the console by default', async () => {
+		const logged: string[] = [];
+		const log = console.log;
+		console.log = (m: string) => void logged.push(m);
+		try {
+			runtime.pull = () => new Promise(() => {});
+			const updater = new ControlPlaneUpdater(runtime as never, fakeDocker().docker, {
+				stateDir,
+				self: self(),
+				pullDeadlineMs: 5
+			});
+			updater.want(update);
+			await flush();
+			expect(updater.report).toMatchObject({
+				state: 'failed',
+				error: `Pulling ${WEB_PIN} took over 0 minutes`
+			});
+		} finally {
+			console.log = log;
+		}
+		expect(logged).toContain('[agent] control plane update cpu_1: pulling 0.2.0');
 	});
 
 	it('calls an update the agent restarted in the middle of a failure', () => {

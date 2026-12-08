@@ -56,6 +56,8 @@ export class ControlPlaneUpdater {
 			self: OwnImage & { compose: string };
 			log?: (message: string) => void;
 			healthyMs?: number;
+			/** How long each image may take to pull (10 minutes). */
+			pullDeadlineMs?: number;
 			/** How long the updated agent waits before calling the update done. */
 			settleMs?: number;
 		}
@@ -201,10 +203,11 @@ export class ControlPlaneUpdater {
 	}
 
 	async #pull(image: string) {
+		const deadline = this.options.pullDeadlineMs ?? PULL_DEADLINE_MS;
 		await Promise.race([
 			this.runtime.pull(image),
-			sleep(PULL_DEADLINE_MS, undefined, { ref: false }).then(() => {
-				throw new Error(`Pulling ${image} took over 10 minutes`);
+			sleep(deadline, undefined, { ref: false }).then(() => {
+				throw new Error(`Pulling ${image} took over ${Math.round(deadline / 60_000)} minutes`);
 			})
 		]);
 	}
