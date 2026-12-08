@@ -151,6 +151,28 @@ export async function becomeInstallAdmin(page: Page) {
 	await expect(page.getByTestId('nodes-add-button')).toBeVisible();
 }
 
+/**
+ * Opens a compute account's provider group in the inspector. Svelte Flow
+ * counts a click on a node that moves under the pointer (the canvas settling
+ * after a change) as a drag, which selects nothing, so this clicks again
+ * until the account's own inspector is open.
+ */
+export async function openProviderInspector(page: Page, account: string) {
+	const group = page.locator(`[data-testid="provider-group-node"][data-account="${account}"]`);
+	const id = await group.getAttribute('data-id');
+	expect(id, `${account}'s group says which account it is`).toBeTruthy();
+	const inspector = page.locator(
+		`[data-testid="node-inspector"][data-kind="provider"][data-id="${id}"]`
+	);
+	await expect(async () => {
+		if (!(await inspector.isVisible())) {
+			await group.click({ position: { x: 80, y: 28 }, timeout: 2_000 });
+		}
+		await expect(inspector).toBeVisible({ timeout: 2_000 });
+	}).toPass({ timeout: 20_000 });
+	return inspector;
+}
+
 /** Opens the /nodes Add palette and clicks the LAN/direct escape hatch when the tunnel gate is active. */
 export async function openNodesAddMenu(page: Page) {
 	await page.getByTestId('nodes-add-button').click();

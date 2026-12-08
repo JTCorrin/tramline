@@ -1,4 +1,10 @@
-import { becomeInstallAdmin, expect, openAccountMenu, test } from './helpers';
+import {
+	becomeInstallAdmin,
+	expect,
+	openAccountMenu,
+	openProviderInspector,
+	test
+} from './helpers';
 
 test('fresh install guides through Public Access Tunnel then unlocks providers in grouped containers', async ({
 	page
@@ -165,8 +171,7 @@ test('fresh install guides through Public Access Tunnel then unlocks providers i
 	await expect(group).toBeVisible();
 
 	// Clean up the created provider account
-	await group.click({ position: { x: 80, y: 28 } });
-	const inspector = page.getByTestId('node-inspector');
+	const inspector = await openProviderInspector(page, 'Canvas Cluster');
 	await inspector.getByRole('tab', { name: 'Settings' }).click();
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();

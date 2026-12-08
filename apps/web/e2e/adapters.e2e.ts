@@ -1,4 +1,10 @@
-import { becomeInstallAdmin, expect, openNodesAddMenu, test } from './helpers';
+import {
+	becomeInstallAdmin,
+	expect,
+	openNodesAddMenu,
+	openProviderInspector,
+	test
+} from './helpers';
 
 // the e2e server offers the in-memory fake adapter (TRAMLINE_FAKE_ADAPTER=1)
 test('connect a compute account, test it, and create a machine with it', async ({ page }) => {
@@ -16,8 +22,8 @@ test('connect a compute account, test it, and create a machine with it', async (
 	await expect(group).toContainText('Fake cloud · 0 nodes');
 
 	// open provider inspector -> Settings -> test connection
-	await group.click({ position: { x: 80, y: 28 } });
 	const inspector = page.getByTestId('node-inspector');
+	await openProviderInspector(page, 'Fake lab');
 	await inspector.getByRole('tab', { name: 'Settings' }).click();
 	await inspector.getByRole('button', { name: 'Test connection' }).click();
 	await expect(page.getByText('Fake lab: The API token was rejected')).toBeVisible();
@@ -50,7 +56,7 @@ test('connect a compute account, test it, and create a machine with it', async (
 	await expect(pending).toContainText('Fake lab · gpu');
 
 	// an account with machines can't be removed; destroying the machine frees it
-	await group.click({ position: { x: 80, y: 28 } });
+	await openProviderInspector(page, 'Fake lab');
 	await inspector.getByRole('tab', { name: 'Settings' }).click();
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
@@ -61,7 +67,7 @@ test('connect a compute account, test it, and create a machine with it', async (
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Destroy' }).click();
 	await expect(pending).toHaveCount(0);
 
-	await group.click({ position: { x: 80, y: 28 } });
+	await openProviderInspector(page, 'Fake lab');
 	await inspector.getByRole('tab', { name: 'Settings' }).click();
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
@@ -164,7 +170,7 @@ test('compare where a workload could run, then create the cheapest machine for i
 	await expect(pending).toHaveCount(0);
 
 	const group = page.locator('[data-testid="provider-group-node"][data-account="Fake prices"]');
-	await group.click({ position: { x: 80, y: 28 } });
+	await openProviderInspector(page, 'Fake prices');
 	await inspector.getByRole('tab', { name: 'Settings' }).click();
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
