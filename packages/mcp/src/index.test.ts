@@ -58,23 +58,37 @@ describe('Tramline MCP server', () => {
 		const { tools } = await mcp.listTools();
 		const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 		expect(Object.keys(byName).sort()).toEqual([
+			'add_domain',
 			'add_template',
 			'create_environment',
 			'create_service',
+			'delete_service',
 			'deploy',
 			'discard_changes',
 			'get_canvas',
 			'get_deployment_logs',
+			'get_service_config',
 			'get_staged_changes',
 			'list_deployments',
+			'list_domains',
 			'list_environments',
 			'list_nodes',
 			'list_projects',
 			'list_templates',
+			'list_variables',
+			'redeploy',
+			'remove_domain',
 			'save_environment_as_template',
 			'set_variables',
-			'update_service_config'
+			'update_service_config',
+			'verify_domain'
 		]);
+		for (const name of ['delete_service', 'redeploy', 'remove_domain']) {
+			expect(byName[name]!.annotations).toMatchObject({ destructiveHint: true });
+		}
+		for (const name of ['get_service_config', 'list_variables', 'list_domains']) {
+			expect(byName[name]!.annotations).toMatchObject({ readOnlyHint: true });
+		}
 		expect(byName.add_template!.annotations).toMatchObject({ destructiveHint: true });
 		expect(byName.deploy!.annotations).toMatchObject({ destructiveHint: true });
 		expect(byName.discard_changes!.annotations).toMatchObject({ destructiveHint: true });
@@ -202,12 +216,141 @@ describe('Tramline MCP server', () => {
 			'GET',
 			'/deployments?serviceId=svc_1&environmentId=env_1',
 			undefined
-		]
+		],
+		[
+			'get_service_config',
+			{ serviceId: 'svc_1', environmentId: 'env_1' },
+			'GET',
+			'/services/svc_1/config?environmentId=env_1',
+			undefined
+		],
+		[
+			'list_domains',
+			{ serviceId: 'svc_1', environmentId: 'env_1' },
+			'GET',
+			'/domains?serviceId=svc_1&environmentId=env_1',
+			undefined
+		],
+		['verify_domain', { domainId: 'dom_1' }, 'POST', '/domains/dom_1/verify', {}],
+		['remove_domain', { domainId: 'dom_1' }, 'DELETE', '/domains/dom_1', undefined],
+		['delete_service', { serviceId: 'svc_1' }, 'DELETE', '/services/svc_1', undefined],
+		['redeploy', { deploymentId: 'dep_1' }, 'POST', '/deployments/dep_1/redeploy', {}]
 	])('%s calls the API', async (tool, args, method, path, body) => {
 		const { call, seen } = await connect();
 		const result = await call(tool, args);
 		expect(result.isError).toBeFalsy();
 		expect(seen).toEqual([{ method, path, body, auth: 'Bearer tl_test' }]);
+	});
+
+	it("lists a service's variables with sealed values hidden, and what it provides", async () => {
+		const { call, seen } = await connect({
+			'GET /variables?environmentId=env_1&serviceId=svc_1': [
+				{ key: 'POSTGRES_USER', value: 'app', sealed: false, staged: null },
+				{ key: 'POSTGRES_PASSWORD', value: null, sealed: true, staged: 'modified' }
+			],
+			'GET /services/svc_1': { id: 'svc_1', name: 'Postgres' }
+		});
+		const result = JSON.parse(
+			(await call('list_variables', { environmentId: 'env_1', serviceId: 'svc_1' })).text
+		);
+		expect(result).toMatchObject({
+			service: 'Postgres',
+			referenceAs: '${{Postgres.KEY}}',
+			variables: [
+				{ key: 'POSTGRES_USER', value: 'app', sealed: false, staged: null },
+				{ key: 'POSTGRES_PASSWORD', value: '[sealed]', sealed: true, staged: 'modified' }
+			]
+		});
+		expect(result.provided.map((v: { key: string }) => v.key)).toContain('TRAMLINE_PRIVATE_DOMAIN');
+		expect(seen.map((r) => r.method)).toEqual(['GET', 'GET']);
+	});
+
+	it("lists an environment's shared variables", async () => {
+		const { call, seen } = await connect({
+			'GET /variables?environmentId=env_1': [
+				{ key: 'REGION', value: 'eu', sealed: false, staged: 'added' }
+			]
+		});
+		const result = JSON.parse((await call('list_variables', { environmentId: 'env_1' })).text);
+		expect(result).toEqual({
+			shared: true,
+			referenceAs: '${{shared.KEY}}',
+			variables: [{ key: 'REGION', value: 'eu', sealed: false, staged: 'added' }]
+		});
+		expect(seen).toHaveLength(1);
+	});
+
+	it('adds a domain and says which DNS records to make', async () => {
+		const domain = (route: 'direct' | 'tunnel', target: string | null) => ({
+			id: 'dom_1',
+			serviceId: 'svc_1',
+			environmentId: 'env_1',
+			hostname: 'app.example.com',
+			status: 'pending',
+			route,
+			verification: { name: '_tramline.app.example.com', value: 'tramline-verify=abc' },
+			target,
+			error: null,
+			checkedAt: null,
+			verifiedAt: null
+		});
+		const txt = { type: 'TXT', name: '_tramline.app.example.com', value: 'tramline-verify=abc' };
+		const args = { serviceId: 'svc_1', environmentId: 'env_1', hostname: 'app.example.com' };
+
+		const direct = await connect({
+			'POST /domains': domain('direct', 'api-x.tramline.example.com')
+		});
+		expect(JSON.parse((await direct.call('add_domain', args)).text).dnsRecords).toEqual([
+			txt,
+			{ type: 'CNAME', name: 'app.example.com', value: 'api-x.tramline.example.com' }
+		]);
+		expect(direct.seen[0]!.body).toEqual(args);
+
+		const undeployed = await connect({ 'POST /domains': domain('direct', null) });
+		const later = JSON.parse((await undeployed.call('add_domain', args)).text).dnsRecords;
+		expect(later[1].value).toMatch(/once it has one/);
+
+		const tunnel = await connect({ 'POST /domains': domain('tunnel', null) });
+		const viaTunnel = JSON.parse(
+			(await tunnel.call('add_domain', { ...args, route: 'tunnel' })).text
+		);
+		expect(viaTunnel.dnsRecords).toEqual([txt]);
+		expect(viaTunnel.next).toMatch(/verify_domain/);
+	});
+
+	it('redeploys the latest deployment of a service, or says why it cannot', async () => {
+		const { call, seen } = await connect({
+			'GET /deployments?serviceId=svc_1&environmentId=env_1': [{ id: 'dep_9' }, { id: 'dep_8' }],
+			'GET /deployments?serviceId=svc_2&environmentId=env_1': []
+		});
+		expect(
+			(await call('redeploy', { serviceId: 'svc_1', environmentId: 'env_1' })).isError
+		).toBeFalsy();
+		expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+			'GET /deployments?serviceId=svc_1&environmentId=env_1',
+			'POST /deployments/dep_9/redeploy'
+		]);
+		expect(await call('redeploy', { serviceId: 'svc_2', environmentId: 'env_1' })).toMatchObject({
+			isError: true,
+			text: expect.stringMatching(/never been deployed/)
+		});
+		expect(await call('redeploy', { serviceId: 'svc_1' })).toMatchObject({
+			isError: true,
+			text: 'Give deploymentId, or serviceId and environmentId'
+		});
+	});
+
+	it("passes on the API's refusal when the token can't delete", async () => {
+		const { call } = await connect({
+			'DELETE /services/svc_1': Response.json(
+				{ error: { code: 'forbidden', message: 'This token needs the deploy scope' } },
+				{ status: 403 }
+			)
+		});
+		expect(await call('delete_service', { serviceId: 'svc_1' })).toMatchObject({
+			isError: true,
+			text: 'This token needs the deploy scope'
+		});
 	});
 
 	it('reads deployment logs as lines', async () => {

@@ -107,6 +107,10 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
   --header "Authorization: Bearer tl_…"
 ```
 
+- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, and delete services.
+- **What needs which scope:** staging needs `write`. Deploying, redeploying, and deleting a service or a domain need `deploy`.
+- **Connecting:** the server is stateless Streamable HTTP. It answers POST, and GET with 405, since it pushes nothing.
+
 <p align="center"><img src="docs/images/api-tokens.png" alt="Creating a scoped API token" width="560"></p>
 
 ## Everything in the box today
