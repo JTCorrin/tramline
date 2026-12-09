@@ -23,6 +23,8 @@ import {
 } from './staging';
 import { DATABASE_TEMPLATES } from './templates';
 import { effectiveVariables, sealedKeys } from './variables';
+import { storageOf } from './buckets/lifecycle';
+import { garageVariables } from './buckets/names';
 
 type EnvironmentRow = typeof environment.$inferSelect;
 
@@ -91,8 +93,13 @@ export function create(ctx: Ctx, input: CreateEnvironment): Environment {
 			const config = source
 				? effectiveConfig(appliedConfig(tx, svc.id, source.id), getStaged(tx, source.id, svc.id))
 				: DEFAULT_SERVICE_CONFIG;
+			// a self-hosted bucket's Garage gets a secret of its own, and starts empty
 			const template =
-				svc.kind === 'database' ? DATABASE_TEMPLATES[svc.icon as DatabaseEngine] : undefined;
+				svc.kind === 'database'
+					? DATABASE_TEMPLATES[svc.icon as DatabaseEngine]
+					: svc.kind === 'bucket' && !storageOf(tx, svc.id)
+						? { variables: garageVariables }
+						: undefined;
 			const variables = template
 				? template.variables()
 				: copying

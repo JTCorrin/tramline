@@ -9,7 +9,7 @@ import {
 } from '@tramline/contracts';
 import { asc, eq } from 'drizzle-orm';
 import { AppError } from '../api/errors';
-import { environment, service, serviceInstance } from '../db/schema';
+import { bucketStorage, environment, service, serviceInstance } from '../db/schema';
 import { publish } from '../events';
 import { newId } from '../ids';
 import { requireInstance, requireProject, requireService } from './access';
@@ -17,6 +17,8 @@ import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { appliedConfig, diffConfig, effectiveConfig, getStaged, saveStaged } from './staging';
 import { DATABASE_TEMPLATES } from './templates';
+import { checkStorage, confirmBucketDelete } from './buckets/lifecycle';
+import { garageConfig, garageVariables } from './buckets/names';
 import { ownsInstallation } from '../github/app';
 
 type ServiceRow = typeof service.$inferSelect;
@@ -50,6 +52,9 @@ export function get(ctx: Ctx, id: string): Service {
 export function create(ctx: Ctx, input: CreateService): Service {
 	requireProject(ctx, input.projectId);
 	requireUsableSource(ctx, input.source);
+	if (input.storage && input.kind !== 'bucket') {
+		throw new AppError('validation_failed', 'Only a bucket has storage');
+	}
 
 	let config: ServiceConfig = { ...DEFAULT_SERVICE_CONFIG, source: input.source ?? null };
 	let variables: () => Record<string, string> = () => ({});
@@ -63,6 +68,18 @@ export function create(ctx: Ctx, input: CreateService): Service {
 		variables = template.variables;
 		suggested = template.name;
 		icon = input.engine;
+	} else if (input.kind === 'bucket') {
+		if (input.source) throw new AppError('validation_failed', "A bucket doesn't take a source");
+		if (input.storage) {
+			// on a provider: nothing to run, the provider keeps it
+			checkStorage(ctx, input.storage);
+			config = DEFAULT_SERVICE_CONFIG;
+		} else {
+			// self-hosted: Garage, run like a database
+			config = garageConfig();
+			variables = garageVariables;
+		}
+		suggested = 'Bucket';
 	} else if (
 		(input.kind === 'image' || input.kind === 'repo') &&
 		input.source?.type !== input.kind
@@ -85,6 +102,15 @@ export function create(ctx: Ctx, input: CreateService): Service {
 			})
 			.returning()
 			.get();
+		if (input.kind === 'bucket' && input.storage) {
+			tx.insert(bucketStorage)
+				.values({
+					serviceId: row.id,
+					accountId: input.storage.accountId,
+					region: input.storage.region
+				})
+				.run();
+		}
 
 		// the service exists everywhere at once; each environment deploys it when its changes are applied
 		const environments = tx
@@ -131,8 +157,13 @@ export function update(ctx: Ctx, id: string, patch: UpdateService): Service {
 	return toDto(row);
 }
 
-export function remove(ctx: Ctx, id: string) {
+/**
+ * Deletes a service everywhere. A bucket with objects in it needs its name
+ * as `confirm`; its buckets are deleted after (see `sweepBuckets`).
+ */
+export function remove(ctx: Ctx, id: string, confirm: string | null = null) {
 	const current = requireService(ctx, id);
+	confirmBucketDelete(ctx.db, current, confirm);
 	ctx.db.delete(service).where(eq(service.id, id)).run();
 	publish({ type: 'services', projectId: current.projectId, serviceId: id });
 	publish({ type: 'changes', projectId: current.projectId });

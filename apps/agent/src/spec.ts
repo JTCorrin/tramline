@@ -27,6 +27,17 @@ export const WORKLOAD_PIDS_LIMIT = 1024;
 export const hash = (value: unknown) =>
 	createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
+/**
+ * What decides whether a container is replaced: everything about it but a
+ * bucket's keys, which the agent loads into the running Garage instead.
+ */
+export function specHash(container: DesiredContainer) {
+	if (!container.bucket) return hash(container);
+	const rest: Partial<DesiredContainer> = { ...container };
+	delete rest.bucket;
+	return hash(rest);
+}
+
 /** Translates a desired container into what Docker should run. */
 export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec {
 	return {
@@ -68,7 +79,7 @@ export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec 
 			[LABELS.node]: nodeId,
 			[LABELS.role]: 'workload',
 			// a container is replaced, never mutated, when anything about it changes
-			[LABELS.spec]: hash(container),
+			[LABELS.spec]: specHash(container),
 			[LABELS.deployment]: container.deploymentId,
 			[LABELS.replica]: String(container.replica),
 			...(container.volumes.length ? { [LABELS.stateful]: 'true' } : {})

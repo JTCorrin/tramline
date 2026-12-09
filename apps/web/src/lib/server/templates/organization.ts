@@ -198,6 +198,13 @@ export function exportEnvironment(
 	const included: { s: (typeof present)[number]; key: string; image: string }[] = [];
 	for (const s of present) {
 		const source = s.effective.source;
+		if (s.service.kind === 'bucket') {
+			leftOut.push({
+				service: s.service.name,
+				reason: "A bucket: templates don't make buckets yet"
+			});
+			continue;
+		}
 		if (source?.type !== 'image') {
 			leftOut.push({
 				service: s.service.name,

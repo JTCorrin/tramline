@@ -53,6 +53,48 @@ describe('the fake adapter', () => {
 	});
 });
 
+describe("the fake adapter's object storage", () => {
+	it('makes buckets, issues keys limited to one, and deletes only empty buckets', async () => {
+		const { adapter, buckets, keys, storageCalls } = fakeAdapter();
+		const storage = adapter.storage!;
+		const files = { name: 'tl-a-b', region: 'fake-1' };
+		expect(storage.keyScope).toBe('service');
+		expect(storage.endpoint('fake-1')).toBe('https://fake-1.storage.fake.invalid');
+		expect(await storage.listRegions(good)).toEqual([{ id: 'fake-1', name: 'Fake Region 1' }]);
+		await expect(storage.issueKey(good, files, 'k')).rejects.toThrow('There is no bucket tl-a-b');
+
+		await storage.createBucket(good, files);
+		await storage.createBucket(good, files);
+		const key = await storage.issueKey(good, files, 'svc');
+		expect(keys.get(key.id)).toMatchObject({ bucket: 'tl-a-b', accessKeyId: key.accessKeyId });
+
+		buckets.get('tl-a-b')!.objects = 2;
+		expect(await storage.usage(good, files)).toEqual({ objects: 2, bytes: 0 });
+		await expect(storage.deleteBucket(good, files)).rejects.toThrow("tl-a-b isn't empty");
+		await storage.emptyBucket(good, files);
+		await storage.revokeKey(good, files, key.id);
+		await storage.deleteBucket(good, files);
+		await storage.emptyBucket(good, files);
+		expect(buckets.size).toBe(0);
+		expect(keys.size).toBe(0);
+		await expect(storage.usage(good, files)).rejects.toThrow('There is no bucket');
+		await expect(storage.createBucket({ apiToken: 'no', project: 'p' }, files)).rejects.toThrow(
+			AdapterError
+		);
+		expect(storageCalls).toEqual([
+			'issue tl-a-b k',
+			'create tl-a-b',
+			'create tl-a-b',
+			'issue tl-a-b svc',
+			'delete tl-a-b',
+			'empty tl-a-b',
+			`revoke tl-a-b ${key.id}`,
+			'delete tl-a-b',
+			'empty tl-a-b'
+		]);
+	});
+});
+
 /** The fake, with one part broken. */
 function broken(patch: Partial<ComputeAdapter<typeof good>>) {
 	const { adapter } = fakeAdapter();

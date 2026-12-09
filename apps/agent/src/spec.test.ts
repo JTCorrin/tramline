@@ -26,4 +26,12 @@ describe('the container command', () => {
 			toRunSpec(desiredContainer({ args: undefined }), 'node_1').labels[LABELS.spec]
 		);
 	});
+
+	it("doesn't replace Garage when its bucket's keys change: they're loaded into it", () => {
+		const garage = (keys: { id: string; secret: string }[]) =>
+			toRunSpec(desiredContainer({ bucket: { name: 'tl-a-b', keys } }), 'node_1').labels[
+				LABELS.spec
+			];
+		expect(garage([])).toBe(garage([{ id: `GK${'a'.repeat(24)}`, secret: 'a'.repeat(64) }]));
+	});
 });

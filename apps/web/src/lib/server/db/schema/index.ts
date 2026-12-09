@@ -4,6 +4,7 @@ export * from './services';
 export * from './nodes';
 export * from './github';
 export * from './backups';
+export * from './buckets';
 export * from './tokens';
 export * from './metrics';
 export * from './prices';

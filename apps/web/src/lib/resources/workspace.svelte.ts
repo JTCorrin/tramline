@@ -2,6 +2,7 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { ApiError, api } from '#lib/api.js';
 import { reportError } from '#lib/forms.js';
+import { BUCKET_KEY_VARIABLES, BUCKET_VARIABLES } from '@tramline/contracts';
 import type {
 	Canvas,
 	Environment,
@@ -202,6 +203,12 @@ export class Workspace {
 		services.forEach((svc, i) => {
 			const keys = [...perService[i]!.map((v) => v.key), ...BUILTINS];
 			for (const key of keys) suggestions.add(svc.id === serviceId ? key : `${svc.name}.${key}`);
+			// a bucket's variables, and a key of the service's own to it
+			if (svc.kind === 'bucket' && svc.id !== serviceId) {
+				for (const key of [...BUCKET_VARIABLES, ...BUCKET_KEY_VARIABLES]) {
+					suggestions.add(`${svc.name}.${key}`);
+				}
+			}
 		});
 		for (const variable of shared) suggestions.add(`shared.${variable.key}`);
 		return [...suggestions];

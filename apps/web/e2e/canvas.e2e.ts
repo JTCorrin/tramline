@@ -194,3 +194,25 @@ test('delete a service from its context menu', async ({ page }) => {
 	await expect(node(page, 'service')).toHaveCount(0);
 	await expect(page.getByText('This project is empty')).toBeVisible();
 });
+
+test('add a bucket, see where it lives, and type its name to delete it', async ({ page }) => {
+	await page.locator('.svelte-flow__pane').click({ button: 'right', position: { x: 200, y: 200 } });
+	await page.getByRole('menuitem', { name: 'Bucket' }).click();
+	await expect(node(page, 'Bucket')).toContainText('dxflrs/garage');
+	await panel(page).getByRole('tab', { name: 'Bucket' }).click();
+	await expect(panel(page)).toContainText('Not deployed here yet');
+	await expect(panel(page)).toContainText("This install's nodes (Garage)");
+	await expect(panel(page)).toContainText("Garage doesn't encrypt what it stores");
+
+	await node(page, 'Bucket').click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Delete service' }).click();
+	const dialog = page.getByRole('alertdialog');
+	await expect(dialog).toContainText('with every object in it');
+	const confirm = dialog.getByRole('button', { name: 'Delete bucket' });
+	await expect(confirm).toBeDisabled();
+	await dialog.getByLabel('Bucket name').fill('Bucke');
+	await expect(confirm).toBeDisabled();
+	await dialog.getByLabel('Bucket name').fill('Bucket');
+	await confirm.click();
+	await expect(node(page, 'Bucket')).toHaveCount(0);
+});

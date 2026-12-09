@@ -6,6 +6,7 @@ import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from
 import { mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
 import { ONLINE_WINDOW_MS } from '../registry';
 import { volumeFor } from '../volumes';
+import { credentialsWaiting } from '../../domain/buckets/lifecycle';
 
 export type DeploymentRow = typeof deployment.$inferSelect;
 export type ContainerRow = typeof container.$inferSelect;
@@ -82,6 +83,10 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		};
 	}
 
+	// getting credentials: the bucket keys its variables use
+	const credentials = credentialsWaiting(db, dep);
+	if (credentials) return { message: credentials };
+
 	// spot machines take only work that allows them (and has no volume)
 	const spotOk = mayUseSpot(dep.config);
 	let candidates: NodeRow[];
@@ -120,6 +125,18 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			const names = candidates.map((n) => n.name).join(', ');
 			return {
 				message: `Waiting for a node whose agent can start this service's image with its arguments: update the agent on ${names}`
+			};
+		}
+		candidates = capable;
+	}
+
+	// a self-hosted bucket: its agent loads keys into Garage, which an older one can't
+	if (candidates.length && isBucket(db, dep.serviceId)) {
+		const capable = candidates.filter((n) => n.info?.features?.includes('buckets'));
+		if (!capable.length) {
+			const names = candidates.map((n) => n.name).join(', ');
+			return {
+				message: `Waiting for a node whose agent can run buckets: update the agent on ${names}`
 			};
 		}
 		candidates = capable;
@@ -353,6 +370,10 @@ function builder(db: Db, image: string) {
 
 /** Snapshots taken before scanning existed scan in the default mode. */
 const scanMode = (dep: DeploymentRow) => dep.config.build.scan ?? 'warn';
+
+const isBucket = (db: Db, serviceId: string) =>
+	db.select({ kind: service.kind }).from(service).where(eq(service.id, serviceId)).get()?.kind ===
+	'bucket';
 
 /**
  * The services a deployment starts after (`deploy.dependsOn`, by name, in its

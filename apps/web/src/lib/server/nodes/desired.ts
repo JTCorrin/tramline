@@ -59,6 +59,7 @@ import type { AgentUpdate } from '../db/schema/nodes';
 import { agentUpdateState } from './registry';
 import { spotNoticeFor } from './spot-notice';
 import { pendingUpdate } from '../updates';
+import { desiredBucket, withBucketKeys } from '../domain/buckets/lifecycle';
 
 /** An update the agent should run: asked for, and not finished or timed out. */
 function pendingAgentUpdate(update: AgentUpdate | null) {
@@ -168,7 +169,18 @@ export function buildDesiredState(
 	for (const { deployment: dep, domain, icon, kind, organizationId } of rows) {
 		// snapshots taken before a field existed pick up its default
 		const config = mergeConfig(DEFAULT_SERVICE_CONFIG, dep.config);
-		const env = JSON.parse(secrets.decrypt(dep.variables)) as Record<string, string>;
+		// bucket keys go in here, so a replaced key reaches the next container started
+		const env = withBucketKeys(
+			db,
+			secrets,
+			dep.environmentId,
+			JSON.parse(secrets.decrypt(dep.variables)) as Record<string, string>
+		);
+		// a self-hosted bucket's Garage: the bucket and keys its agent loads into it
+		const bucket =
+			kind === 'bucket'
+				? desiredBucket(db, secrets, { kind, id: dep.serviceId }, dep.environmentId)
+				: null;
 
 		if (dep.status === 'building') {
 			// builds and scans run on the deployment's own node
@@ -316,7 +328,8 @@ export function buildDesiredState(
 				...gpusFor(dep, replica),
 				...privateFor(config),
 				...filesFor(config, env),
-				...argsFor(config)
+				...argsFor(config),
+				...(bucket ? { bucket } : {})
 			});
 		}
 

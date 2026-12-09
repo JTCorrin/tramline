@@ -41,7 +41,15 @@ export const AdapterInfo = z.object({
 		edgePorts: z.boolean()
 	}),
 	/** Empty for an adapter that needs no account (`manual`). */
-	fields: z.array(CredentialField)
+	fields: z.array(CredentialField),
+	/** Its object storage, which buckets can be put on; null when it has none. */
+	storage: z
+		.object({
+			keyScope: z.enum(['service', 'bucket', 'account']),
+			encryptedAtRest: z.boolean()
+		})
+		.nullable()
+		.optional()
 });
 export type AdapterInfo = z.infer<typeof AdapterInfo>;
 

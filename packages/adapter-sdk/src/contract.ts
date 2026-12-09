@@ -125,6 +125,57 @@ export interface AdapterCapabilities {
 	spotNotice?: 'aws-imds' | 'gcp-metadata' | 'azure-scheduled-events';
 }
 
+/** Who a provider's bucket keys can be limited to (see `StorageCapability.keyScope`). */
+export type KeyScope = 'service' | 'bucket' | 'account';
+
+/** A bucket on a provider's object storage. */
+export interface StorageBucket {
+	/** Its S3 name, made by Tramline: globally unique, 3–63 lowercase letters, digits and dashes. */
+	name: string;
+	region: string;
+}
+
+/** An S3 access key the provider made. Its secret is shown once, here. */
+export interface StorageKey {
+	/** The provider's ID for it, which `revokeKey` takes (often the access key ID itself). */
+	id: string;
+	accessKeyId: string;
+	secretAccessKey: string;
+}
+
+/**
+ * Object storage on the provider's account, S3-compatible. Optional: an
+ * adapter without it only offers self-hosted buckets. Every call is
+ * idempotent where it can be, so a retry after a failure is safe.
+ */
+export interface StorageCapability<Creds = unknown> {
+	/**
+	 * How narrowly a key can be limited. `service`: each key reaches only the
+	 * one bucket it was made for, so every service gets its own; `bucket`:
+	 * a bucket's services share one key (the provider allows only a few per
+	 * bucket); `account`: a key reaches every bucket on the account.
+	 */
+	keyScope: KeyScope;
+	/** The provider encrypts stored objects. */
+	encryptedAtRest: boolean;
+	/** Regions buckets can be made in. */
+	listRegions(creds: Creds): Promise<Region[]>;
+	/** The S3 endpoint for a region, e.g. `https://s3.eu-west-1.amazonaws.com`. Pure: no API call. */
+	endpoint(region: string): string;
+	/** Makes a private bucket, public access blocked. Succeeds if it exists already. */
+	createBucket(creds: Creds, bucket: StorageBucket): Promise<void>;
+	/** Deletes every object (and version) in the bucket. */
+	emptyBucket(creds: Creds, bucket: StorageBucket): Promise<void>;
+	/** Deletes an empty bucket. Succeeds if it's gone already. */
+	deleteBucket(creds: Creds, bucket: StorageBucket): Promise<void>;
+	/** A key that can read and write this bucket (only, where `keyScope` is `service`), named `name`. */
+	issueKey(creds: Creds, bucket: StorageBucket, name: string): Promise<StorageKey>;
+	/** Revokes a key `issueKey` made. Succeeds if it's gone already. */
+	revokeKey(creds: Creds, bucket: StorageBucket, keyId: string): Promise<void>;
+	/** How much the bucket holds. */
+	usage(creds: Creds, bucket: StorageBucket): Promise<{ objects: number; bytes: number }>;
+}
+
 export interface ComputeAdapter<Creds = unknown> {
 	meta: {
 		/** Stable, lowercase: stored with accounts and nodes. */
@@ -165,6 +216,8 @@ export interface ComputeAdapter<Creds = unknown> {
 	 * `capabilities.diskResize` is true.
 	 */
 	resizeDisk?(creds: Creds, id: string, sizeGb: number): Promise<void>;
+	/** Buckets on the provider's object storage, when it has some and the adapter supports them. */
+	storage?: StorageCapability<Creds>;
 }
 
 /** Declares an adapter, keeping its credentials type. */

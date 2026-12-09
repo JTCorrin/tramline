@@ -9,6 +9,7 @@ import {
 import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Backups } from './backups';
+import { BucketKeeper } from './buckets';
 import { runQuery } from './query';
 import { Builder, type BuilderOptions } from './builder';
 import { ControlPlaneError, type ControlPlane } from './client';
@@ -103,6 +104,7 @@ export class Agent {
 	/** Builds this agent has started, by deployment, until the control plane stops asking for them. */
 	readonly builds = new Map<string, BuildReport>();
 	readonly backups: Backups;
+	readonly buckets: BucketKeeper;
 	/** Backups and restores this agent has started, until the control plane stops asking for them. */
 	readonly jobs = {
 		backup: new Map<string, JobReport>(),
@@ -145,6 +147,7 @@ export class Agent {
 		const sendAccess = options.client.access?.bind(options.client);
 		this.access = sendAccess ? new AccessShipper(options.runtime, sendAccess) : null;
 		this.spot = new SpotNotices(options.runtime);
+		this.buckets = new BucketKeeper(options.runtime, { log: this.#log });
 		this.metrics = new MetricsSampler(options.runtime, {
 			procDir: options.procDir,
 			diskDir: options.stateDir
@@ -499,6 +502,9 @@ export class Agent {
 			this.logs.sync(containers);
 			await this.access?.sync(containers, desired.ingress.trustedProxies);
 			this.spot.sync(containers);
+			await this.buckets
+				.sync(desired, containers)
+				.catch((error) => this.#log(`loading bucket keys failed: ${errorMessage(error)}`));
 			// and again: the checks above wait too
 			const latest = this.desired ?? desired;
 			this.images.observe(containers);
@@ -521,6 +527,7 @@ export class Agent {
 			backups: [...this.jobs.backup.values()],
 			restores: [...this.jobs.restore.values()],
 			drills: [...this.jobs.drill.values()],
+			buckets: this.buckets.report,
 			agentUpdate: this.options.selfUpdate?.report ?? null,
 			controlPlaneUpdate: this.options.controlPlaneUpdate?.report ?? null,
 			volumes,

@@ -26,7 +26,9 @@ export const ID_PREFIXES = {
 	join: 'jtk',
 	alert: 'alr',
 	tunnel: 'tun',
-	openKey: 'opk'
+	openKey: 'opk',
+	bucket: 'bkt',
+	bucketKey: 'bky'
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

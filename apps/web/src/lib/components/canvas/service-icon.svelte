@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { cn } from '#lib/utils.js';
+	import ArchiveIcon from '@lucide/svelte/icons/archive';
 	import BoxIcon from '@lucide/svelte/icons/box';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import GitBranchIcon from '@lucide/svelte/icons/git-branch';
@@ -22,11 +23,13 @@
 	const Icon = $derived(
 		kind === 'database'
 			? DatabaseIcon
-			: kind === 'repo'
-				? GitBranchIcon
-				: kind === 'image'
-					? BoxIcon
-					: SquareDashedIcon
+			: kind === 'bucket'
+				? ArchiveIcon
+				: kind === 'repo'
+					? GitBranchIcon
+					: kind === 'image'
+						? BoxIcon
+						: SquareDashedIcon
 	);
 </script>
 
@@ -34,6 +37,7 @@
 	class={cn(
 		'flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted',
 		icon && ENGINE_COLORS[icon],
+		kind === 'bucket' && 'text-amber-400',
 		className
 	)}
 >

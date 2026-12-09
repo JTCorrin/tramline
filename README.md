@@ -111,16 +111,16 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 
 ## Everything in the box today
 
-| Area           | What you get                                                                                                                  |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines       |
-| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, pre-deploy commands, cron services |
-| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                            |
-| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser                           |
-| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma, or your own saved from an environment), wired up with generated secrets   |
-| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                          |
-| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                          |
-| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)            |
+| Area           | What you get                                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Canvas**     | Projects and infrastructure (**Nodes**) as live canvases: services, environments, tunnels, provider groups and machines                                |
+| **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, pre-deploy commands, cron services                          |
+| **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                                                     |
+| **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser, S3-compatible buckets with a key for each service |
+| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma, or your own saved from an environment), wired up with generated secrets                            |
+| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                                                   |
+| **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                                                   |
+| **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)                                     |
 
 Want the details? [SECURITY.md](SECURITY.md) explains exactly how each protection works.
 
@@ -772,6 +772,27 @@ Agents installed before November 2026 can't update themselves yet. Run this once
 curl -fsSL <your Tramline URL>/install.sh | sudo sh -s -- --update
 ```
 
+## Store files in a bucket
+
+A **Bucket** (from **⌘K**, or right-click → **Bucket**) is S3-compatible object storage on the canvas, one bucket in each environment. For now it's self-hosted: [Garage](https://garagehq.deuxfleurs.fr), pinned by digest, running on one of your nodes with its data on a volume. Buckets on a cloud provider's object storage come next.
+
+Reference it from a service like a database:
+
+```
+S3_ENDPOINT=${{ Bucket.S3_ENDPOINT }}
+S3_BUCKET=${{ Bucket.S3_BUCKET }}
+S3_REGION=${{ Bucket.S3_REGION }}
+S3_FORCE_PATH_STYLE=${{ Bucket.S3_FORCE_PATH_STYLE }}
+AWS_ACCESS_KEY_ID=${{ Bucket.S3_ACCESS_KEY_ID }}
+AWS_SECRET_ACCESS_KEY=${{ Bucket.S3_SECRET_ACCESS_KEY }}
+```
+
+- **Each service gets a key of its own,** made when it deploys (the deployment shows "Getting credentials" until the key is ready), able to read and write that one bucket and nothing else. It's secret: masked in logs and never shown. Once no deployment of the service uses it and its containers have stopped, it's revoked.
+- **Buckets are private:** there's no public access, and the endpoint is only on the environment's private network. Address it by path (`S3_FORCE_PATH_STYLE` is `true`).
+- **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
+- **A new environment gets a new, empty bucket.** Deleting a bucket that holds objects asks you to type its name; its objects go with it.
+- Its panel's **Bucket** tab shows where it lives, its endpoint, roughly what it holds and which services have keys.
+
 ## Reach a service
 
 Each service in an environment can be reached in a few ways:
@@ -819,6 +840,7 @@ Tramline is being built in phases. The [full roadmap](docs/roadmap.md) has the d
 - [ ] **Cloud providers and GPUs**: Hetzner, AWS, GCP and Azure, GPU nodes from neoclouds like Lambda, plus node pools
 - [ ] **Templates**: one-click stacks from a gallery, starting with Supabase, mailcow and an AI sandbox
 - [ ] **Price engine**: compare providers and place each workload where it's cheapest
+- [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅; next, buckets on AWS, Google Cloud, DigitalOcean, Linode, Lightsail and Hetzner
 - [ ] **Production ready**: a `tram` CLI, PR environments, a one-line installer
 
 ## Contributing

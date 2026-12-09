@@ -15,6 +15,7 @@ import { requireEnvironment } from './access';
 import type { Ctx } from './context';
 import { toDto as deploymentDto } from './deployments';
 import { publicHosts } from './public-host';
+import { bucketVariables, ensureBuckets, grantsIn } from './buckets/lifecycle';
 import { builtinVariables, resolveVariables } from './resolve';
 import { describeConfigChanges, scopeOf } from './staging';
 import { pruneSeals, sealedIds } from './variables';
@@ -181,6 +182,12 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 		for (const svc of state.services) {
 			if (svc.effective.networking.tcpProxy) assignTcpPort(tx, svc.service.id, environmentId);
 		}
+		// a bucket gets made in an environment the first time it deploys there
+		ensureBuckets(
+			tx,
+			environmentId,
+			state.services.filter((svc) => svc.applied || hasStaged(svc.staged)).map((svc) => svc.service)
+		);
 		tx.delete(stagedChange).where(eq(stagedChange.environmentId, environmentId)).run();
 		pruneSeals(tx, ctx.secrets, environmentId, null);
 		for (const svc of state.services) pruneSeals(tx, ctx.secrets, environmentId, svc.service.id);
@@ -197,6 +204,7 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 						status: 'queued',
 						config: svc.effective,
 						variables: ctx.secrets.encrypt(JSON.stringify(variables.get(svc.service.id) ?? {})),
+						bucketGrants: grantsIn(variables.get(svc.service.id) ?? {}),
 						sensitiveKeys: [...(sensitive.get(svc.service.id) ?? [])].sort(),
 						createdBy: ctx.userId
 					})
@@ -288,7 +296,8 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 				svc.effective.networking.port,
 				custom.current.get(svc.service.id) ?? domains.get(svc.service.id) ?? null,
 				svc.effective.volume?.mountPath ?? null
-			)
+			),
+			bucket: bucketVariables(ctx.db, svc.service, env)
 		}))
 	});
 	let before: Map<string, Record<string, string>> | null = null;
@@ -305,7 +314,8 @@ function plan(ctx: Ctx, env: { id: string; name: string }, state: EnvironmentSta
 					svc.applied?.networking.port ?? null,
 					custom.deployed.get(svc.service.id) ?? svc.domain,
 					svc.applied?.volume?.mountPath ?? null
-				)
+				),
+				bucket: bucketVariables(ctx.db, svc.service, env)
 			}))
 		}).variables;
 	} catch {

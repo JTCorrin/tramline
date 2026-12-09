@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BackupKind } from './backups';
+import { BUCKET_NAME } from './buckets';
 import { ScanMode, ScanResult } from './scan';
 import { PRIVATE_CIDR } from './services';
 
@@ -23,6 +24,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `args`: it runs an image with arguments for its entrypoint (`DesiredContainer.args`).
  * `private-routes`: its ingress lets only holders of a key through (`IngressRoute.gate`).
  * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
+ * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
  */
 export const AGENT_FEATURES = [
 	'tunnel',
@@ -32,7 +34,8 @@ export const AGENT_FEATURES = [
 	'args',
 	'private-routes',
 	'spot-notice',
-	'control-plane-update'
+	'control-plane-update',
+	'buckets'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -101,6 +104,33 @@ export const AgentHello = z.object({
 
 export type AgentHello = z.infer<typeof AgentHello>;
 
+/** A Garage access key ID as Tramline makes them: `GK` and 24 hex digits, as Garage's own. */
+export const GARAGE_KEY_ID = z.string().regex(/^GK[0-9a-f]{24}$/);
+
+export const DesiredBucket = z.object({
+	name: BUCKET_NAME,
+	keys: z
+		.array(z.object({ id: GARAGE_KEY_ID, secret: z.string().regex(/^[0-9a-f]{64}$/) }))
+		.max(200)
+});
+export type DesiredBucket = z.infer<typeof DesiredBucket>;
+
+/** What the agent found in a self-hosted bucket's Garage. */
+export const BucketReport = z.object({
+	/** The Garage container. */
+	container: z.string().max(128),
+	deploymentId: z.string().max(64),
+	bucket: z.string().max(63),
+	/** The bucket exists and Garage answers. */
+	ready: z.boolean(),
+	/** The access key IDs loaded into Garage, allowed on the bucket. */
+	keys: z.array(z.string().max(64)).max(500),
+	objects: z.number().int().nonnegative().nullable(),
+	bytes: z.number().int().nonnegative().nullable(),
+	error: z.string().max(2000).nullable()
+});
+export type BucketReport = z.infer<typeof BucketReport>;
+
 export const DesiredContainer = z.object({
 	/** Stable name, e.g. `tl-dep_123-0`; also the Docker container name. */
 	name: z.string(),
@@ -157,7 +187,13 @@ export const DesiredContainer = z.object({
 		.array(z.object({ path: z.string().startsWith('/'), content: z.string() }))
 		.min(1)
 		.max(20)
-		.optional()
+		.optional(),
+	/**
+	 * This container is a self-hosted bucket's Garage: once it runs, the agent
+	 * makes the bucket and loads exactly these keys into it, each allowed to
+	 * read and write it, and deletes any other. Only sent for one.
+	 */
+	bucket: DesiredBucket.optional()
 });
 
 export type DesiredContainer = z.infer<typeof DesiredContainer>;
@@ -618,7 +654,9 @@ export const AgentReport = z.object({
 	/** Whether failed SSH logins on the node are being read. Absent from older agents. */
 	sshWatch: SshWatch.optional(),
 	/** The provider's notice that it's taking this spot machine back, once one came. */
-	spotNotice: SpotNotice.nullable().optional()
+	spotNotice: SpotNotice.nullable().optional(),
+	/** Self-hosted buckets' Garage containers on this node. Absent from older agents. */
+	buckets: z.array(BucketReport).max(500).optional()
 });
 
 export type AgentReport = z.infer<typeof AgentReport>;
