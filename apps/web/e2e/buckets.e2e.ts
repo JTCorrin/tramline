@@ -142,7 +142,10 @@ test('a service writes and reads its bucket with its own key, which another buck
 	await expect(panel).toContainText("Garage doesn't encrypt what it stores");
 
 	// deleting it needs its name: it holds an object
-	const refusedDelete = await page.request.delete(`/api/v1/services/${files.id}`);
+	// a DELETE needs its origin, like any request a browser would send
+	const refusedDelete = await page.request.delete(`/api/v1/services/${files.id}`, {
+		headers: { origin: new URL(page.url()).origin }
+	});
 	expect(refusedDelete.status()).toBe(409);
 	expect(await refusedDelete.text()).toContain('still has 1 object');
 	await panel.getByRole('tab', { name: 'Settings' }).click();
