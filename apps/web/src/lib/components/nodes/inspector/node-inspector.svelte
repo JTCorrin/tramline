@@ -113,6 +113,8 @@
 	class="absolute inset-y-0 right-0 z-20 flex w-full max-w-xl flex-col border-l bg-background shadow-2xl"
 	aria-label="Node inspector"
 	data-testid="node-inspector"
+	data-kind={selection.kind}
+	data-id={'id' in selection ? selection.id : undefined}
 >
 	{#if selection.kind === 'controlPlane'}
 		<header class="flex items-center gap-3 border-b px-4 py-3">

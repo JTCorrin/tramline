@@ -40,6 +40,7 @@
 	)}
 	data-testid="provider-group-node"
 	data-account={account.name}
+	data-id={account.id}
 >
 	<header class="flex h-15 shrink-0 items-center gap-3 rounded-t-2xl border-b bg-card/85 px-4">
 		<ProviderIcon kind={account.adapter} />
