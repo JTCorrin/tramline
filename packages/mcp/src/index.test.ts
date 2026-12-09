@@ -339,6 +339,22 @@ describe('Tramline MCP server', () => {
 		expect(body.result.serverInfo.name).toBe('tramline');
 	});
 
+	it('answers GET and DELETE with 405, having no event stream or session', async () => {
+		const { client } = fakeApi();
+		for (const method of ['GET', 'DELETE']) {
+			const response = await handleHttpRequest(
+				new Request('https://tramline.test/mcp', {
+					method,
+					headers: { accept: 'text/event-stream' }
+				}),
+				client
+			);
+			expect(response.status).toBe(405);
+			expect(response.headers.get('allow')).toBe('POST');
+			expect(response.headers.get('content-type')).toMatch(/^application\/json/);
+		}
+	});
+
 	it('blocks path traversal IDs on tools, resources, and prompts', async () => {
 		const { mcp, call, seen } = await connect();
 		const res = await call('get_canvas', { environmentId: '../tokens#' });

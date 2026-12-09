@@ -383,6 +383,22 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
  * request, acting with `client` (which carries the caller's token).
  */
 export async function handleHttpRequest(request: Request, client: TramlineClient) {
+	// Stateless: there's no stream for server-sent messages (GET) and no session
+	// to end (DELETE). The spec has a server without them answer 405; a GET
+	// answered with an empty event stream makes clients reconnect and give up.
+	if (request.method !== 'POST') {
+		return Response.json(
+			{
+				jsonrpc: '2.0',
+				error: {
+					code: -32000,
+					message: `${request.method} isn't supported: this server is stateless, so send requests with POST`
+				},
+				id: null
+			},
+			{ status: 405, headers: { allow: 'POST' } }
+		);
+	}
 	const transport = new WebStandardStreamableHTTPServerTransport({
 		sessionIdGenerator: undefined,
 		enableJsonResponse: true
