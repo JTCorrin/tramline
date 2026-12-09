@@ -918,23 +918,44 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
 
 ### Phase 8.7: Storage services (S3-compatible buckets)
 
-A bucket you put on the canvas, like a database: S3-compatible object storage, added from the command palette (**Bucket**) and wired to other services with references. You choose which provider it lives on: any provider except GPU-only clouds like Lambda. Like a database, it exists once per environment, so production and a PR preview each get their own.
+A bucket you put on the canvas, like a database: S3-compatible object storage, added from the command palette (**Bucket**) and wired to other services with references. You choose where it lives: a provider's object storage, or a self-hosted one on any node.
 
-- **Where the bucket comes from:**
-  - **AWS:** S3.
-  - **GCP:** Cloud Storage through its S3-compatible XML API, with HMAC keys.
-  - **Hetzner:** Object Storage, which is S3-compatible.
-  - **Azure:** Blob Storage doesn't speak S3. Either run an S3 server (e.g. Garage) as a service, its data on a managed disk, or add a Blob driver behind the same interface. To be decided.
-  - **Proxmox, or any node:** an S3 server (e.g. Garage) run as an ordinary service on a node, its data on a volume. Here the bucket is a container, placed and backed up like any other.
-- **Adapter SDK:** an optional storage capability on adapters: create and delete a bucket, and issue and revoke credentials scoped to it. Adapters without it only offer the self-hosted kind.
-- **Using one:**
-  - **References:** a service that references the bucket gets `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION` and its own access key as variables (`${{Bucket.S3_ENDPOINT}}`). Each service gets its own key, limited to that bucket (or a prefix of it), and the key is revoked when the reference goes.
-  - **On the canvas:** the bucket's panel shows its size, object count and cost, and has a simple object browser.
-  - **For backups:** a bucket on the canvas can be chosen as the backup target instead of typing one in. Phase 4b's encryption and presigned URLs stay as they are.
-  - **In templates:** Supabase Storage and other stacks that need object storage come with a bucket wired in.
-- **Secure by default:** buckets are private, public access is blocked, encryption at rest is on, keys are stored encrypted and are write-only in the API, and deleting a bucket that still has objects needs confirmation.
-- **Cost:** the price engine (Phase 8) includes $/GB-month and egress per provider.
-- **Exit:** a bucket is added to the canvas on AWS, GCP and Hetzner, and a self-hosted one on Proxmox. A service referencing it writes and reads an object with the variables it was given, and can't reach another bucket with its key. Backups run to it, and deleting it from the canvas deletes the bucket and its keys.
+**What shapes it: whether a provider can give each service its own key, limited to one bucket.**
+
+| Where                 | Keys                                                                                                                                                         | Decided                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| AWS S3                | One per service: an IAM user per key, under a fixed IAM path and a permissions boundary the adapter must attach, so a leaked adapter key can't make an admin | Per service                                                                                |
+| Google Cloud Storage  | One per service: a service account per key, an HMAC key, permission on that one bucket                                                                       | Per service                                                                                |
+| DigitalOcean Spaces   | One per service: limited keys through the API                                                                                                                | Per service                                                                                |
+| Linode                | One per service: limited keys, read or read/write per bucket                                                                                                 | Per service                                                                                |
+| Lightsail             | At most two keys per bucket, so services share one                                                                                                           | Shared, labelled                                                                           |
+| Hetzner               | Keys are made only in the console and cover every bucket in the project                                                                                      | One key you paste in once, for a Hetzner project used only by Tramline; labelled as shared |
+| Vultr                 | One key for a whole subscription, and each subscription is billed monthly                                                                                    | Self-hosted only                                                                           |
+| Azure                 | Blob Storage doesn't speak S3                                                                                                                                | Self-hosted (Garage) on Azure machines; a Blob driver later                                |
+| Self-hosted, any node | Garage, with per-bucket permissions on each key                                                                                                              | Per service                                                                                |
+
+Self-hosted buckets run **Garage**, not MinIO: MinIO's free edition stopped publishing images in October 2025 and went into maintenance mode in December.
+
+- **A new kind of service, `bucket`:** one per environment, like a database. A copied environment gets a new, empty bucket.
+- **Each service gets its own key** (where the provider allows): referencing the bucket gives a service `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`.
+  - The key belongs to that service, is made when it deploys, and is sealed.
+  - It's revoked once the reference is gone and the old deployment has stopped.
+  - Deploys gain a "getting credentials" step before placement, because making a key is a slow provider call.
+- **Self-hosted:** Garage runs as an ordinary container on the environment's network, its data on a volume, placed and backed up like any other.
+  - Tramline makes the keys and sends them in the desired state; the agent loads them into Garage by running commands inside the container, so Tramline never connects to the node.
+- **Adapter SDK:** an optional storage capability (create, delete and empty a bucket, issue and revoke keys, usage). Each adapter says which kind of key it gives: per service, per bucket, or account-wide.
+- **Secure by default:**
+  - Buckets are private and public access is blocked (AWS's public access block, enforced public-access prevention on Google Cloud).
+  - Provider buckets are encrypted at rest. Garage has no encryption at rest of its own, so a self-hosted bucket is as encrypted as its node's disk, and the UI says so.
+  - Keys are stored encrypted and are write-only in the API.
+  - Deleting a bucket that still has objects needs its name typed.
+- **Order of work:**
+  1. **Foundation and self-hosted:** the storage contract and a fake adapter for tests; the bucket service kind and its tables; the canvas node, the **Bucket** palette entry and Garage; per-service keys and the deploy credentials step.
+  2. **Providers with per-service keys:** AWS, Google Cloud, DigitalOcean, Linode.
+  3. **Providers with shared keys:** Lightsail and Hetzner, labelled as sharing one key.
+  4. **The bucket panel:** size, object count, and cost from a storage price table (Phase 8's engine gains $/GB-month and egress); an object browser (relayed through the agent for self-hosted buckets); a canvas bucket as the backup target, with a warning when it's on the same node as the volume it backs up. Phase 4b's encryption and presigned URLs stay as they are.
+  5. **Templates with buckets:** starting with Supabase Storage.
+- **Exit:** a bucket is added to the canvas on AWS, Google Cloud and Hetzner, and a self-hosted one on Proxmox. A service referencing it writes and reads an object with the variables it was given; where keys are per service, its key can't reach another bucket. Backups run to it, and deleting it with objects in it asks first.
 
 ### Phase 9: Production readiness and ecosystem
 
