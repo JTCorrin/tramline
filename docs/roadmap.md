@@ -961,6 +961,7 @@ Self-hosted buckets run **Garage**, not MinIO: MinIO's free edition stopped publ
 - **Order of work:**
   1. **Foundation and self-hosted ✅:** the storage contract and a fake adapter for tests; the bucket service kind and its tables; the canvas node, the **Bucket** palette entry and Garage; per-service keys and the deploy credentials step.
   2. **Providers with per-service keys:** AWS, Google Cloud, DigitalOcean, Linode.
+     - **AWS ✅** (unit-tested against a fake S3, IAM, STS and CloudWatch; not yet run against a real account): an IAM user per key under `/tramline/` with a permissions boundary the account's owner makes once; usage listed up to 10,000 objects, then read from CloudWatch's daily metrics. Install admins choose **Where it lives** (self-hosted, or an account and a region) when adding a bucket; `GET /adapter-accounts/:id/storage-regions` lists the regions, and adapters can attach a `note` (e.g. a minimum charge) shown there. The SDK gains `storageConformance`.
   3. **Providers with shared keys:** Lightsail and Hetzner, labelled as sharing one key.
   4. **The bucket panel:** size, object count, and cost from a storage price table (Phase 8's engine gains $/GB-month and egress); an object browser (relayed through the agent for self-hosted buckets); a canvas bucket as the backup target, with a warning when it's on the same node as the volume it backs up. Phase 4b's encryption and presigned URLs stay as they are.
   5. **Templates with buckets:** starting with Supabase Storage.

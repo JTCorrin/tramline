@@ -1,6 +1,11 @@
 export * from './contract';
 export { cloudInit, enrollScript, type EnrollInstall } from './cloud-init';
-export { conformance, type ConformanceOptions } from './conformance';
+export {
+	conformance,
+	storageConformance,
+	type ConformanceOptions,
+	type StorageConformanceOptions
+} from './conformance';
 export {
 	credentialFields,
 	DISK_HINT,

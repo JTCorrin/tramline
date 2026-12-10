@@ -183,6 +183,11 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 	['adapters.test', (c) => c.adapters.test('acct_1'), 'POST /adapter-accounts/acct_1/test'],
 	['adapters.regions', (c) => c.adapters.regions('acct_1'), 'GET /adapter-accounts/acct_1/regions'],
 	[
+		'adapters.storageRegions',
+		(c) => c.adapters.storageRegions('acct_1'),
+		'GET /adapter-accounts/acct_1/storage-regions'
+	],
+	[
 		'adapters.offers',
 		(c) => c.adapters.offers('acct_1', 'eu central'),
 		'GET /adapter-accounts/acct_1/regions/eu%20central/offers'

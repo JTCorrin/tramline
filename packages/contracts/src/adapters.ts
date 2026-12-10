@@ -46,7 +46,9 @@ export const AdapterInfo = z.object({
 	storage: z
 		.object({
 			keyScope: z.enum(['service', 'bucket', 'account']),
-			encryptedAtRest: z.boolean()
+			encryptedAtRest: z.boolean(),
+			/** Something to know before putting a bucket there, e.g. a minimum monthly charge. */
+			note: z.string().nullable().optional()
 		})
 		.nullable()
 		.optional()

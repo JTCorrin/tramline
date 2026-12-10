@@ -2,7 +2,7 @@
 
 Tramline creates nodes as EC2 instances. Each instance boots Ubuntu, installs Docker, and enrolls itself through cloud-init. Removing the node terminates the instance, which deletes its disk.
 
-You need three things: an account, an IAM user's access key with the policy below, and a Tramline URL the instances can reach.
+You need three things: an account, an IAM user's access key with the policy below, and a Tramline URL the instances can reach. Buckets on AWS need a little more, described under [Buckets](#buckets-optional).
 
 ## 1. The account
 
@@ -105,6 +105,97 @@ You need three things: an account, an IAM user's access key with the policy belo
 
 Enter them under Nodes → Compute accounts → Amazon Web Services. Tramline stores the secret encrypted and never shows it again.
 
+## Buckets (optional)
+
+An AWS account can also hold buckets: pick it under **Where it lives** when adding a Bucket to a project. Each bucket is an S3 bucket named `tl-…`, and each service that references it gets a key of its own: an IAM user under the path `/tramline/` whose policy reaches that one bucket. Skip this section if you don't want buckets on AWS.
+
+1. **The boundary.** Under IAM → Policies, create a policy named exactly `TramlineBucketKeyBoundary` from this JSON. Every user Tramline makes for a key must carry it as its permissions boundary, so no key can ever reach more than Tramline's own buckets:
+
+   ```json
+   {
+   	"Version": "2012-10-17",
+   	"Statement": [
+   		{
+   			"Effect": "Allow",
+   			"Action": [
+   				"s3:ListBucket",
+   				"s3:GetBucketLocation",
+   				"s3:ListBucketMultipartUploads",
+   				"s3:GetObject",
+   				"s3:PutObject",
+   				"s3:DeleteObject",
+   				"s3:AbortMultipartUpload",
+   				"s3:ListMultipartUploadParts"
+   			],
+   			"Resource": ["arn:aws:s3:::tl-*", "arn:aws:s3:::tl-*/*"]
+   		}
+   	]
+   }
+   ```
+
+2. **The adapter's key.** Add these statements to the `tramline-nodes` policy, with your 12-digit account ID in place of `ACCOUNT_ID`:
+
+   ```json
+   {
+   	"Sid": "Buckets",
+   	"Effect": "Allow",
+   	"Action": [
+   		"s3:CreateBucket",
+   		"s3:PutBucketPublicAccessBlock",
+   		"s3:PutBucketOwnershipControls",
+   		"s3:PutEncryptionConfiguration",
+   		"s3:PutBucketTagging",
+   		"s3:ListBucket",
+   		"s3:ListBucketVersions",
+   		"s3:DeleteObject",
+   		"s3:DeleteObjectVersion",
+   		"s3:DeleteBucket"
+   	],
+   	"Resource": ["arn:aws:s3:::tl-*", "arn:aws:s3:::tl-*/*"]
+   },
+   {
+   	"Sid": "KeyUsersOnlyBounded",
+   	"Effect": "Allow",
+   	"Action": ["iam:CreateUser", "iam:PutUserPolicy", "iam:DeleteUserPolicy"],
+   	"Resource": "arn:aws:iam::ACCOUNT_ID:user/tramline/*",
+   	"Condition": {
+   		"StringEquals": {
+   			"iam:PermissionsBoundary": "arn:aws:iam::ACCOUNT_ID:policy/TramlineBucketKeyBoundary"
+   		}
+   	}
+   },
+   {
+   	"Sid": "KeyUsers",
+   	"Effect": "Allow",
+   	"Action": [
+   		"iam:TagUser",
+   		"iam:CreateAccessKey",
+   		"iam:ListAccessKeys",
+   		"iam:DeleteAccessKey",
+   		"iam:DeleteUser"
+   	],
+   	"Resource": "arn:aws:iam::ACCOUNT_ID:user/tramline/*"
+   },
+   {
+   	"Sid": "BucketSizes",
+   	"Effect": "Allow",
+   	"Action": "cloudwatch:GetMetricStatistics",
+   	"Resource": "*"
+   }
+   ```
+
+   - `Buckets` only reaches buckets named `tl-…`, so don't name buckets of your own that way.
+   - `KeyUsersOnlyBounded` only lets the key create users, and change their policies, when they carry `TramlineBucketKeyBoundary`. A leaked adapter key can therefore make users, but never one that reaches more than `tl-…` buckets: never an admin. It can't change the boundary policy itself, since nothing grants `iam:CreatePolicyVersion`.
+   - `KeyUsers` is limited to the `/tramline/` path; keep your own users out of it.
+   - `BucketSizes` is optional: without it, a bucket of more than 10,000 objects shows at least what Tramline listed.
+
+### What Tramline makes for buckets
+
+- **The bucket:** in the region you chose, with Block Public Access on (all four settings), object ownership enforced (ACLs off), default encryption with S3-managed keys (SSE-S3), and the tag `tramline=bucket`. Its endpoint is `https://s3.<region>.amazonaws.com`.
+- **A key per service:** an IAM user `tl-…-<service>` under `/tramline/`, with `TramlineBucketKeyBoundary` as its boundary, an inline policy reaching only its bucket, and one access key. Tramline waits until AWS accepts the new key (IAM takes a few seconds) before the service starts. When the service stops referencing the bucket, the user and its key are deleted.
+- **Its size:** Tramline lists the bucket every 10 minutes while it has up to 10,000 objects. Past that it reads CloudWatch's daily `BucketSizeBytes` and `NumberOfObjects` instead, which lag by up to a day, so a big bucket costs two requests a count rather than many LISTs.
+- **Deleting it:** Tramline deletes every object and version, then the bucket.
+
 ## 3. Reaching Tramline
 
 Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
@@ -130,3 +221,5 @@ TRAMLINE_AWS_KEY_ID=AKIA… TRAMLINE_AWS_SECRET=… TRAMLINE_AWS_REGION=us-east-
 ```
 
 It starts a `t3.micro`, checks that it's listed, opens and closes its edge ports, terminates it, and checks nothing is left behind. The security groups stay, for the next run.
+
+With the [bucket statements and boundary](#buckets-optional) in place, the same command also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes the bucket again.

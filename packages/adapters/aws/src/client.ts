@@ -1,4 +1,5 @@
 import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
+import { createHash } from 'node:crypto';
 import { signV4, type AccessKey } from './sigv4';
 import { at, items, parseXml, text, type XmlNode } from './xml';
 
@@ -69,19 +70,34 @@ export class AwsClient {
 	}
 
 	/** One EC2 action in a region; returns the response's root element. */
-	async call(region: string, action: string, params: Record<string, string> = {}) {
-		const url = new URL(endpoint(region));
-		if (url.protocol !== 'https:' || !url.hostname.endsWith('.amazonaws.com')) {
-			throw new AdapterError(`Invalid AWS endpoint: ${url.href}`);
+	call(region: string, action: string, params: Record<string, string> = {}) {
+		return this.query(endpoint(region), region, 'ec2', EC2_VERSION, action, params);
+	}
+
+	/**
+	 * One action of an AWS Query API (EC2, IAM, STS, CloudWatch), signed for
+	 * `service` in `region`; returns the response's root element.
+	 */
+	async query(
+		url: string,
+		region: string,
+		service: string,
+		version: string,
+		action: string,
+		params: Record<string, string> = {}
+	) {
+		const address = new URL(url);
+		if (address.protocol !== 'https:' || !address.hostname.endsWith('.amazonaws.com')) {
+			throw new AdapterError(`Invalid AWS endpoint: ${address.href}`);
 		}
-		const body = Object.entries({ Action: action, Version: EC2_VERSION, ...params })
+		const body = Object.entries({ Action: action, Version: version, ...params })
 			.map(([name, value]) => `${encode(name)}=${encode(value)}`)
 			.join('&');
 		let response: Response;
 		try {
-			response = await this.#fetch(url, {
+			response = await this.#fetch(address, {
 				method: 'POST',
-				headers: this.sign(region, 'ec2', url, body),
+				headers: this.sign(region, service, address, body),
 				body,
 				redirect: 'error',
 				signal: AbortSignal.timeout(60_000)
@@ -99,7 +115,8 @@ export class AwsClient {
 			root = undefined;
 		}
 		if (!response.ok) {
-			const error = at(root, 'Errors', 'Error');
+			// EC2: <Response><Errors><Error>; IAM, STS and CloudWatch: <ErrorResponse><Error>
+			const error = at(root, 'Errors', 'Error') ?? at(root, 'Error');
 			const code = text(error, 'Code');
 			throw new AwsError(
 				explain(code, text(error, 'Message') ?? `HTTP ${response.status}`, region),
@@ -108,6 +125,68 @@ export class AwsClient {
 			);
 		}
 		if (!root) throw new AdapterError(`AWS sent a response that isn’t XML for ${action}`);
+		return root;
+	}
+
+	/**
+	 * One S3 request to a bucket (virtual-hosted style), e.g.
+	 * `s3('PUT', bucket, region, '?encryption', xml)`. Returns the response's
+	 * root element, or null for an empty body; throws `AwsError` with S3's code.
+	 */
+	async s3(
+		method: string,
+		bucket: string,
+		region: string,
+		query = '',
+		body = '',
+		headers: Record<string, string> = {}
+	) {
+		if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+			throw new AdapterError(`Invalid bucket name: ${bucket}`);
+		}
+		const url = new URL(`https://${bucket}.s3.${region}.amazonaws.com/${query}`);
+		if (!AWS_REGION.test(region)) throw new AdapterError(`Invalid AWS region: ${region}`);
+		const signed = signV4({
+			key: this.key,
+			region,
+			service: 's3',
+			url,
+			body,
+			method,
+			headers: {
+				...headers,
+				...(body ? { 'content-md5': createHash('md5').update(body).digest('base64') } : {}),
+				'x-amz-content-sha256': createHash('sha256').update(body).digest('hex')
+			},
+			now: this.options.now?.() ?? new Date()
+		});
+		let response: Response;
+		try {
+			response = await this.#fetch(url, {
+				method,
+				headers: signed,
+				body: body || undefined,
+				redirect: 'error',
+				signal: AbortSignal.timeout(60_000)
+			});
+		} catch (error) {
+			throw new AdapterError(
+				`Couldn’t reach S3: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+		const raw = await response.text();
+		let root: XmlNode | null;
+		try {
+			root = raw.trim() ? (parseXml(raw).children[0] ?? null) : null;
+		} catch {
+			root = null;
+		}
+		if (!response.ok) {
+			const code = root?.name === 'Error' ? text(root, 'Code') : null;
+			const message =
+				(root?.name === 'Error' && text(root, 'Message')) || `HTTP ${response.status}`;
+			throw new AwsError(explain(code, message, region), response.status, code);
+		}
 		return root;
 	}
 
@@ -198,6 +277,8 @@ function explain(code: string | null, message: string, region: string) {
 			return 'AWS refused the secret access key. Check you copied all of it.';
 		case 'UnauthorizedOperation':
 			return `AWS refused: ${message.split(' Encoded authorization failure message')[0]} Attach the policy in docs/adapters/aws.md to the key’s user.`;
+		case 'AccessDenied':
+			return `AWS refused: ${message} Check the key’s policy against docs/adapters/aws.md.`;
 		case 'OptInRequired':
 			return `The account can’t use ${region} yet: ${message} Enable the region under Account → AWS Regions, or finish signing up.`;
 		case 'PendingVerification':

@@ -19,6 +19,7 @@ import {
 	spotPrices,
 	type SpotPrices
 } from './pricing';
+import { awsStorage } from './storage';
 import { items, text, type XmlNode } from './xml';
 
 /**
@@ -193,7 +194,7 @@ function splitId(id: string) {
 /** Shortages and gaps worth trying the next availability zone for. */
 const NEXT_ZONE = new Set(['InsufficientInstanceCapacity', 'Unsupported']);
 
-export function awsAdapter(options: ClientOptions = {}) {
+export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {}) {
 	const client = (creds: AwsCredentials) => new AwsClient(creds, options);
 	const now = () => options.now?.() ?? new Date();
 	const prices = new PriceCache(() => now().getTime());
@@ -331,6 +332,12 @@ export function awsAdapter(options: ClientOptions = {}) {
 			ports: [MESH_PORT]
 		});
 
+	async function listRegions(creds: AwsCredentials): Promise<Region[]> {
+		return (await regions(client(creds)))
+			.map((id) => ({ id, name: PLACES[id] ? `${id} (${PLACES[id]})` : id }))
+			.sort((a, b) => a.id.localeCompare(b.id));
+	}
+
 	const adapter = defineAdapter({
 		meta: {
 			id: 'aws',
@@ -356,11 +363,15 @@ export function awsAdapter(options: ClientOptions = {}) {
 			await api.call(HOME_REGION, 'DescribeInstances', { MaxResults: '5' });
 		},
 
-		async listRegions(creds): Promise<Region[]> {
-			return (await regions(client(creds)))
-				.map((id) => ({ id, name: PLACES[id] ? `${id} (${PLACES[id]})` : id }))
-				.sort((a, b) => a.id.localeCompare(b.id));
-		},
+		listRegions,
+
+		storage: awsStorage({
+			client,
+			clientFor: (key) => new AwsClient(key, options),
+			listRegions,
+			now,
+			pollMs: options.keyPollMs
+		}),
 
 		async listOffers(creds, region): Promise<Offer[]> {
 			const api = client(creds);

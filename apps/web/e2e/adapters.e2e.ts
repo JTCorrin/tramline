@@ -1,5 +1,6 @@
 import {
 	becomeInstallAdmin,
+	createProject,
 	expect,
 	openNodesAddMenu,
 	openProviderInspector,
@@ -175,4 +176,54 @@ test('compare where a workload could run, then create the cheapest machine for i
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(group).toHaveCount(0);
+});
+
+test("an install admin puts a bucket on a compute account's storage, in a region it offers", async ({
+	page
+}) => {
+	await becomeInstallAdmin(page);
+	const origin = new URL(page.url()).origin;
+	const connected = await page.request.post('/api/v1/adapter-accounts', {
+		data: {
+			adapter: 'fake',
+			name: 'Fake buckets',
+			credentials: { apiToken: 'fake-token', project: 'buckets' }
+		},
+		headers: { origin }
+	});
+	expect(connected.ok(), await connected.text()).toBe(true);
+	const account = (await connected.json()) as { id: string };
+
+	await page.goto('/');
+	await createProject(page, 'Bucket places');
+	await page.locator('.svelte-flow__pane').click({ button: 'right', position: { x: 200, y: 200 } });
+	await page.getByRole('menuitem', { name: 'Bucket' }).click();
+	const dialog = page.getByTestId('bucket-dialog');
+	await expect(dialog).toContainText('Self-hosted, on one of your nodes');
+	await dialog.getByRole('combobox', { name: 'Where it lives' }).click();
+	await page.getByRole('option', { name: 'Fake buckets · Fake cloud' }).click();
+	await expect(dialog).toContainText('a key of its own, which reaches this bucket only');
+	await expect(dialog.getByRole('combobox', { name: 'Region' })).toHaveText('Fake Region 1');
+	await dialog.getByRole('button', { name: 'Add bucket' }).click();
+
+	const bucket = page.getByTestId('service-node').filter({ hasText: 'Bucket' });
+	await expect(bucket).toBeVisible();
+	// nothing runs on a node for it: the provider keeps it
+	await expect(bucket).not.toContainText('garage');
+	const panel = page.getByTestId('service-panel');
+	await panel.getByRole('tab', { name: 'Bucket' }).click();
+	await expect(panel).toContainText('Fake buckets (fake), fake-1');
+	await expect(panel).toContainText('The provider encrypts every object it stores');
+
+	// tidy up: the bucket, then the account
+	await bucket.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Delete service' }).click();
+	const remove = page.getByRole('alertdialog');
+	await remove.getByLabel('Bucket name').fill('Bucket');
+	await remove.getByRole('button', { name: 'Delete bucket' }).click();
+	await expect(bucket).toHaveCount(0);
+	const removed = await page.request.delete(`/api/v1/adapter-accounts/${account.id}`, {
+		headers: { origin }
+	});
+	expect(removed.ok(), await removed.text()).toBe(true);
 });
