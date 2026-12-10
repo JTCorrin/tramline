@@ -14,6 +14,12 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('build a project on the canvas, wire a reference and deploy', async ({ page }) => {
+	// only a bucket's panel asks for its bucket; any other service's would fail with "isn't a bucket"
+	const bucketRequests: string[] = [];
+	page.on('request', (request) => {
+		if (/\/api\/v1\/services\/[^/]+\/bucket/.test(request.url()))
+			bucketRequests.push(request.url());
+	});
 	await expect(page.getByText('This project is empty')).toBeVisible();
 
 	// right-click → Database → PostgreSQL
@@ -64,6 +70,8 @@ test('build a project on the canvas, wire a reference and deploy', async ({ page
 	// a deep link reopens the same service
 	await page.reload();
 	await expect(panel(page)).toContainText('whoami');
+	expect(bucketRequests).toEqual([]);
+	await expect(page.getByText(/isn't a bucket/)).toHaveCount(0);
 });
 
 test('stage settings changes, then discard them', async ({ page }) => {

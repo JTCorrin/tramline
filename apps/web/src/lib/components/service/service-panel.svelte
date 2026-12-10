@@ -188,14 +188,17 @@
 					{suggestions}
 				/>
 			</Tabs.Content>
-			<Tabs.Content value="bucket" class="p-4">
-				<BucketPanel
-					serviceId={service.id}
-					serviceName={service.name}
-					environmentId={workspace.environmentId}
-					version={workspace.version}
-				/>
-			</Tabs.Content>
+			{#if service.kind === 'bucket'}
+				<!-- only for buckets: it asks the API for the bucket, which other services aren't -->
+				<Tabs.Content value="bucket" class="p-4">
+					<BucketPanel
+						serviceId={service.id}
+						serviceName={service.name}
+						environmentId={workspace.environmentId}
+						version={workspace.version}
+					/>
+				</Tabs.Content>
+			{/if}
 			<Tabs.Content value="data" class="p-4">
 				<!-- mounted only while open, so it reads the database fresh each time -->
 				{#if tab === 'data'}
