@@ -90,7 +90,7 @@ Reference one service from another with `${{Postgres.DATABASE_URL}}` and the can
 <td width="50%" valign="top">
 
 **Push to deploy**<br>
-Connect GitHub once, then every push to your branch ships. Watch paths skip rebuilds that don't matter, and changes are staged so you review them before they go out.
+Connect GitHub once, then every push to your branch ships. Watch paths skip rebuilds that don't matter, and changes are staged so you review them before they go out. A change to variables alone runs the image already built, in seconds, unless it's a variable frameworks bake into a build (`NEXT_PUBLIC_…`, `VITE_…`) or the service is set to **Rebuild when variables change**; **Rebuild** on a deployment builds its commit again.
 
 <img src="docs/images/source.png" alt="Service settings: GitHub source, deploy on push, builder and watch paths">
 

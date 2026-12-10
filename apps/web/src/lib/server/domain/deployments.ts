@@ -117,12 +117,16 @@ export function get(ctx: Ctx, id: string): Deployment {
  * existing one. Redeploying the latest deployment restarts it; redeploying an
  * older one is a rollback.
  */
-export function redeploy(ctx: Ctx, id: string): Deployment {
+export function redeploy(ctx: Ctx, id: string, options: { rebuild?: boolean } = {}): Deployment {
 	const { deployment: source, projectId } = requireDeployment(ctx, id);
+	const rebuild = !!options.rebuild && source.config.source?.type === 'repo';
 	const row = copyDeployment(ctx.db, source, {
 		createdBy: ctx.userId,
 		dataDir: ctx.settings.dataDir,
-		log: `Redeploy of ${source.id}`
+		log: rebuild
+			? `Redeploy of ${source.id}, building its commit again`
+			: `Redeploy of ${source.id}`,
+		rebuild
 	});
 	notifyNodes();
 	publish({ type: 'deployments', projectId, environmentId: source.environmentId });

@@ -103,6 +103,11 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 	],
 	['deployments.get', (c) => c.deployments.get('d'), 'GET /deployments/d'],
 	['deployments.redeploy', (c) => c.deployments.redeploy('d'), 'POST /deployments/d/redeploy'],
+	[
+		'deployments.redeploy rebuild',
+		(c) => c.deployments.redeploy('d', { rebuild: true }),
+		'POST /deployments/d/redeploy'
+	],
 	['deployments.remove', (c) => c.deployments.remove('d'), 'POST /deployments/d/remove'],
 	['nodes.getAll', (c) => c.nodes.getAll(), 'GET /nodes'],
 	['install.claim', (c) => c.install.claim('tlsetup_x'), 'POST /install/claim'],

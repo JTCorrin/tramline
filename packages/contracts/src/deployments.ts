@@ -51,3 +51,13 @@ export const CronRun = z.object({
 });
 
 export type CronRun = z.infer<typeof CronRun>;
+
+/** `POST /deployments/:id/redeploy`. */
+export const RedeployOptions = z
+	.object({
+		/** Build the commit again rather than run the image it built: for builds that use variables. */
+		rebuild: z.boolean().optional()
+	})
+	.strict();
+
+export type RedeployOptions = z.infer<typeof RedeployOptions>;

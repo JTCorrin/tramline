@@ -272,7 +272,14 @@ describe('Tramline MCP server', () => {
 		['verify_domain', { domainId: 'dom_1' }, 'POST', '/domains/dom_1/verify', {}],
 		['remove_domain', { domainId: 'dom_1' }, 'DELETE', '/domains/dom_1', undefined],
 		['delete_service', { serviceId: 'svc_1' }, 'DELETE', '/services/svc_1', undefined],
-		['redeploy', { deploymentId: 'dep_1' }, 'POST', '/deployments/dep_1/redeploy', {}]
+		['redeploy', { deploymentId: 'dep_1' }, 'POST', '/deployments/dep_1/redeploy', {}],
+		[
+			'redeploy',
+			{ deploymentId: 'dep_1', rebuild: true },
+			'POST',
+			'/deployments/dep_1/redeploy',
+			{ rebuild: true }
+		]
 	])('%s calls the API', async (tool, args, method, path, body) => {
 		// list_deployments reshapes what it gets, so it needs a list
 		const { call, seen } = await connect(

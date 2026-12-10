@@ -374,15 +374,16 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'redeploy',
 		{
 			description:
-				"Deploy a copy of a deployment, without staging anything: a restart when it's the service's latest deployment, a rollback when it's older. Give deploymentId, or serviceId and environmentId to restart the latest. Needs a token with the deploy scope.",
+				"Deploy a copy of a deployment, without staging anything: a restart when it's the service's latest deployment, a rollback when it's older. Give deploymentId, or serviceId and environmentId to restart the latest. A repository service runs the image it built; rebuild: true builds the same commit again, for builds that use variables (applying a variables-only change reuses the image too, unless a changed variable is one like NEXT_PUBLIC_…). Needs a token with the deploy scope.",
 			inputSchema: {
 				deploymentId: EntityId.optional(),
 				serviceId: EntityId.optional(),
-				environmentId: EntityId.optional()
+				environmentId: EntityId.optional(),
+				rebuild: z.boolean().optional()
 			},
 			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
 		},
-		({ deploymentId, serviceId, environmentId }) =>
+		({ deploymentId, serviceId, environmentId, rebuild }) =>
 			run(async () => {
 				let id = deploymentId;
 				if (!id) {
@@ -395,7 +396,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 					}
 					id = latest.id;
 				}
-				return client.deployments.redeploy(id);
+				return client.deployments.redeploy(id, rebuild ? { rebuild } : {});
 			})
 	);
 
