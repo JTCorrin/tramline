@@ -173,6 +173,7 @@
 	<BackupStorage
 		storage={data.backups.storage}
 		canManage={data.backups.canManage}
+		buckets={data.backups.buckets}
 		controlPlane={data.backups.controlPlane}
 	/>
 

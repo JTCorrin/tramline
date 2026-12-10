@@ -1,5 +1,6 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { organization, user } from './auth';
+import { bucket } from './buckets';
 import { node } from './nodes';
 import { timestamps } from './projects';
 import { volume } from './services';
@@ -16,6 +17,12 @@ export const backupStorage = sqliteTable('backup_storage', {
 	accessKeyId: text('access_key_id').notNull(),
 	secretAccessKey: text('secret_access_key').notNull(),
 	pathStyle: integer('path_style', { mode: 'boolean' }).notNull(),
+	/**
+	 * A bucket service's bucket on a canvas, instead of one set up by hand:
+	 * then the columns above are empty, and its key is a `bucketKey` Tramline
+	 * keeps (see `BACKUPS_KEY`). Deleting it is refused while it's here.
+	 */
+	bucketId: text('bucket_id').references(() => bucket.id, { onDelete: 'set null' }),
 	...timestamps
 });
 

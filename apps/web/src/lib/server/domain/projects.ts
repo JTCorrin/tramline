@@ -1,7 +1,8 @@
 import type { CreateProject, Project, UpdateProject } from '@tramline/contracts';
 import { and, asc, eq } from 'drizzle-orm';
 import { notFound } from '../api/errors';
-import { project } from '../db/schema';
+import { project, service } from '../db/schema';
+import { refuseBackupBucket } from './buckets/lifecycle';
 import { newId } from '../ids';
 import type { Ctx } from './context';
 import { createDefault as createDefaultEnvironment } from './environments';
@@ -69,6 +70,7 @@ export function update(ctx: Ctx, id: string, patch: UpdateProject): Project {
 }
 
 export function remove(ctx: Ctx, id: string): void {
+	refuseBackupBucket(ctx.db, eq(service.projectId, id));
 	const deleted = ctx.db.delete(project).where(scoped(ctx, id)).returning({ id: project.id }).get();
 	if (!deleted) throw notFound('Project');
 }

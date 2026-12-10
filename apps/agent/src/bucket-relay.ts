@@ -1,12 +1,16 @@
 import {
 	BUCKET_RELAY_MAX_BYTES,
+	type BackupVia,
 	type BucketRelayResult,
 	type DesiredBucketRequest,
 	type DesiredState
 } from '@tramline/contracts';
-import { readFileSync, rmSync } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync, rmSync, statSync } from 'node:fs';
 import http from 'node:http';
-import { PassThrough } from 'node:stream';
+import path from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { tarOf } from './backups';
 import { LABELS, type ContainerRuntime, type ManagedContainer } from './runtime';
 
 /**
@@ -27,6 +31,8 @@ import { LABELS, type ContainerRuntime, type ManagedContainer } from './runtime'
 export const RELAY_IDLE_MS = 10 * 60_000;
 /** How long one request may take, in the relay. */
 export const RELAY_REQUEST_TIMEOUT_MS = 25_000;
+/** A backup transfer through the relay gives up after this long without a byte. */
+export const RELAY_TRANSFER_IDLE_MS = 120_000;
 /** Where the agent's program is in its image. */
 export const AGENT_ENTRY = '/opt/tramline/agent.mjs';
 
@@ -133,6 +139,56 @@ export async function runRelayRequest(
 	await new Promise<void>((resolve) => out.write(JSON.stringify(result), () => resolve()));
 }
 
+/**
+ * `agent.mjs relay-transfer`, inside the relay container: a backup's upload
+ * (the body from a file, which it then deletes) or download (the response
+ * on stdout), streamed. Exits 0 on a 2xx; otherwise says why on stderr.
+ */
+export async function runRelayTransfer(
+	env: NodeJS.ProcessEnv = process.env,
+	out: NodeJS.WritableStream = process.stdout,
+	err: NodeJS.WritableStream = process.stderr
+): Promise<number> {
+	let spec: RelaySpec | null = null;
+	try {
+		spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
+		const { bodyFile } = spec;
+		const size = bodyFile ? statSync(bodyFile).size : null;
+		const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+			const request = http.request({
+				host: spec!.host,
+				port: spec!.port,
+				method: spec!.method,
+				path: spec!.path,
+				headers: { ...spec!.headers, ...(size !== null ? { 'content-length': String(size) } : {}) },
+				timeout: RELAY_TRANSFER_IDLE_MS
+			});
+			request.on('response', resolve);
+			request.on('timeout', () => request.destroy(new Error('The bucket stopped answering')));
+			request.on('error', reject);
+			if (bodyFile) createReadStream(bodyFile).on('error', reject).pipe(request);
+			else request.end();
+		});
+		const status = response.statusCode ?? 502;
+		if (status < 200 || status >= 300) {
+			let text = '';
+			for await (const chunk of response) if (text.length < 2048) text += String(chunk);
+			const code = /<Code>([^<]+)<\/Code>/.exec(text)?.[1];
+			err.write(`HTTP ${status}${code ? ` ${code}` : ''}\n`);
+			return 1;
+		}
+		// a download's body is the backup; an upload's is nothing to keep
+		if (spec.method === 'GET') await pipeline(response, out, { end: false });
+		else for await (const _ of response); // drain
+		return 0;
+	} catch (error) {
+		err.write(`Couldn't reach the bucket: ${errorMessage(error)}\n`);
+		return 1;
+	} finally {
+		if (spec?.bodyFile) rmSync(spec.bodyFile, { force: true });
+	}
+}
+
 export interface RelayOptions {
 	/** The agent's own image, which the relay runs. */
 	image: string;
@@ -148,6 +204,8 @@ export interface RelayOptions {
 export class BucketRelay {
 	#started = new Set<string>();
 	#lastUsed = 0;
+	/** Backup transfers under way, which the idle sweep waits for. */
+	#transfers = 0;
 	#ready: Promise<void> | null = null;
 
 	constructor(
@@ -223,6 +281,84 @@ export class BucketRelay {
 		return JSON.parse(output) as BucketRelayResult;
 	}
 
+	/**
+	 * Moves a backup between a file here and a self-hosted bucket, through the
+	 * relay on the bucket's environment network: an upload (`PUT`) from
+	 * `file`, or a download (`GET`) into it. `url` is presigned for the
+	 * bucket's private name; it goes to `via.container` (its Garage, or the
+	 * mesh link to it), which must be one this node runs on that network.
+	 */
+	async transfer(
+		desired: DesiredState,
+		via: BackupVia,
+		request: { method: 'PUT' | 'GET'; url: string; file: string }
+	) {
+		const known =
+			desired.containers.some(
+				(c) => c.name === via.container && c.bucket && c.network === via.network
+			) ||
+			(desired.mesh?.links ?? []).some(
+				(l) => l.name === via.container && l.network === via.network
+			);
+		if (!known) throw new Error(`${via.container} isn't a bucket this node can reach`);
+		const address = (await this.runtime.addresses(via.container))[via.network];
+		if (!address) throw new Error(`${via.container} isn't running on ${via.network}`);
+
+		this.#transfers++;
+		this.#lastUsed = this.#now();
+		try {
+			const name = relayName(this.options.nodeId());
+			await this.#ensure(name, via.network);
+			const url = new URL(request.url);
+			let bodyFile: string | null = null;
+			if (request.method === 'PUT') {
+				// streamed into the relay as an archive, then out of it to the bucket
+				bodyFile = `/tmp/${path.basename(request.file)}`;
+				await this.runtime.putArchive(
+					name,
+					'/tmp',
+					tarOf(path.basename(request.file), request.file)
+				);
+			}
+			const spec: RelaySpec = {
+				host: address,
+				port: via.port,
+				method: request.method,
+				path: `${url.pathname}${url.search}`,
+				// signed for the private name, whatever address it's sent to
+				headers: {
+					host: url.host,
+					...(request.method === 'PUT' ? { 'content-type': 'application/octet-stream' } : {})
+				},
+				bodyFile
+			};
+			const errors: string[] = [];
+			const stdout =
+				request.method === 'GET'
+					? createWriteStream(request.file)
+					: new Writable({ write: (_chunk, _encoding, done) => done() });
+			const written = new Promise<void>((resolve, reject) => {
+				stdout.on('finish', resolve).on('error', reject);
+			});
+			const code = await this.runtime.execStream(name, ['node', AGENT_ENTRY, 'relay-transfer'], {
+				env: { TRAMLINE_RELAY: JSON.stringify(spec) },
+				stdout,
+				onLine: (stream, line) => {
+					if (stream === 'stderr' && errors.length < 20) errors.push(line);
+				}
+			});
+			await written;
+			if (code !== 0) {
+				throw new Error(
+					`${request.method === 'PUT' ? 'Upload' : 'Download'} failed: ${errors.at(-1) || `the relay exited with ${code}`}`
+				);
+			}
+		} finally {
+			this.#transfers--;
+			this.#lastUsed = this.#now();
+		}
+	}
+
 	/** The relay container running, on `network`; one at a time, so two requests don't both make it. */
 	async #ensure(name: string, network: string) {
 		const previous = this.#ready ?? Promise.resolve();
@@ -267,7 +403,7 @@ export class BucketRelay {
 	/** Removes the relay container once nothing has used it for a while. */
 	async sweep(containers: ManagedContainer[]) {
 		const relay = containers.find((c) => c.labels[LABELS.role] === 'relay');
-		if (!relay || this.#now() - this.#lastUsed < RELAY_IDLE_MS) return;
+		if (!relay || this.#transfers > 0 || this.#now() - this.#lastUsed < RELAY_IDLE_MS) return;
 		await this.runtime.remove(relay.name);
 	}
 }

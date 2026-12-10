@@ -1,4 +1,5 @@
 import type { AgentHello, AgentReport, DesiredState, LogLine } from '@tramline/contracts';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -199,6 +200,40 @@ describe('Agent bucket relay', () => {
 	});
 });
 
+describe('Agent backups to a self-hosted bucket', () => {
+	it('moves them through its relay, only to a bucket it can reach', async () => {
+		const runtime = new FakeRuntime();
+		const job = {
+			id: 'bak_1',
+			kind: 'volume' as const,
+			container: null,
+			volume: 'tl-vol_1',
+			url: 'http://files.production.tramline.internal:3900/tl-files/bak_1',
+			key: randomBytes(32).toString('base64'),
+			via: { network: 'tl-env_9', container: 'tl-link-env_9-svc_b', port: 3900 }
+		};
+		const { client, calls } = fakeClient([{ ...desiredState(), backups: [job] }]);
+		const agent = new Agent({
+			runtime,
+			client,
+			stateDir: mkdtempSync(path.join(tmpdir(), 'tramline-agent-')),
+			version: 'test',
+			log: () => {},
+			bucketRelay: { image: 'tramline-agent:test' }
+		});
+		await agent.hello();
+		await agent.sync();
+		await agent.tick();
+		await vi.waitFor(() =>
+			expect(agent.jobs.backup.get('bak_1')).toMatchObject({
+				state: 'failed',
+				error: "tl-link-env_9-svc_b isn't a bucket this node can reach"
+			})
+		);
+		expect(calls.hellos[0]!.features).toContain('bucket-relay');
+	});
+});
+
 describe('Agent self-update', () => {
 	const image = {
 		containerId: 'c'.repeat(64),
@@ -396,7 +431,8 @@ describe('Agent builds', () => {
 					container: null,
 					volume: 'tl-vol_1',
 					url: 'https://bucket.example/bak_1',
-					key
+					key,
+					via: null
 				},
 				// no presigned URL yet: fails rather than uploading anywhere
 				{
@@ -405,7 +441,8 @@ describe('Agent builds', () => {
 					container: 'tl-db-0',
 					volume: 'v',
 					url: null,
-					key: null
+					key: null,
+					via: null
 				}
 			],
 			restores: [
@@ -416,7 +453,8 @@ describe('Agent builds', () => {
 					stop: ['tl-dep_1-0'],
 					volume: 'tl-vol_1',
 					url: 'https://bucket.example/bak_0',
-					key
+					key,
+					via: null
 				}
 			]
 		};

@@ -11,7 +11,13 @@ import { notifyNodes } from '../../nodes/bus';
 import { requireInstance } from '../access';
 import type { Ctx } from '../context';
 import { isLocal } from '../domains';
-import { deleteObject, loadTarget } from './storage';
+import {
+	deleteObject,
+	loadTarget,
+	sameNodeWarning,
+	storageWaiting,
+	unreachableFrom
+} from './storage';
 
 export type VolumeRow = typeof volume.$inferSelect;
 export type BackupRow = typeof backup.$inferSelect;
@@ -30,7 +36,7 @@ export function backupKind(svc: { kind: string; icon: string | null }): Backup['
 		: 'volume';
 }
 
-function volumeDto(row: VolumeRow, svc: { kind: string; icon: string | null }): Volume {
+function volumeDto(ctx: Ctx, row: VolumeRow, svc: { kind: string; icon: string | null }): Volume {
 	return {
 		id: row.id,
 		serviceId: row.serviceId!,
@@ -38,6 +44,7 @@ function volumeDto(row: VolumeRow, svc: { kind: string; icon: string | null }): 
 		backupKind: backupKind(svc),
 		backupSchedule: row.backupSchedule,
 		backupRetention: row.backupRetention,
+		backupWarning: sameNodeWarning(ctx.db, ctx.organizationId, row.nodeId),
 		createdAt: row.createdAt.toISOString()
 	};
 }
@@ -49,7 +56,7 @@ export function listVolumes(ctx: Ctx, serviceId: string, environmentId: string):
 		.from(volume)
 		.where(and(eq(volume.serviceId, serviceId), eq(volume.environmentId, environmentId)))
 		.all()
-		.map((row) => volumeDto(row, svc));
+		.map((row) => volumeDto(ctx, row, svc));
 }
 
 function requireVolume(ctx: Ctx, id: string) {
@@ -67,7 +74,7 @@ function requireVolume(ctx: Ctx, id: string) {
 export function updateVolume(ctx: Ctx, id: string, patch: UpdateVolume): Volume {
 	const { service: svc } = requireVolume(ctx, id);
 	const row = ctx.db.update(volume).set(patch).where(eq(volume.id, id)).returning().get()!;
-	return volumeDto(row, svc);
+	return volumeDto(ctx, row, svc);
 }
 
 function backupDto(
@@ -243,8 +250,16 @@ export function hasActiveJob(db: DbOrTx, volumeId: string) {
 export function backUp(ctx: Ctx, volumeId: string): Backup {
 	const { volume: vol, service: svc, projectId } = requireVolume(ctx, volumeId);
 	const target = loadTarget(ctx.db, ctx.secrets, ctx.organizationId);
-	if (!target) throw new AppError('conflict', 'Set up backup storage in Settings first');
+	if (!target) {
+		throw new AppError(
+			'conflict',
+			storageWaiting(ctx.db, ctx.secrets, ctx.organizationId) ??
+				'Set up backup storage in Settings first'
+		);
+	}
 	if (!vol.nodeId) throw new AppError('conflict', 'Deploy the service before backing it up');
+	const unreachable = unreachableFrom(ctx.db, target, vol.nodeId);
+	if (unreachable) throw new AppError('conflict', unreachable);
 	if (hasActiveJob(ctx.db, volumeId)) {
 		throw new AppError('conflict', 'A backup or restore of this volume is already running');
 	}

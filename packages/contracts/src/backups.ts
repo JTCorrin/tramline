@@ -4,14 +4,32 @@ import { z } from 'zod';
  * Where an organization's backups go: any S3-compatible bucket. The secret
  * key is write-only; it is never returned.
  */
+/** A bucket service on a canvas, as backup storage. */
+export const CanvasBucket = z.object({
+	serviceId: z.string(),
+	environmentId: z.string(),
+	/** "Project / Service (environment)" */
+	label: z.string(),
+	/** Garage on one of this install's nodes, not a provider's. */
+	selfHosted: z.boolean()
+});
+
+export type CanvasBucket = z.infer<typeof CanvasBucket>;
+
 export const BackupStorage = z.object({
+	/** For a canvas bucket: where it is now (empty until it's made). */
 	endpoint: z.string(),
 	region: z.string(),
 	bucket: z.string(),
 	/** Folder inside the bucket; may be empty. */
 	prefix: z.string(),
+	/** Empty for a canvas bucket: Tramline makes and keeps its key. */
 	accessKeyId: z.string(),
-	pathStyle: z.boolean()
+	pathStyle: z.boolean(),
+	/** A bucket on a canvas, instead of one set up by hand. */
+	canvasBucket: CanvasBucket.nullable().default(null),
+	/** Why backups can't go to it yet (its key is being made), or null. */
+	waiting: z.string().nullable().default(null)
 });
 
 export type BackupStorage = z.infer<typeof BackupStorage>;
@@ -57,6 +75,20 @@ export const SaveBackupStorage = z
 
 export type SaveBackupStorage = z.input<typeof SaveBackupStorage>;
 
+/** Backups go to a bucket service on a canvas, with a key Tramline makes for them. */
+export const SaveCanvasBackupStorage = z
+	.object({
+		canvasBucket: z.object({ serviceId: z.string().min(1), environmentId: z.string().min(1) }),
+		prefix: SaveBackupStorage.shape.prefix
+	})
+	.strict();
+
+export type SaveCanvasBackupStorage = z.input<typeof SaveCanvasBackupStorage>;
+
+/** Either kind of backup storage, as the API takes it. */
+export const SaveAnyBackupStorage = z.union([SaveCanvasBackupStorage, SaveBackupStorage]);
+export type SaveAnyBackupStorage = z.input<typeof SaveAnyBackupStorage>;
+
 export const BACKUP_SCHEDULES = ['off', 'daily', 'weekly'] as const;
 
 /** A service's volume in one environment, and how it is backed up. */
@@ -69,6 +101,8 @@ export const Volume = z.object({
 	backupSchedule: z.enum(BACKUP_SCHEDULES),
 	/** Scheduled backups kept; older ones are deleted from the bucket. */
 	backupRetention: z.number().int(),
+	/** Its backups go to a self-hosted bucket on its own node, so they'd go with the node. */
+	backupWarning: z.string().nullable().default(null),
 	createdAt: z.iso.datetime()
 });
 
