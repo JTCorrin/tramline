@@ -152,6 +152,7 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		if (t.nodeId) {
 			placed.push({
 				...dep,
+				status: t.status ?? dep.status,
 				nodeId: t.nodeId,
 				replicaNodes: t.replicaNodes ?? null,
 				replicaGpus: t.set?.replicaGpus ?? null

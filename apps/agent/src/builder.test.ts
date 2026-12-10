@@ -16,6 +16,7 @@ import {
 	safeSubdirectory,
 	secretsHash
 } from './builder';
+import { buildMemoryLimit, ranOutOfMemory } from './builder/helpers';
 import { BUILDKIT_IMAGE, RAILPACK, TRIVY } from './pins';
 import {
 	extractFile,
@@ -60,6 +61,7 @@ function setup(
 		fail?: string;
 		prepareExit?: number[];
 		disk?: { usedMb: number; totalMb: number } | null;
+		freeMb?: number;
 	} = {}
 ) {
 	const runtime = new FakeRuntime();
@@ -86,6 +88,13 @@ function setup(
 		}
 		if (program === 'buildctl' && cmd[1] === 'build') {
 			if (options.fail === 'build') return 1;
+			if (options.fail === 'oom') {
+				onLine(
+					'stderr',
+					'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137'
+				);
+				return 1;
+			}
 			runtime.images.set('tramline/svc_1:dep_1', { id: 'sha256:built000000000000', created: 100 });
 			return 0;
 		}
@@ -98,7 +107,8 @@ function setup(
 		nodeId: () => 'node_1',
 		onLine: (_, line) => lines.push(line),
 		readyPollMs: 1,
-		...(options.disk !== undefined ? { disk: () => options.disk! } : {})
+		...(options.disk !== undefined ? { disk: () => options.disk! } : {}),
+		...(options.freeMb !== undefined ? { freeMemoryMb: () => options.freeMb! } : {})
 	});
 	return { runtime, builder, lines, stateDir };
 }
@@ -227,6 +237,40 @@ describe('Builder', () => {
 			state: 'failed',
 			error: 'The build failed; see the build log'
 		});
+	});
+
+	it('says when a build ran out of memory, from its output or from Docker', async () => {
+		expect(await setup({ fail: 'oom' }).builder.build(job({ memoryMb: 1500 }))).toMatchObject({
+			state: 'failed',
+			commit: COMMIT,
+			error: expect.stringMatching(/^The build ran out of memory: it had 1500 MB on this node/)
+		});
+		// killed with no telling output: Docker saw the kernel kill something in the builder
+		const { runtime, builder } = setup({ fail: 'build' });
+		runtime.oom.add(jobContainerName('dep_1'));
+		expect((await builder.build(job())).error).toMatch(/ran out of memory: it had 4096 MB/);
+	});
+
+	it('builds within its plan, the ceiling and the memory free now', async () => {
+		const limitOf = async (options: Parameters<typeof setup>[0], build: Partial<DesiredBuild>) => {
+			const { runtime, builder, lines } = setup(options);
+			let memoryMb: number | null = null;
+			const run = runtime.run.bind(runtime);
+			runtime.run = async (spec) => {
+				memoryMb = spec.security.memoryMb;
+				await run(spec);
+			};
+			await builder.build(job(build));
+			expect(lines).toContain(`Building with up to ${memoryMb} MB of memory`);
+			return memoryMb;
+		};
+		expect(await limitOf({}, {})).toBe(4096);
+		expect(await limitOf({}, { memoryMb: 1800 })).toBe(1800);
+		expect(await limitOf({}, { memoryMb: 9000 })).toBe(4096);
+		// services with no limit use memory nothing reserved: what's free now counts too
+		expect(await limitOf({ freeMb: 1500 }, { memoryMb: 3000 })).toBe(1500 - 256);
+		// never below the minimum, so a crowded node still gets a chance
+		expect(await limitOf({ freeMb: 300 }, {})).toBe(512);
 	});
 
 	it('retries a transient Railpack failure once', async () => {
@@ -519,5 +563,28 @@ describe('railpackBinary', () => {
 		writeFileSync(path.join(stateDir, 'tool', 'v1', 'x86_64', 'tool-v1.tar.gz'), 'tampered');
 		expect((await releaseBinary(tool, stateDir, 'x86_64', fetcher)).toString()).toBe('real');
 		expect(fetcher).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('buildMemoryLimit', () => {
+	it('keeps to the ceiling an operator set, and to the plan and free memory under it', () => {
+		expect(buildMemoryLimit({ ceiling: 2048 })).toBe(2048);
+		expect(buildMemoryLimit({ ceiling: 2048, planned: 3000 })).toBe(2048);
+		expect(buildMemoryLimit({ ceiling: 8192, planned: 6000, freeMb: 7000 })).toBe(6000);
+		expect(buildMemoryLimit({ planned: null, freeMb: null })).toBe(4096);
+	});
+});
+
+describe('ranOutOfMemory', () => {
+	it('knows the ways a step killed for its memory shows up', () => {
+		for (const line of [
+			'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137',
+			'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory',
+			'Killed',
+			'error: signal: killed'
+		]) {
+			expect(ranOutOfMemory(['…', line])).toBe(true);
+		}
+		expect(ranOutOfMemory(['npm ERR! code E404', 'exit code: 1'])).toBe(false);
 	});
 });

@@ -316,6 +316,10 @@ Each phase ends with a demoable result. Phases 0–2 are the MVP spine.
   - **Redeploy and rollback reuse the built image** (no clone, no rebuild).
   - Image deployments **pin the digest they first pulled**, so a rollback runs exactly that image.
 - **Housekeeping:** the newest 3 built images per service are kept and older ones removed.
+- **Builds sized to their node ✅** (unit-tested; not yet watched on a real out-of-memory build): a fixed 4 GB build next to running services took down a small cloud machine. Now:
+  - **The memory a build gets** is what the node has left for work (less a tenth, or at least 256 MB, for the system) once services' memory requests or limits are taken out, between 512 MB and 4 GB. The agent also keeps it within the memory free when the build starts, as services with no limit reserve nothing but still use memory. A build over its limit is killed by itself, not the node.
+  - **The scheduler holds a building node's build memory**, so work that reserves memory goes elsewhere or waits, and a second build waits for the first ("Waiting for the build on … to finish"). A build is placed only where at least 1 GB is left (all of a smaller machine's room): "Waiting for a node with 1024 MB of memory free to build this service".
+  - **A build that ran out of memory says so**, from its output (`exit code: 137`, `Killed`, a JavaScript heap error) or Docker's out-of-memory flag, and suggests a node with more memory free or a build that uses less, in place of "The build failed".
 - **Deferred:** the internal registry moves to Phase 6, since images load directly into the node's Docker until there are several nodes. The job queue turned out to be unnecessary: builds are driven by desired state like everything else.
 - **Found while verifying on real Docker:**
   - dockerode's `followProgress` ignores `{"error": …}` lines, so failed pulls and loads looked successful. These now fail properly.
@@ -561,7 +565,7 @@ An outside review found 11 issues (1 critical, 7 high, 3 medium). They are fixed
   - **A builder per job:** every build and registry-image scan runs in a fresh rootless BuildKit container of its own, removed afterwards. BuildKit's process sandbox is on (with `/proc` unmasked, BuildKit's documented way to run rootless with it), so build steps run in containers of their own and can't see the builder, its tools or another job.
   - **Caches:** BuildKit's cache is a volume per organization; registry scans, which run no user code, share one.
   - **Tools:** Railpack, Trivy and Trivy's database sit on that volume, installed once per version and out of reach of build steps.
-  - **Limits:** memory (`TRAMLINE_BUILD_MEMORY_MB`, 4 GB by default) and processes.
+  - **Limits:** memory and processes. Memory was a fixed 4 GB; builds are now sized to their node (below), with `TRAMLINE_BUILD_MEMORY_MB` (4 GB by default) as the ceiling.
   - **Clean-up:** builders left behind by a previous run, and the old shared builder, are removed when the agent starts.
 - **R10, job lifecycle:**
   - **Queues:** builds, scans and data jobs (backups, restores, drills) run through a job queue with explicit states and deadlines: 30 minutes for builds, 20 for scans, 2 hours for data jobs.

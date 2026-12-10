@@ -748,6 +748,10 @@ npx supabase db push --db-url "$DATABASE_URL" --yes
 - **The deploy goes ahead only if it exits 0.** If it fails, or runs for more than 30 minutes, nothing is deployed and the version before keeps running, even for a service with a volume, which keeps serving until the command has succeeded. Its output is in the deploy's logs.
 - **Once per deploy, one deploy at a time:** however many replicas the service has, and while one deploy's command runs, a newer deploy of the service waits for it, so two versions' migrations never run together.
 
+## Builds and memory
+
+A build runs on the node its service will run on, with the memory that node has left: what's free once the system and the services' memory requests or limits have their share, up to 4 GB (`TRAMLINE_BUILD_MEMORY_MB` on an agent lowers that). While it builds, that memory is held, so other work that needs memory goes elsewhere and a second build waits its turn. A build that runs out says so in its deployment; build on a node with more memory free, or make the build use less (for Node, `NODE_OPTIONS=--max-old-space-size=1024`).
+
 ## Grow a node's disk
 
 Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.

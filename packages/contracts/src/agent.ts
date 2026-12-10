@@ -220,7 +220,13 @@ export const DesiredBuild = z.object({
 	image: z.string(),
 	/** Passed as BuildKit secrets: available to build steps, never stored in the image or logs. */
 	secrets: z.record(z.string(), z.string()),
-	scan: ScanMode.default('warn')
+	scan: ScanMode.default('warn'),
+	/**
+	 * Memory the build may use: what the node has left once the services
+	 * placed there have their share. The agent also keeps it within the
+	 * memory free when the build starts. Missing leaves it to the agent.
+	 */
+	memoryMb: z.number().int().positive().nullish()
 });
 
 export type DesiredBuild = z.infer<typeof DesiredBuild>;

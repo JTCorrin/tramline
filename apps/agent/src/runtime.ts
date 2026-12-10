@@ -55,6 +55,8 @@ export interface ContainerRuntime {
 	listImages(repository: string): Promise<{ id: string; tags: string[]; created: number }[]>;
 	/** Removes an image; images in use are left alone. */
 	removeImage(id: string): Promise<void>;
+	/** Whether the kernel killed a process in this container for running out of memory. */
+	oomKilled(name: string): Promise<boolean>;
 	/** A running container's resource counters, or null when it isn't running. */
 	stats(name: string): Promise<ContainerStats | null>;
 	/** Follows a container's logs from `since` (epoch seconds) until it stops. Returns a cancel function. */

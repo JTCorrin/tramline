@@ -5,6 +5,7 @@ import {
 	BUILD_MEMORY_MB,
 	BUILD_PIDS,
 	BUILDKIT_STATE,
+	buildMemoryLimit,
 	cacheBudgetMb,
 	cacheVolume,
 	cancelled,
@@ -17,7 +18,9 @@ import {
 	makeReport,
 	MAX_DB_UPDATE_LINES,
 	NEVER,
+	outOfMemoryError,
 	RAILPACK_PATH,
+	ranOutOfMemory,
 	RAILPACK_PREPARE_SCRIPT,
 	refusal,
 	refused,
@@ -49,6 +52,9 @@ export {
 	secretsHash
 };
 
+/** Lines of a build's output kept, to see whether it ran out of memory. */
+const OUTPUT_TAIL = 50;
+
 export interface BuilderOptions {
 	stateDir: string;
 	nodeId: () => string;
@@ -58,7 +64,10 @@ export interface BuilderOptions {
 	log?: (message: string) => void;
 	/** Fetches a verified tool binary; tests pass a fake. */
 	tools?: (tool: ReleaseTool, arch: string) => Promise<Buffer>;
+	/** The most a build may use (`TRAMLINE_BUILD_MEMORY_MB`); `BUILD_MEMORY_MB` without it. */
 	memoryMb?: number;
+	/** Memory free on the node right now, which a build is kept within; null when it can't be read. */
+	freeMemoryMb?: () => number | null;
 	/** The disk Docker uses, to size the build cache by; null when it can't be read. */
 	disk?: () => { usedMb: number; totalMb: number } | null;
 	/** How long buildkitd gets to come up, polled every `readyPollMs`. */
@@ -103,14 +112,28 @@ export class Builder {
 		const name = jobContainerName(job.deploymentId);
 		const report = (state: BuildReport['state'], extra: Partial<BuildReport> = {}) =>
 			makeReport(job.deploymentId, state, extra);
-		const say = (line: string) => this.options.onLine(job.deploymentId, line);
+		// the last lines of output, to tell a build that ran out of memory from one that failed
+		const tail: string[] = [];
+		const say = (line: string) => {
+			tail.push(line);
+			if (tail.length > OUTPUT_TAIL) tail.shift();
+			this.options.onLine(job.deploymentId, line);
+		};
 		const work = WORK;
 		let commit: string | null = null;
 		const stop = this.#stopOnAbort(name, signal);
 		let started = false;
+		const memoryMb = this.#memoryLimit(job.memoryMb);
+		// a step killed for its memory reports that, not just that the build failed
+		const failed = async (error: string) =>
+			report('failed', {
+				commit,
+				error: (await this.#ranOutOfMemory(name, tail)) ? outOfMemoryError(memoryMb) : error
+			});
 
 		try {
-			await this.#prepare(name, job.organizationId, signal, job.scan !== 'off', say);
+			say(`Building with up to ${memoryMb} MB of memory`);
+			await this.#prepare(name, job.organizationId, memoryMb, signal, job.scan !== 'off', say);
 			started = true;
 			const run = (cmd: string[], env?: Record<string, string>, stdout?: NodeJS.WritableStream) =>
 				this.runtime.execStream(name, cmd, { env, stdout, onLine: (_, line) => say(line) });
@@ -206,8 +229,7 @@ export class Builder {
 				];
 				let planned = await run(prepare, job.secrets);
 				if (planned === 75) planned = await run(prepare, job.secrets); // transient, e.g. a download failed
-				if (planned !== 0)
-					return report('failed', { commit, error: 'Railpack could not plan this app' });
+				if (planned !== 0) return failed('Railpack could not plan this app');
 				buildctl = [
 					'buildctl',
 					'build',
@@ -233,7 +255,7 @@ export class Builder {
 			let scan: ScanResult | null = null;
 			if (scanning) {
 				if ((await run(buildctl, job.secrets)) !== 0)
-					return report('failed', { commit, error: 'The build failed; see the build log' });
+					return failed('The build failed; see the build log');
 				scan = await runTrivyScan(this.runtime, name, ['--input', tarball], job.scan, work, say);
 				if (refused(scan, job.scan))
 					return report('failed', { commit, scan, error: refusal(scan) });
@@ -241,8 +263,7 @@ export class Builder {
 					throw new Error('Could not load the built image');
 			} else {
 				const built = await this.#load((stdout) => run(buildctl, job.secrets, stdout));
-				if (built !== 0)
-					return report('failed', { commit, error: 'The build failed; see the build log' });
+				if (built !== 0) return failed('The build failed; see the build log');
 			}
 
 			if (signal.aborted) throw signal.reason;
@@ -297,7 +318,7 @@ export class Builder {
 		const report = (state: BuildReport['state'], extra: Partial<BuildReport> = {}) =>
 			makeReport(job.deploymentId, state, extra);
 		try {
-			await this.#prepare(name, SCAN_SCOPE, signal, true, say);
+			await this.#prepare(name, SCAN_SCOPE, this.#memoryLimit(null), signal, true, say);
 			say(`Pulling ${job.image}`);
 			await this.runtime.pull(job.image);
 			// the digest pins the deployment to exactly what was scanned
@@ -345,6 +366,24 @@ export class Builder {
 		return code;
 	}
 
+	/** The memory a job's builder gets: its plan, kept within the ceiling and what's free now. */
+	#memoryLimit(planned: number | null | undefined) {
+		return buildMemoryLimit({
+			planned,
+			ceiling: this.options.memoryMb,
+			freeMb: this.options.freeMemoryMb?.() ?? null
+		});
+	}
+
+	/**
+	 * Whether a failed build ran out of memory: its output says a step was
+	 * killed, or Docker saw the kernel kill something in the builder for it.
+	 */
+	async #ranOutOfMemory(name: string, tail: string[]) {
+		if (ranOutOfMemory(tail)) return true;
+		return this.runtime.oomKilled(name).catch(() => false);
+	}
+
 	/** Removes the job's builder when `signal` aborts; the returned function removes it anyway. */
 	#stopOnAbort(name: string, signal: AbortSignal) {
 		const remove = () => this.runtime.remove(name).catch(() => {});
@@ -364,6 +403,7 @@ export class Builder {
 	async #prepare(
 		name: string,
 		scope: string,
+		memoryMb: number,
 		signal: AbortSignal,
 		scanning: boolean,
 		say: (line: string) => void
@@ -386,7 +426,7 @@ export class Builder {
 			security: {
 				capabilities: 'docker-default',
 				pidsLimit: BUILD_PIDS,
-				memoryMb: this.options.memoryMb ?? BUILD_MEMORY_MB,
+				memoryMb,
 				readOnlyRootFilesystem: false,
 				noNewPrivileges: false,
 				unconfined: true,
