@@ -2,6 +2,8 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { ApiError, type TramlineClient } from '@tramline/client';
 import {
+	BUCKET_KEY_VARIABLES,
+	BUCKET_VARIABLES,
 	type CustomDomain,
 	DATABASE_ENGINES,
 	EntityId,
@@ -159,10 +161,10 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'create_service',
 		{
 			description:
-				'Add a service to a project (in every environment, staged until deployed): a Docker image, a Git repository, or a database (postgres, mysql, redis, mongo) with generated credentials and a volume.',
+				"Add a service to a project (in every environment, staged until deployed): a Docker image, a Git repository, a database (postgres, mysql, redis, mongo) with generated credentials and a volume, or a bucket: S3-compatible object storage, self-hosted on a node (Garage), one per environment. Services get a bucket's S3_ENDPOINT, S3_BUCKET, S3_REGION and their own S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY by referencing them with set_variables, e.g. S3_BUCKET=${{Bucket.S3_BUCKET}}. Putting a bucket on a cloud account's object storage (AWS, Google Cloud…) needs an install admin signed in to Tramline, so API tokens make self-hosted ones.",
 			inputSchema: {
 				projectId: EntityId,
-				kind: z.enum(['image', 'repo', 'database']),
+				kind: z.enum(['image', 'repo', 'database', 'bucket']),
 				name: z.string().trim().max(48).optional(),
 				image: z
 					.string()
@@ -310,7 +312,12 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 						sealed: v.sealed,
 						staged: v.staged
 					})),
-					...(service ? { provided: PROVIDED_VARIABLES } : {})
+					...(service ? { provided: PROVIDED_VARIABLES } : {}),
+					...(service?.kind === 'bucket'
+						? {
+								bucket: `Other services reference ${BUCKET_VARIABLES.join(', ')}, and ${BUCKET_KEY_VARIABLES.join(' and ')} (a key of their own, made when they deploy, sealed), e.g. \${{${service.name}.S3_BUCKET}}. get_bucket says where it is and who has keys.`
+							}
+						: {})
 				};
 			})
 	);
@@ -401,16 +408,34 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 	);
 
 	server.registerTool(
+		'get_bucket',
+		{
+			description:
+				"A bucket service's bucket in an environment: whether it's made yet, its name, endpoint and region, where it lives (self-hosted Garage or a cloud account), whether keys are per service or shared, which services have keys, and how many objects and bytes it holds. Keys themselves are never shown.",
+			inputSchema: { serviceId: EntityId, environmentId: EntityId },
+			annotations: readOnly
+		},
+		({ serviceId, environmentId }) => run(() => client.services.bucket(serviceId, environmentId))
+	);
+
+	server.registerTool(
 		'delete_service',
 		{
 			description:
-				"Delete a service from its project at once, in every environment: its containers stop and its volumes, data, domains and deployments go with it. It isn't staged and can't be undone; to remove a service from one environment's plans instead, use discard_changes before it's deployed. Ask the user first. Needs a token with the deploy scope.",
-			inputSchema: { serviceId: EntityId },
+				"Delete a service from its project at once, in every environment: its containers stop and its volumes, data, domains and deployments go with it. It isn't staged and can't be undone; to remove a service from one environment's plans instead, use discard_changes before it's deployed. Ask the user first. A bucket that still holds objects is deleted only with confirm set to its name, after the user has agreed to lose them. Needs a token with the deploy scope.",
+			inputSchema: {
+				serviceId: EntityId,
+				confirm: z
+					.string()
+					.max(48)
+					.optional()
+					.describe("A bucket's name, to delete it with its objects")
+			},
 			annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
 		},
-		({ serviceId }) =>
+		({ serviceId, confirm }) =>
 			run(async () => {
-				await client.services.remove(serviceId);
+				await client.services.remove(serviceId, confirm ? { confirm } : {});
 				return { deleted: serviceId };
 			})
 	);

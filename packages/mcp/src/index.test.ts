@@ -101,6 +101,7 @@ describe('Tramline MCP server', () => {
 			'delete_service',
 			'deploy',
 			'discard_changes',
+			'get_bucket',
 			'get_canvas',
 			'get_deployment',
 			'get_deployment_logs',
@@ -178,6 +179,27 @@ describe('Tramline MCP server', () => {
 			'POST',
 			'/services',
 			{ projectId: 'prj_1', kind: 'database', engine: 'postgres' }
+		],
+		[
+			'create_service',
+			{ projectId: 'prj_1', kind: 'bucket' },
+			'POST',
+			'/services',
+			{ projectId: 'prj_1', kind: 'bucket' }
+		],
+		[
+			'get_bucket',
+			{ serviceId: 'svc_1', environmentId: 'env_1' },
+			'GET',
+			'/services/svc_1/bucket?environmentId=env_1',
+			undefined
+		],
+		[
+			'delete_service',
+			{ serviceId: 'svc_1', confirm: 'Bucket' },
+			'DELETE',
+			'/services/svc_1?confirm=Bucket',
+			undefined
 		],
 		[
 			'create_service',
@@ -288,6 +310,18 @@ describe('Tramline MCP server', () => {
 		const result = await call(tool, args);
 		expect(result.isError).toBeFalsy();
 		expect(seen).toEqual([{ method, path, body, auth: 'Bearer tl_test' }]);
+	});
+
+	it("says how to reference a bucket's variables", async () => {
+		const { call } = await connect({
+			'GET /variables?environmentId=env_1&serviceId=svc_b': [],
+			'GET /services/svc_b': { id: 'svc_b', name: 'Files', kind: 'bucket' }
+		});
+		const result = JSON.parse(
+			(await call('list_variables', { environmentId: 'env_1', serviceId: 'svc_b' })).text
+		);
+		expect(result.bucket).toMatch(/S3_ENDPOINT, S3_BUCKET/);
+		expect(result.bucket).toContain('${{Files.S3_BUCKET}}');
 	});
 
 	it("lists a service's variables with sealed values hidden, and what it provides", async () => {
