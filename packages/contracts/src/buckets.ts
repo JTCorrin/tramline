@@ -139,3 +139,36 @@ export const BucketInfo = z.object({
 	keys: z.array(BucketKeyInfo)
 });
 export type BucketInfo = z.infer<typeof BucketInfo>;
+
+/** One object in a bucket, as the object browser lists it. */
+export const BucketObject = z.object({
+	key: z.string(),
+	size: z.number().int().nonnegative(),
+	lastModified: z.string().nullable()
+});
+export type BucketObject = z.infer<typeof BucketObject>;
+
+/** One page of a bucket's objects, a folder (prefix) at a time. */
+export const BucketObjects = z.object({
+	prefix: z.string(),
+	/** Prefixes one level down, each ending in `/`. */
+	folders: z.array(z.string()),
+	objects: z.array(BucketObject),
+	/** Pass as `token` for the next page; null on the last. */
+	next: z.string().nullable(),
+	/**
+	 * Why the bucket can't be browsed yet, e.g. its browsing key is being
+	 * made: ask again in a moment. Null when the listing is here.
+	 */
+	waiting: z.string().nullable()
+});
+export type BucketObjects = z.infer<typeof BucketObjects>;
+
+/** The largest object the browser uploads, and (from a self-hosted bucket) downloads. */
+export const BUCKET_OBJECT_MAX_BYTES = 8 * 1024 * 1024;
+
+export const DeleteBucketObjects = z.object({
+	environmentId: z.string(),
+	keys: z.array(z.string().min(1).max(1024)).min(1).max(100)
+});
+export type DeleteBucketObjects = z.infer<typeof DeleteBucketObjects>;

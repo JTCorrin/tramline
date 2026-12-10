@@ -18,6 +18,16 @@ export interface SignInput {
 	service: string;
 	url: URL;
 	body: string;
+	/**
+	 * The payload's SHA-256 (hex), when `body` isn't the payload: a binary
+	 * one, or `UNSIGNED-PAYLOAD`. Defaults to the hash of `body`.
+	 */
+	payloadHash?: string;
+	/**
+	 * The path as signed, already URI-encoded (S3 encodes each segment of an
+	 * object key once). Defaults to `url.pathname`.
+	 */
+	canonicalPath?: string;
 	/** Headers to sign and send, with lowercase names. */
 	headers?: Record<string, string>;
 	/** POST unless given. */
@@ -64,12 +74,12 @@ export function signV4(input: SignInput): Record<string, string> {
 	const signed = Object.keys(headers).sort();
 	const canonical = [
 		input.method ?? 'POST',
-		url.pathname,
+		input.canonicalPath ?? url.pathname,
 		canonicalQuery(url),
 		...signed.map((name) => `${name}:${headers[name]}`),
 		'',
 		signed.join(';'),
-		sha256(body)
+		input.payloadHash ?? sha256(body)
 	].join('\n');
 	const scope = `${day}/${region}/${service}/aws4_request`;
 	const toSign = ['AWS4-HMAC-SHA256', stamp, scope, sha256(canonical)].join('\n');
@@ -82,4 +92,53 @@ export function signV4(input: SignInput): Record<string, string> {
 		...headers,
 		authorization: `AWS4-HMAC-SHA256 Credential=${key.accessKeyId}/${scope}, SignedHeaders=${signed.join(';')}, Signature=${signature}`
 	};
+}
+
+export interface PresignInput {
+	key: AccessKey;
+	region: string;
+	service: string;
+	url: URL;
+	method: string;
+	/** 1 to 604,800 (a week). */
+	expiresSeconds: number;
+	/** As `SignInput.canonicalPath`. */
+	canonicalPath?: string;
+	now: Date;
+}
+
+/**
+ * A presigned URL (SigV4, query form): anyone with it can make that one
+ * request until it expires. Only `host` is signed, and the payload isn't.
+ */
+export function presignV4(input: PresignInput): URL {
+	const { key, region, service } = input;
+	const stamp = amzDate(input.now);
+	const day = stamp.slice(0, 8);
+	const scope = `${day}/${region}/${service}/aws4_request`;
+	const url = new URL(input.url);
+	url.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256');
+	url.searchParams.set('X-Amz-Credential', `${key.accessKeyId}/${scope}`);
+	url.searchParams.set('X-Amz-Date', stamp);
+	url.searchParams.set('X-Amz-Expires', String(input.expiresSeconds));
+	url.searchParams.set('X-Amz-SignedHeaders', 'host');
+	const canonical = [
+		input.method,
+		input.canonicalPath ?? url.pathname,
+		canonicalQuery(url),
+		`host:${url.host}`,
+		'',
+		'host',
+		'UNSIGNED-PAYLOAD'
+	].join('\n');
+	const toSign = ['AWS4-HMAC-SHA256', stamp, scope, sha256(canonical)].join('\n');
+	const signingKey = hmac(
+		hmac(hmac(hmac(`AWS4${key.secretAccessKey}`, day), region), service),
+		'aws4_request'
+	);
+	url.searchParams.set(
+		'X-Amz-Signature',
+		createHmac('sha256', signingKey).update(toSign).digest('hex')
+	);
+	return url;
 }

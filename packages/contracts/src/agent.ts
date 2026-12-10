@@ -25,6 +25,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `private-routes`: its ingress lets only holders of a key through (`IngressRoute.gate`).
  * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
  * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
+ * `bucket-relay`: it carries the object browser's S3 requests to a Garage it runs (`DesiredState.bucketRequests`).
  */
 export const AGENT_FEATURES = [
 	'tunnel',
@@ -35,7 +36,8 @@ export const AGENT_FEATURES = [
 	'private-routes',
 	'spot-notice',
 	'control-plane-update',
-	'buckets'
+	'buckets',
+	'bucket-relay'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -312,6 +314,50 @@ export const QueryResult = z.discriminatedUnion('ok', [
 
 export type QueryResult = z.infer<typeof QueryResult>;
 
+/** The most an object browser request or answer carries through the agent, in bytes. */
+export const BUCKET_RELAY_MAX_BYTES = 8 * 1024 * 1024;
+/** base64 of that, with room for the rest of the answer. */
+const RELAY_BASE64_MAX = Math.ceil(BUCKET_RELAY_MAX_BYTES / 3) * 4;
+
+/**
+ * An S3 request for the object browser to a self-hosted bucket's Garage,
+ * already signed by the control plane: the agent sends it, unchanged, to the
+ * Garage container on its network (from a relay container there, since the
+ * agent itself isn't on environment networks) and posts the response to
+ * `/api/agent/v1/bucket-requests/:id`. It reaches that Garage container only.
+ */
+export const DesiredBucketRequest = z.object({
+	id: z.string(),
+	/** The Garage container, which this node runs. */
+	container: z.string(),
+	/** Its environment network. */
+	network: z.string(),
+	method: z.enum(['GET', 'HEAD', 'PUT', 'POST', 'DELETE']),
+	/** Path and query, e.g. `/tl-x?list-type=2`. */
+	path: z.string().startsWith('/'),
+	/** Port on the container, e.g. 3900. */
+	port: z.number().int().min(1).max(65535),
+	/** Every header to send, the signed `host` among them. */
+	headers: z.record(z.string(), z.string()),
+	/** base64; null for none. */
+	body: z.string().max(RELAY_BASE64_MAX).nullable()
+});
+
+export type DesiredBucketRequest = z.infer<typeof DesiredBucketRequest>;
+
+export const BucketRelayResult = z.discriminatedUnion('ok', [
+	z.object({
+		ok: z.literal(true),
+		status: z.number().int(),
+		headers: z.record(z.string(), z.string()),
+		/** base64 */
+		body: z.string().max(RELAY_BASE64_MAX)
+	}),
+	z.object({ ok: z.literal(false), error: z.string().max(2_000) })
+]);
+
+export type BucketRelayResult = z.infer<typeof BucketRelayResult>;
+
 export const IngressRoute = z.object({
 	host: z.string(),
 	/** `alias:port` reachable on one of the environment networks. */
@@ -496,6 +542,7 @@ export const DesiredState = z.object({
 	restores: z.array(DesiredRestore).default([]),
 	drills: z.array(DesiredDrill).default([]),
 	queries: z.array(DesiredQuery).default([]),
+	bucketRequests: z.array(DesiredBucketRequest).default([]),
 	/** null on a single-node install, or before the node has a mesh key. */
 	mesh: DesiredMesh.nullable().default(null),
 	tcpProxies: z.array(TcpProxy).default([]),

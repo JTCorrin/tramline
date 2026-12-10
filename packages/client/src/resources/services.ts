@@ -1,6 +1,8 @@
 import type {
 	BucketInfo,
+	BucketObjects,
 	CreateService,
+	DeleteBucketObjects,
 	Deployment,
 	OpenedService,
 	Service,
@@ -28,6 +30,35 @@ export const services = (http: Http) => ({
 	/** A bucket service's bucket in an environment: where it is, its keys, what it holds. */
 	bucket: (id: string, environmentId: string) =>
 		http.get<BucketInfo>(`/services/${seg(id)}/bucket`, { environmentId }),
+	/** One page of a folder in a bucket (`prefix` ends in `/`, or is empty for the top). */
+	objects: (
+		id: string,
+		environmentId: string,
+		options: { prefix?: string; token?: string | null } = {}
+	) =>
+		http.get<BucketObjects>(`/services/${seg(id)}/bucket/objects`, {
+			environmentId,
+			prefix: options.prefix,
+			token: options.token
+		}),
+	/** Puts an object of up to 8 MiB in a bucket. */
+	uploadObject: (
+		id: string,
+		environmentId: string,
+		key: string,
+		body: Blob | Uint8Array,
+		contentType = 'application/octet-stream'
+	) =>
+		http.upload<void>(`/services/${seg(id)}/bucket/objects`, body, contentType, {
+			environmentId,
+			key
+		}),
+	/** Deletes objects from a bucket, up to 100 at a time. */
+	deleteObjects: (id: string, input: DeleteBucketObjects) =>
+		http.delete<void>(`/services/${seg(id)}/bucket/objects`, input),
+	/** Where a browser downloads an object (relative to the API's base URL). */
+	objectDownloadPath: (id: string, environmentId: string, key: string) =>
+		`/services/${seg(id)}/bucket/objects/download?${new URLSearchParams({ environmentId, key })}`,
 	config: (id: string, environmentId: string) =>
 		http.get<ServiceConfigView>(`/services/${seg(id)}/config`, { environmentId }),
 	/** Deploys the service as deployed now, optionally at a commit (for CI). */
