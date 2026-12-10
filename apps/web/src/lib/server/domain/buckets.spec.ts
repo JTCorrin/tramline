@@ -624,7 +624,9 @@ describe.each(['bucket', 'account'] as const)('a bucket whose keys are shared (%
 		reconcile(ctx.db, ctx.settings);
 		await runBucketJobs(ctx.db, testSecrets);
 		const name = bucketName(files.id, env.id);
-		expect(calls('issue')).toEqual([`issue ${name} tramline-${name}`]);
+		// an account's key is asked for again each run, in case it was replaced; a bucket's is made once
+		expect(new Set(calls('issue'))).toEqual(new Set([`issue ${name} tramline-${name}`]));
+		if (scope === 'bucket') expect(calls('issue')).toHaveLength(1);
 		const [app, worker] = users.map((u) => keyOf(ctx, u.id)!);
 		expect(app).toMatchObject({ status: 'active', providerKeyId: worker!.providerKeyId });
 		expect(app!.accessKeyId).toBe(worker!.accessKeyId);
@@ -678,9 +680,39 @@ describe.each(['bucket', 'account'] as const)('a bucket whose keys are shared (%
 		// both deploy again: a key is issued afresh
 		reconcile(ctx.db, ctx.settings);
 		await runBucketJobs(ctx.db, testSecrets);
-		expect(calls('issue')).toHaveLength(2);
+		if (scope === 'bucket') expect(calls('issue')).toHaveLength(2);
 		expect(keyOf(ctx, users[0]!.id)!.accessKeyId).toBe(keyOf(ctx, users[1]!.id)!.accessKeyId);
 	});
+
+	it.runIf(scope === 'account')(
+		'gives its services the new key once the account has one',
+		async () => {
+			const { ctx, users } = sharing();
+			reconcile(ctx.db, ctx.settings);
+			await runBucketJobs(ctx.db, testSecrets);
+			expect(keyOf(ctx, users[0]!.id)!.accessKeyId).toBe('FAKEACCOUNTKEY');
+
+			Object.assign(provider.accountKey, {
+				accessKeyId: 'FAKEROTATEDKEY',
+				secretAccessKey: 'fake-rotated-secret'
+			});
+			try {
+				expect(await runBucketJobs(ctx.db, testSecrets)).toBe(true);
+				for (const u of users) {
+					const key = keyOf(ctx, u.id)!;
+					expect(key).toMatchObject({ status: 'active', accessKeyId: 'FAKEROTATEDKEY' });
+					expect(testSecrets.decrypt(key.secretKey!)).toBe('fake-rotated-secret');
+				}
+				// nothing more to change
+				expect(await runBucketJobs(ctx.db, testSecrets)).toBe(false);
+			} finally {
+				Object.assign(provider.accountKey, {
+					accessKeyId: 'FAKEACCOUNTKEY',
+					secretAccessKey: 'fake-account-secret'
+				});
+			}
+		}
+	);
 });
 
 describe("what Garage's agent reports", () => {

@@ -45,6 +45,12 @@ export function fakeAdapter(
 	const diskCalls: { id: string; sizeGb: number }[] = [];
 	const disks = new Map<string, number>();
 	const buckets = new Map<string, { region: string; objects: number; bytes: number }>();
+	/** With `keyScope: 'account'`, the key every bucket gets; a test can replace it. */
+	const accountKey: StorageKey = {
+		id: 'fake-account-key',
+		accessKeyId: 'FAKEACCOUNTKEY',
+		secretAccessKey: 'fake-account-secret'
+	};
 	const keys = new Map<string, StorageKey & { bucket: string }>();
 	const storageCalls: string[] = [];
 	let seq = 0;
@@ -196,13 +202,7 @@ export function fakeAdapter(
 				await check(creds);
 				storageCalls.push(`issue ${bucket.name} ${name}`);
 				if (!buckets.has(bucket.name)) throw new AdapterError(`There is no bucket ${bucket.name}`);
-				if (options.keyScope === 'account') {
-					return {
-						id: 'fake-account-key',
-						accessKeyId: 'FAKEACCOUNTKEY',
-						secretAccessKey: 'fake-account-secret'
-					};
-				}
+				if (options.keyScope === 'account') return { ...accountKey };
 				const n = ++seq;
 				const key = {
 					id: `fake-key-${n}`,
@@ -226,5 +226,16 @@ export function fakeAdapter(
 			}
 		}
 	});
-	return { adapter, machines, edges, edgeCalls, diskCalls, disks, buckets, keys, storageCalls };
+	return {
+		adapter,
+		machines,
+		edges,
+		edgeCalls,
+		diskCalls,
+		disks,
+		buckets,
+		keys,
+		storageCalls,
+		accountKey
+	};
 }

@@ -173,7 +173,12 @@ export interface StorageCapability<Creds = unknown> {
 	emptyBucket(creds: Creds, bucket: StorageBucket): Promise<void>;
 	/** Deletes an empty bucket. Succeeds if it's gone already. */
 	deleteBucket(creds: Creds, bucket: StorageBucket): Promise<void>;
-	/** A key that can read and write this bucket (only, where `keyScope` is `service`), named `name`. */
+	/**
+	 * A key that can read and write this bucket (only, where `keyScope` is
+	 * `service` or `bucket`), named `name`. Where `keyScope` is `account`, it's
+	 * the account's one key, returned without a provider call: Tramline asks for
+	 * it on every run, so a replaced key reaches the services using it.
+	 */
 	issueKey(creds: Creds, bucket: StorageBucket, name: string): Promise<StorageKey>;
 	/** Revokes a key `issueKey` made. Succeeds if it's gone already. */
 	revokeKey(creds: Creds, bucket: StorageBucket, keyId: string): Promise<void>;
