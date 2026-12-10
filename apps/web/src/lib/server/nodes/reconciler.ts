@@ -27,6 +27,7 @@ import {
 	type DeploymentRow,
 	type Transition
 } from './reconciler/schedule';
+import { ensureRegistryHost, knowsRegistry } from './image-registry';
 import { isOnline } from './registry';
 import { PRE_DEPLOY_RUNNING, preDeploy, preDeployRuns, preparing } from './predeploy';
 import { ensureVolume, recreatePlan } from './volumes';
@@ -90,8 +91,11 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		changed.set(dep.id, row);
 	};
 
+	// a second node in the mesh brings the image registry
+	ensureRegistryHost(db, now);
 	const nodes = db.select().from(node).orderBy(asc(node.createdAt)).all();
 	const online = nodes.filter((n) => isOnline(n, now));
+	const registryHost = online.find((n) => n.registry && knowsRegistry(n))?.id ?? null;
 	const pools = new Map(
 		db
 			.select({
@@ -147,7 +151,7 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 	// schedule first, so the recreate plan below sees what was just scheduled
 	const placed = active.filter((d) => d.status !== 'queued' && d.nodeId);
 	for (const dep of active.filter((d) => d.status === 'queued')) {
-		const t = schedule(db, dep, { online, all: nodes, placed, pools }, now);
+		const t = schedule(db, dep, { online, all: nodes, placed, pools, registry: registryHost }, now);
 		apply(dep, t);
 		if (t.nodeId) {
 			placed.push({

@@ -35,7 +35,7 @@ import {
 } from './builder/helpers';
 import { BUILDKIT_IMAGE, RAILPACK } from './pins';
 import { RAILPACK_TOOL, releaseBinary, TRIVY_TOOL, type ReleaseTool } from './railpack';
-import { LABELS, type ContainerRuntime } from './runtime';
+import { LABELS, type ContainerRuntime, type RegistryAuth } from './runtime';
 import { describe, scanError } from './scanner';
 
 export {
@@ -55,6 +55,12 @@ export {
 /** Lines of a build's output kept, to see whether it ran out of memory. */
 const OUTPUT_TAIL = 50;
 
+/**
+ * Pushing is tried again after these pauses: the way to the registry may not
+ * be up yet on a new node, or a clean-up may be holding pushes off.
+ */
+export const PUSH_RETRY_MS = [5_000, 20_000];
+
 export interface BuilderOptions {
 	stateDir: string;
 	nodeId: () => string;
@@ -73,6 +79,8 @@ export interface BuilderOptions {
 	/** How long buildkitd gets to come up, polled every `readyPollMs`. */
 	readyAttempts?: number;
 	readyPollMs?: number;
+	/** Pauses between push attempts; tests make them short. */
+	pushRetryMs?: number[];
 }
 
 /**
@@ -104,11 +112,19 @@ export class Builder {
 	 * Builds a deployment in a builder of its own. Aborting `signal` removes
 	 * that builder, which stops everything running in it.
 	 */
-	async build(job: DesiredBuild, signal: AbortSignal = NEVER): Promise<BuildReport> {
-		return cancelled(await this.#build(job, signal), signal);
+	async build(
+		job: DesiredBuild,
+		signal: AbortSignal = NEVER,
+		registry?: RegistryAuth
+	): Promise<BuildReport> {
+		return cancelled(await this.#build(job, signal, registry), signal);
 	}
 
-	async #build(job: DesiredBuild, signal: AbortSignal): Promise<BuildReport> {
+	async #build(
+		job: DesiredBuild,
+		signal: AbortSignal,
+		registry: RegistryAuth | undefined
+	): Promise<BuildReport> {
 		const name = jobContainerName(job.deploymentId);
 		const report = (state: BuildReport['state'], extra: Partial<BuildReport> = {}) =>
 			makeReport(job.deploymentId, state, extra);
@@ -270,14 +286,61 @@ export class Builder {
 			const image = await this.runtime.imageId(job.image);
 			if (!image) return report('failed', { commit, error: 'The built image was not found' });
 			say(`Built ${image.slice(7, 19)}`);
+			// in the registry, any node can pull it by its digest
+			let reference = image;
+			if (job.push) {
+				const pushed = await this.#push(job, image, registry, signal, say);
+				if (pushed.digest) reference = `${job.push.repository}@${pushed.digest}`;
+				else if (job.push.required) {
+					return report('failed', {
+						commit,
+						scan,
+						error: `Couldn't push the image to the install's registry: ${pushed.error}`
+					});
+				} else
+					say(`Couldn't push the image to the registry (${pushed.error}); it stays on this node`);
+			}
 			await this.#collect(job);
-			return report('succeeded', { image, commit, scan });
+			return report('succeeded', { image: reference, commit, scan });
 		} catch (error) {
 			return report('failed', { commit, error: failure(error, signal) });
 		} finally {
 			if (started && !signal.aborted) await this.#prune(name);
 			await stop();
 		}
+	}
+
+	/**
+	 * Pushes the built image to the install's registry, trying again a couple
+	 * of times. Returns its digest there, or why it couldn't.
+	 */
+	async #push(
+		job: DesiredBuild,
+		image: string,
+		registry: RegistryAuth | undefined,
+		signal: AbortSignal,
+		say: (line: string) => void
+	): Promise<{ digest: string; error?: undefined } | { digest?: undefined; error: string }> {
+		const push = job.push!;
+		if (!registry) return { error: 'this node has no credentials for it' };
+		const pauses = this.options.pushRetryMs ?? PUSH_RETRY_MS;
+		say(`Pushing to the image registry`);
+		let error = '';
+		for (let attempt = 0; attempt <= pauses.length; attempt++) {
+			if (signal.aborted) throw signal.reason;
+			try {
+				const digest = await this.runtime.push(image, push.repository, push.tag, registry);
+				say(`Pushed ${push.repository}@${digest.slice(0, 19)}`);
+				return { digest };
+			} catch (e) {
+				error = e instanceof Error ? e.message : String(e);
+				const pause = pauses[attempt];
+				if (pause === undefined) break;
+				say(`Pushing failed (${error}); trying again in ${Math.round(pause / 1000)}s`);
+				await new Promise((resolve) => setTimeout(resolve, pause));
+			}
+		}
+		return { error };
 	}
 
 	/**
@@ -502,10 +565,18 @@ export class Builder {
 		}
 	}
 
-	/** Removes older built images of the service, keeping the newest few. */
+	/**
+	 * Removes older built images of the service, keeping the newest few. One
+	 * pushed to the registry goes by its name there too, so each of its names
+	 * is removed (the image goes with the last).
+	 */
 	async #collect(job: DesiredBuild) {
 		const repository = job.image.split(':')[0]!;
 		const images = await this.runtime.listImages(repository);
-		for (const image of images.slice(KEEP_IMAGES)) await this.runtime.removeImage(image.id);
+		for (const image of images.slice(KEEP_IMAGES)) {
+			const names = [...image.tags, ...image.digests];
+			if (names.length <= 1) await this.runtime.removeImage(image.id);
+			else for (const name of names) await this.runtime.removeImage(name);
+		}
 	}
 }

@@ -14,6 +14,7 @@ import { deployment, environment, node, service, serviceInstance } from '../db/s
 import { verifiedHostnames } from '../domain/domains';
 import { privateDomain } from '../domain/resolve';
 import { deploymentAlias, networkName, RUNNING_STATUSES } from './names';
+import { REGISTRY_GATE_TARGET, REGISTRY_PORT } from './image-registry';
 import { nodesOf } from './placement';
 import { isOnline, MESH_CIDR, type NodeRow } from './registry';
 
@@ -212,11 +213,14 @@ export function meshExports(db: DbOrTx): MeshExport[] {
 /**
  * One node's part of the mesh. `networks` are the environment networks it
  * runs containers on; an edge node also forwards to every public service.
+ * `registry` is the node hosting the image registry, when this one uses it:
+ * its port is forwarded there (or, on that node, to the registry's gate).
  */
 export function planMesh(
 	members: Member[],
 	exports: MeshExport[],
-	self: { id: string; edge: boolean; networks: string[] }
+	self: { id: string; edge: boolean; networks: string[] },
+	registry: string | null = null
 ): DesiredMesh | null {
 	const me = members.find((m) => m.id === self.id);
 	if (!me || members.length < 2) return null;
@@ -267,6 +271,17 @@ export function planMesh(
 				meshPort: port
 			});
 		}
+	}
+	if (registry === self.id) {
+		forwards.push({
+			to: 'local',
+			port: REGISTRY_PORT,
+			target: REGISTRY_GATE_TARGET,
+			network: meshNetworkName(self.id)
+		});
+	} else if (registry && reachable.has(registry)) {
+		const host = members.find((m) => m.id === registry)!;
+		forwards.push({ to: 'remote', port: REGISTRY_PORT, address: host.address });
 	}
 	forwards.sort((a, b) => a.port - b.port);
 	links.sort((a, b) => a.name.localeCompare(b.name));

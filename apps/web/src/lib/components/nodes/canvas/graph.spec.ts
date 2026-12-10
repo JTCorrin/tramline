@@ -58,6 +58,7 @@ function makeNode(overrides: Partial<NodeSummary> = {}): NodeSummary {
 		deployments: 2,
 		cost: { monthly: null, source: null, spent: 0 },
 		cordoned: false,
+		registry: false,
 		draining: false,
 		edge: false,
 		edgePorts: 'manual',

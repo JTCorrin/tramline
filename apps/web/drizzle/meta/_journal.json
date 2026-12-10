@@ -344,6 +344,13 @@
       "when": 1796850940101,
       "tag": "0048_buckets",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1796935553457,
+      "tag": "0049_image_registry",
+      "breakpoints": true
     }
   ]
 }

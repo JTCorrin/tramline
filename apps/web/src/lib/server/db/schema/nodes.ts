@@ -66,6 +66,10 @@ export const node = sqliteTable('node', {
 	draining: integer('draining', { mode: 'boolean' }).notNull().default(false),
 	/** Serves every public domain, forwarding to other nodes over the mesh. */
 	edge: integer('edge', { mode: 'boolean' }).notNull().default(false),
+	/** Hosts the install's image registry; at most one node does. */
+	registry: integer('registry', { mode: 'boolean' }).notNull().default(false),
+	/** The node's password for the image registry (encrypted), made the first time it's needed. */
+	registrySecret: text('registry_secret'),
 	/** WireGuard public key the agent generated; the private key stays on the node. */
 	meshPublicKey: text('mesh_public_key'),
 	/** Its address in the mesh, assigned when it first reports a key. */

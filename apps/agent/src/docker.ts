@@ -9,6 +9,7 @@ import {
 	type ExecStreamOptions,
 	type ManagedContainer,
 	type OnLogLine,
+	type RegistryAuth,
 	type RunSpec
 } from './runtime';
 
@@ -100,9 +101,23 @@ export class DockerRuntime implements ContainerRuntime {
 		}
 	}
 
-	async pull(image: string) {
-		const stream = await this.docker.pull(withTag(image));
+	async pull(image: string, auth?: RegistryAuth) {
+		const stream = await this.docker.pull(withTag(image), auth ? { authconfig: auth } : {});
 		await follow(this.docker, stream);
+	}
+
+	async push(image: string, repository: string, tag: string, auth: RegistryAuth) {
+		await this.docker.getImage(image).tag({ repo: repository, tag });
+		const stream = await this.docker
+			.getImage(`${repository}:${tag}`)
+			.push({ tag, authconfig: auth } as { tag: string });
+		const output = await followOutput(this.docker, stream);
+		// the last message carries the manifest's digest
+		const digest = output
+			.map((line) => (line as { aux?: { Digest?: string } }).aux?.Digest)
+			.findLast((d) => d && /^sha256:[0-9a-f]{64}$/.test(d));
+		if (!digest) throw new Error('The registry did not say what it stored the image as');
+		return digest;
 	}
 
 	async run(spec: RunSpec) {
@@ -385,7 +400,12 @@ export class DockerRuntime implements ContainerRuntime {
 	async listImages(repository: string) {
 		const images = await this.docker.listImages({ filters: { reference: [repository] } });
 		return images
-			.map((image) => ({ id: image.Id, tags: image.RepoTags ?? [], created: image.Created }))
+			.map((image) => ({
+				id: image.Id,
+				tags: (image.RepoTags ?? []).filter((tag) => tag !== '<none>:<none>'),
+				digests: (image.RepoDigests ?? []).filter((d) => !d.startsWith('<none>@')),
+				created: image.Created
+			}))
 			.sort((a, b) => b.created - a.created);
 	}
 
@@ -481,13 +501,18 @@ function lines(stream: Readable, onLine: (line: string) => void) {
  * failures as `{"error": …}` lines inside a successful response, which
  * dockerode's followProgress treats as ordinary progress, so check for them.
  */
-export function follow(docker: Docker, stream: NodeJS.ReadableStream) {
-	return new Promise<void>((resolve, reject) =>
+export async function follow(docker: Docker, stream: NodeJS.ReadableStream) {
+	await followOutput(docker, stream);
+}
+
+/** Like `follow`, returning every message the stream sent. */
+export function followOutput(docker: Docker, stream: NodeJS.ReadableStream) {
+	return new Promise<object[]>((resolve, reject) =>
 		docker.modem.followProgress(stream, (error: Error | null, output: { error?: string }[]) => {
 			const reported = output?.find((line) => line.error)?.error;
 			if (error) reject(error);
 			else if (reported) reject(new Error(reported));
-			else resolve();
+			else resolve(output ?? []);
 		})
 	);
 }

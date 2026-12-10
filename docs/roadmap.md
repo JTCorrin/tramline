@@ -320,7 +320,7 @@ Each phase ends with a demoable result. Phases 0–2 are the MVP spine.
   - **The memory a build gets** is what the node has left for work (less a tenth, or at least 256 MB, for the system) once services' memory requests or limits are taken out, between 512 MB and 4 GB. The agent also keeps it within the memory free when the build starts, as services with no limit reserve nothing but still use memory. A build over its limit is killed by itself, not the node.
   - **The scheduler holds a building node's build memory**, so work that reserves memory goes elsewhere or waits, and a second build waits for the first ("Waiting for the build on … to finish"). A build is placed only where at least 1 GB is left (all of a smaller machine's room): "Waiting for a node with 1024 MB of memory free to build this service".
   - **A build that ran out of memory says so**, from its output (`exit code: 137`, `Killed`, a JavaScript heap error) or Docker's out-of-memory flag, and suggests a node with more memory free or a build that uses less, in place of "The build failed".
-- **Deferred:** the internal registry moves to Phase 6, since images load directly into the node's Docker until there are several nodes. The job queue turned out to be unnecessary: builds are driven by desired state like everything else.
+- **Deferred:** the internal registry, since images load directly into the node's Docker until there are several nodes; it arrived in 7e. The job queue turned out to be unnecessary: builds are driven by desired state like everything else.
 - **Found while verifying on real Docker:**
   - dockerode's `followProgress` ignores `{"error": …}` lines, so failed pulls and loads looked successful. These now fail properly.
   - Ending the image stream early truncated large images under backpressure.
@@ -643,7 +643,7 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Public domains:** each node with a replica serves the service's domain itself.
   - **Older agents:** they don't know the list of nodes and use only the first.
 - **Later:**
-  - Spreading built images, which needs the image on more than one node: a registry, or node-to-node copies over the mesh.
+  - Spreading built images, which needs the image on more than one node ✅ (7e: the image registry).
   - Spreading by zone or provider.
   - CPU limits.
 
@@ -738,6 +738,18 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Later:** per-instance firewall rulesets (attached at launch) could scope the mesh rule to Tramline's nodes and allow edge nodes; Lambda's docs don't yet say how they combine with the account-wide rules.
 - **Spending guardrails ✅** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool and idle shutdown come with every pool (7c), and opt-in spot with Phase 8. Checkpoints for training and batch jobs wait for Phase 8.7's buckets.
 - **Later:** providers that run the container for you (RunPod pods and serverless, Modal, Vast.ai containers) can't run the agent, so they need a different "runtime adapter" contract. That waits until after Phase 8.
+
+**7e: the image registry and build machines**
+
+- **The image registry ✅** (unit-tested, the gate against a stand-in registry over HTTP and the clean-up script against Distribution's layout on disk; not yet run on real Docker): once two nodes are in the mesh, built images go to a registry one node hosts, so any node can run one without building it again.
+  - **Where it runs:** on a node, not in the control plane. Nodes reach each other over the mesh, privately and with no limit on a request's size, while the control plane is often behind a tunnel that caps request bodies (layers can be far bigger), and it has no Docker to run a container with. Tramline picks the node next to the control plane (`local`), else the oldest that isn't a pool's or a spot machine, and keeps it; an install admin can move it (node Settings → **Image registry**). Moving it starts it empty: a service whose image was only in the old one builds again the next time it moves.
+  - **How nodes reach it:** at `127.0.0.1:19500` on every node, so an image's name is the same wherever it runs. On the host the registry's gate listens there; elsewhere a small link (socat, no capabilities, read-only) forwards it over the mesh. Docker allows plain HTTP to a registry on loopback, and the mesh encrypts the rest.
+  - **The registry:** CNCF Distribution (`registry:3.1.4`, pinned by digest) on a network only its gate shares, no capabilities, its storage on a volume on that node. Not backed up: every image in it can be built again from its commit.
+  - **Who may do what:** the gate (the agent's own image in `registry-gate` mode) is the only way in. Each node signs in with a password of its own, made by the control plane, stored encrypted, and sent only to that node; the gate knows only their SHA-256 hashes. Every node may pull the install's images (`tramline/<service>`); a node may push only to the services it's building, and tag only those builds; nothing deletes through it.
+  - **Builds:** the agent pushes what it builds, then reports it by its digest there (`127.0.0.1:19500/tramline/<service>@sha256:…`), so the image that runs is exactly the one built and scanned. A push that fails twice more leaves the image on its node, as before, and says so in the build log.
+  - **Placement:** a deployment whose image is in the registry can run on any node whose agent knows the registry, while its host is online: moving it (a drain, a pin, a node going away) no longer builds it again, and its replicas spread like a registry image's. Nodes with older agents still build again.
+  - **Clean-up:** once a day, while nothing builds, the registry keeps the images of deployments still going and of each service's 50 newest deployments in each environment (what the deployments list offers to roll back to). The agent holds pushes off at the gate, untags the rest on disk, runs Distribution's garbage collection (without `--delete-untagged`, which would take the manifests an index names), and restarts the registry so it forgets the blobs that went. Builders remove every name an old image of theirs goes by, so it really goes.
+  - **Older agents and single nodes:** nothing changes for them. The registry comes with an agent that knows it (`registry` among its features) and a second node in the mesh.
 
 **Exit (7):** add a GCP/Azure account → deploy a service with no capacity available → a VM is provisioned, the service runs on it, and removing the pool cleans up the VM. A service asking for one GPU lands on a Lambda (or other GPU) node and sees the GPU with `nvidia-smi`.
 

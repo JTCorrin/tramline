@@ -25,6 +25,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `private-routes`: its ingress lets only holders of a key through (`IngressRoute.gate`).
  * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
  * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
+ * `registry`: it reaches the install's image registry, pushes what it builds there and can host it (`DesiredState.registry`).
  */
 export const AGENT_FEATURES = [
 	'tunnel',
@@ -35,7 +36,8 @@ export const AGENT_FEATURES = [
 	'private-routes',
 	'spot-notice',
 	'control-plane-update',
-	'buckets'
+	'buckets',
+	'registry'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -226,10 +228,76 @@ export const DesiredBuild = z.object({
 	 * placed there have their share. The agent also keeps it within the
 	 * memory free when the build starts. Missing leaves it to the agent.
 	 */
-	memoryMb: z.number().int().positive().nullish()
+	memoryMb: z.number().int().positive().nullish(),
+	/**
+	 * Push the image to the install's registry once it's built, as
+	 * `<repository>:<tag>`, and report it by its digest there, so other nodes
+	 * can pull it. A push that fails leaves the image on this node, unless
+	 * it's `required` (another node is to run it). Only sent when there's a
+	 * registry.
+	 */
+	push: z
+		.object({
+			/** e.g. `127.0.0.1:19500/tramline/svc_1`. */
+			repository: z.string(),
+			tag: z.string(),
+			required: z.boolean()
+		})
+		.optional()
 });
 
 export type DesiredBuild = z.infer<typeof DesiredBuild>;
+
+/** A repository in the install's registry: `tramline/<service ID>`. */
+export const REGISTRY_REPOSITORY = z.string().regex(/^tramline\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/);
+
+/**
+ * The install's image registry, which one node hosts and every node reaches
+ * at `address` on its own loopback (through the mesh), so an image's name is
+ * the same wherever it runs. Each node signs in with its own password.
+ */
+export const DesiredRegistry = z.object({
+	/** `127.0.0.1:<port>`: Docker allows plain HTTP to loopback, and the mesh encrypts the rest. */
+	address: z.string(),
+	/** The mesh port it's forwarded on. */
+	meshPort: z.number().int(),
+	/** This node's credentials: its node ID, and a password only it gets. */
+	username: z.string(),
+	password: z.string(),
+	/** Only on the node that hosts it. */
+	host: z
+		.object({
+			/**
+			 * Who may come in: each node by the SHA-256 of its password. Every node
+			 * may pull; a node may push only the images it's building, by tag.
+			 */
+			grants: z.array(
+				z.object({
+					username: z.string(),
+					passwordSha256: z.string().regex(/^[0-9a-f]{64}$/),
+					push: z.array(z.object({ repository: REGISTRY_REPOSITORY, tag: z.string() }))
+				})
+			),
+			/**
+			 * Clean up once (by `id`): untag every image but these, then let the
+			 * registry delete what nothing tags. Only sent while nothing is building.
+			 */
+			sweep: z
+				.object({
+					id: z.string(),
+					keep: z.array(
+						z.object({
+							repository: REGISTRY_REPOSITORY,
+							digest: z.string().regex(/^sha256:[0-9a-f]{64}$/)
+						})
+					)
+				})
+				.nullable()
+		})
+		.nullable()
+});
+
+export type DesiredRegistry = z.infer<typeof DesiredRegistry>;
 
 /**
  * Pull a registry image and scan it before it runs. Reported like a build,
@@ -506,6 +574,11 @@ export const DesiredState = z.object({
 	mesh: DesiredMesh.nullable().default(null),
 	tcpProxies: z.array(TcpProxy).default([]),
 	tunnel: DesiredTunnel.nullable().default(null),
+	/**
+	 * The install's image registry; only sent to agents that can use it, when
+	 * there's a mesh and a node hosts it.
+	 */
+	registry: DesiredRegistry.nullable().optional(),
 	/**
 	 * Update the agent itself: pull its image again and, if it changed, restart
 	 * on the new one. Each request has its own ID, which the agent remembers,
@@ -817,6 +890,8 @@ export const NodeSummary = z.object({
 	draining: z.boolean(),
 	/** Serves every public domain, forwarding to other nodes over the mesh. */
 	edge: z.boolean(),
+	/** Hosts the install's image registry, which other nodes pull built images from. */
+	registry: z.boolean(),
 	/**
 	 * Who opens TCP 80 and 443 to it for that: `managed` when its adapter
 	 * does, in the provider's firewall, as the edge switch flips; `manual`
@@ -885,7 +960,12 @@ export const UpdateNode = z
 		/** Where other nodes reach this one's mesh, `host:port` (UDP); null behind NAT. */
 		meshEndpoint: MESH_ENDPOINT.nullable(),
 		/** What the machine costs a month in US dollars; null goes back to the provider's price. */
-		monthlyCost: z.number().min(0).max(1_000_000).nullable()
+		monthlyCost: z.number().min(0).max(1_000_000).nullable(),
+		/**
+		 * Host the image registry here instead. Its images aren't copied over:
+		 * a service whose image was only there builds again when it moves.
+		 */
+		registry: z.literal(true)
 	})
 	.partial()
 	.strict();
