@@ -53,6 +53,42 @@ async function connect(answers?: Record<string, unknown>) {
 }
 
 describe('Tramline MCP server', () => {
+	it('summarises scans in list_deployments, and get_deployment has the findings', async () => {
+		const finding = {
+			id: 'CVE-2026-0001',
+			severity: 'HIGH',
+			pkg: 'openssl',
+			installed: '3.0.0',
+			fixed: '3.0.1',
+			title: 'A flaw'
+		};
+		const scan = {
+			scanner: 'Trivy 0.75.0',
+			outcome: 'warned',
+			counts: { CRITICAL: 0, HIGH: 2 },
+			fixableCritical: 0,
+			findings: [finding, finding],
+			error: null,
+			scannedAt: '2026-12-10T09:00:00.000Z'
+		};
+		const deployment = { id: 'dep_1', status: 'online', scan };
+		const { call } = await connect({
+			'GET /deployments?serviceId=svc_1&environmentId=env_1': [
+				deployment,
+				{ id: 'dep_0', status: 'removed', scan: null }
+			],
+			'GET /deployments/dep_1': deployment
+		});
+		const list = await call('list_deployments', { serviceId: 'svc_1', environmentId: 'env_1' });
+		expect(list.isError).toBeFalsy();
+		expect(JSON.parse(list.text)).toEqual([
+			{ id: 'dep_1', status: 'online', scan: { ...scan, findings: 2 } },
+			{ id: 'dep_0', status: 'removed', scan: null }
+		]);
+		const one = await call('get_deployment', { deploymentId: 'dep_1' });
+		expect(JSON.parse(one.text).scan.findings).toEqual([finding, finding]);
+	});
+
 	it('offers the tools, marking deploy and discard destructive and reads read-only', async () => {
 		const { mcp } = await connect();
 		const { tools } = await mcp.listTools();
@@ -66,6 +102,7 @@ describe('Tramline MCP server', () => {
 			'deploy',
 			'discard_changes',
 			'get_canvas',
+			'get_deployment',
 			'get_deployment_logs',
 			'get_service_config',
 			'get_staged_changes',
@@ -217,6 +254,7 @@ describe('Tramline MCP server', () => {
 			'/deployments?serviceId=svc_1&environmentId=env_1',
 			undefined
 		],
+		['get_deployment', { deploymentId: 'dep_1' }, 'GET', '/deployments/dep_1', undefined],
 		[
 			'get_service_config',
 			{ serviceId: 'svc_1', environmentId: 'env_1' },
@@ -236,7 +274,10 @@ describe('Tramline MCP server', () => {
 		['delete_service', { serviceId: 'svc_1' }, 'DELETE', '/services/svc_1', undefined],
 		['redeploy', { deploymentId: 'dep_1' }, 'POST', '/deployments/dep_1/redeploy', {}]
 	])('%s calls the API', async (tool, args, method, path, body) => {
-		const { call, seen } = await connect();
+		// list_deployments reshapes what it gets, so it needs a list
+		const { call, seen } = await connect(
+			tool === 'list_deployments' ? { [`${method} ${path}`]: [] } : undefined
+		);
 		const result = await call(tool, args);
 		expect(result.isError).toBeFalsy();
 		expect(seen).toEqual([{ method, path, body, auth: 'Bearer tl_test' }]);
