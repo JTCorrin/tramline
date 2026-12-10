@@ -202,7 +202,9 @@ test("an install admin puts a bucket on a compute account's storage, in a region
 	await expect(dialog).toContainText('Self-hosted, on one of your nodes');
 	await dialog.getByRole('combobox', { name: 'Where it lives' }).click();
 	await page.getByRole('option', { name: 'Fake buckets · Fake cloud' }).click();
-	await expect(dialog).toContainText('a key of its own, which reaches this bucket only');
+	await expect(dialog.getByTestId('bucket-key-scope')).toContainText(
+		'a key of its own, which reaches this bucket only'
+	);
 	await expect(dialog.getByRole('combobox', { name: 'Region' })).toHaveText('Fake Region 1');
 	await dialog.getByRole('button', { name: 'Add bucket' }).click();
 
@@ -213,6 +215,9 @@ test("an install admin puts a bucket on a compute account's storage, in a region
 	const panel = page.getByTestId('service-panel');
 	await panel.getByRole('tab', { name: 'Bucket' }).click();
 	await expect(panel).toContainText('Fake buckets (fake), fake-1');
+	await expect(panel.getByTestId('bucket-key-scope')).toHaveText(
+		'Each service has a key of its own, which reaches this bucket only.'
+	);
 	await expect(panel).toContainText('The provider encrypts every object it stores');
 
 	// tidy up: the bucket, then the account

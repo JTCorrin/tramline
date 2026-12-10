@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
 	AdapterError,
 	defineAdapter,
+	type KeyScope,
 	type NodeSpec,
 	type Offer,
 	type ProviderNode,
@@ -24,12 +25,18 @@ const credentials = z.object({
  * `resizeDisk` call; machines start with 40 GB disks (`disks`). `extraOffers`
  * are sizes it offers in fake-1 besides Small and GPU. Its object storage
  * keeps `buckets` (whose `objects` tests can set) and `keys`, each limited to
- * one bucket; `storageCalls` lists every storage call, in order.
+ * one bucket (or, with `keyScope: 'account'`, one key for all); `storageCalls` lists
+ * every storage call, in order.
  */
 export function fakeAdapter(
 	options: {
 		onCreate?: (spec: NodeSpec, node: ProviderNode) => void;
 		extraOffers?: Omit<Offer, 'region'>[];
+		/**
+		 * How its storage hands out keys: one per service (the default), one per
+		 * bucket, or the account's one key, the same every time.
+		 */
+		keyScope?: KeyScope;
 	} = {}
 ) {
 	const machines = new Map<string, ProviderNode & { spec: NodeSpec }>();
@@ -157,7 +164,7 @@ export function fakeAdapter(
 			disks.set(id, sizeGb);
 		},
 		storage: {
-			keyScope: 'service',
+			keyScope: options.keyScope ?? 'service',
 			encryptedAtRest: true,
 			async listRegions(creds) {
 				await check(creds);
@@ -189,6 +196,13 @@ export function fakeAdapter(
 				await check(creds);
 				storageCalls.push(`issue ${bucket.name} ${name}`);
 				if (!buckets.has(bucket.name)) throw new AdapterError(`There is no bucket ${bucket.name}`);
+				if (options.keyScope === 'account') {
+					return {
+						id: 'fake-account-key',
+						accessKeyId: 'FAKEACCOUNTKEY',
+						secretAccessKey: 'fake-account-secret'
+					};
+				}
 				const n = ++seq;
 				const key = {
 					id: `fake-key-${n}`,
@@ -201,6 +215,7 @@ export function fakeAdapter(
 			async revokeKey(creds, bucket, keyId) {
 				await check(creds);
 				storageCalls.push(`revoke ${bucket.name} ${keyId}`);
+				// the account's key stays: other buckets use it
 				keys.delete(keyId);
 			},
 			async usage(creds, bucket) {
