@@ -107,7 +107,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
   --header "Authorization: Bearer tl_…"
 ```
 
-- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, and delete services.
+- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name).
 - **What needs which scope:** staging needs `write`. Deploying, redeploying, and deleting a service or a domain need `deploy`. Publishing a domain through the Cloudflare tunnel needs an install admin signed in to Tramline: tokens can only add domains that point at a node directly.
 - **Connecting:** the server is stateless Streamable HTTP. It answers POST, and GET with 405, since it pushes nothing.
 
