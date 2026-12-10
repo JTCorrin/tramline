@@ -17,6 +17,7 @@ import {
 	type ServiceAccountKey
 } from './client';
 import { loadRates, PREMIUM_EGRESS_PER_GB, priceOf, type RateTable } from './prices';
+import { gcpStorage } from './storage';
 
 /**
  * Google Compute Engine: one VM per node, from an Ubuntu image (which runs
@@ -236,6 +237,9 @@ export interface GcpOptions extends ClientOptions {
 	 * read carries on, and later calls get its prices.
 	 */
 	priceWaitMs?: number;
+	/** How long, and how often, issuing a bucket key waits for its new service account; tests make it fast. */
+	keySettleMs?: number;
+	keyPollMs?: number;
 }
 
 export function gcpAdapter(options: GcpOptions = {}) {
@@ -378,6 +382,29 @@ export function gcpAdapter(options: GcpOptions = {}) {
 				)
 			: error;
 
+	async function listRegions(creds: GcpCredentials): Promise<Region[]> {
+		const api = client(creds);
+		const items: { name: string; status: string }[] = [];
+		let page: string | undefined;
+		let pages = 0;
+		do {
+			if (++pages > 200) throw new AdapterError('GCP regions listing exceeded 200 pages');
+			const res = await api.get<{
+				items?: { name: string; status: string }[];
+				nextPageToken?: string;
+			}>(`regions${page ? `?pageToken=${encodeURIComponent(page)}` : ''}`);
+			items.push(...(res.items ?? []));
+			page = res.nextPageToken;
+		} while (page);
+		return items
+			.filter((r) => r.status === 'UP')
+			.map((r) => ({
+				id: r.name,
+				name: PLACES[r.name] ? `${r.name} (${PLACES[r.name]})` : r.name
+			}))
+			.sort((a, b) => a.id.localeCompare(b.id));
+	}
+
 	const adapter = defineAdapter({
 		meta: {
 			id: 'gcp',
@@ -418,28 +445,15 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			}
 		},
 
-		async listRegions(creds): Promise<Region[]> {
-			const api = client(creds);
-			const items: { name: string; status: string }[] = [];
-			let page: string | undefined;
-			let pages = 0;
-			do {
-				if (++pages > 200) throw new AdapterError('GCP regions listing exceeded 200 pages');
-				const res = await api.get<{
-					items?: { name: string; status: string }[];
-					nextPageToken?: string;
-				}>(`regions${page ? `?pageToken=${encodeURIComponent(page)}` : ''}`);
-				items.push(...(res.items ?? []));
-				page = res.nextPageToken;
-			} while (page);
-			return items
-				.filter((r) => r.status === 'UP')
-				.map((r) => ({
-					id: r.name,
-					name: PLACES[r.name] ? `${r.name} (${PLACES[r.name]})` : r.name
-				}))
-				.sort((a, b) => a.id.localeCompare(b.id));
-		},
+		listRegions,
+
+		storage: gcpStorage({
+			client,
+			listRegions,
+			now: () => new Date(),
+			settleMs: options.keySettleMs,
+			pollMs: options.keyPollMs
+		}),
 
 		async listOffers(creds, region): Promise<Offer[]> {
 			const api = client(creds);
