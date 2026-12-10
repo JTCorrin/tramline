@@ -46,8 +46,10 @@ Installs deployed by the old Forgejo workflow (`.forgejo/workflows/deploy.yml`, 
    cd /opt/tramline
    curl -fsSLO https://github.com/JTCorrin/tramline/releases/latest/download/docker-compose.yml
    ```
-3. Check `.env` doesn't set `TRAMLINE_IMAGE` or `TRAMLINE_AGENT_IMAGE` (the deploy only ever set them for its own run), then start the release:
+3. Comment out `TRAMLINE_IMAGE` and `TRAMLINE_AGENT_IMAGE` in `.env` if it sets them (Forgejo installs often set them to `tramline:latest`, an image only the deploy built, which no registry has), then start the release:
    ```sh
+   cp .env .env.before-releases
+   sed -i -E 's/^(TRAMLINE_(AGENT_)?IMAGE=)/# \1/' .env
    docker compose pull && docker compose up -d
    ```
    Compose recreates both containers on the release's images. The data volume, and with it the database and the `local` node's identity, is the same one: it's named after the directory.
