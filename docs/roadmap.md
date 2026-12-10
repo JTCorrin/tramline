@@ -444,7 +444,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 - **Audit log:** every change through the API (any non-GET), by a person or a token, is recorded with the route, its parameters and the result. Owners and admins read it in Settings; events are kept for 90 days.
 - **`packages/mcp`:** an MCP server (SDK 1.32.1) built only on `packages/client`, so an agent can do exactly what its token allows and never touches the database.
   - **Transports:** stdio (`TRAMLINE_URL=… TRAMLINE_TOKEN=… pnpm --filter @tramline/mcp start`), and stateless Streamable HTTP served by Tramline at `/mcp` with the token as a bearer.
-  - **Tools:** `list_projects`, `list_environments`, `create_environment` (with `copyFrom`), `get_canvas`, `create_service` (image, repo or database), `update_service_config`, `set_variables`, `get_staged_changes`, `deploy`, `discard_changes`, `list_deployments` (scans summarised), `get_deployment` (with scan findings) and `get_deployment_logs`.
+  - **Tools:** `list_projects`, `list_environments`, `create_environment` (with `copyFrom`), `get_canvas`, `create_service` (image, repo or database), `update_service_config`, `set_variables`, `get_staged_changes`, `deploy`, `discard_changes`, `list_deployments` (scans summarised), `get_deployment` (with scan findings), `get_deployment_logs` and `get_bucket`; `create_service` makes self-hosted buckets, and `delete_service` takes a bucket's name to delete one with objects in it.
     - **Added since:**
       - `get_service_config`: a service's full config, applied and effective, so an agent reads before it patches.
       - `list_variables`: sealed values shown as `[sealed]`, with how to reference them and the variables Tramline provides, such as `TRAMLINE_PRIVATE_DOMAIN`.
