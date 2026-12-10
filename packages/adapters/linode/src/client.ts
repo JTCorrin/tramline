@@ -106,7 +106,7 @@ function explain(status: number, reason: string) {
 		return 'Linode rejected the personal access token. Check you copied all of it, and that it hasn’t expired or been revoked.';
 	}
 	if (status === 403) {
-		return `Linode refused: ${reason}. The token needs Read/Write for Linodes and Firewalls: create one under My Profile → API Tokens.`;
+		return `Linode refused: ${reason}. The token needs Read/Write for Linodes and Firewalls (and Object Storage, for buckets): create one under My Profile → API Tokens.`;
 	}
 	if (status === 429) {
 		return 'Linode’s rate limit was reached. Wait a minute, then try again.';

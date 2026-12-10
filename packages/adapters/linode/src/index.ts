@@ -12,6 +12,7 @@ import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { LinodeClient, LinodeError, type ClientOptions } from './client';
+import { linodeStorage } from './storage';
 
 /**
  * Linode (Akamai Cloud): one Linode per node, from Ubuntu 24.04, with
@@ -54,7 +55,7 @@ const credentials = z.object({
 		.meta({
 			title: 'Personal access token',
 			description:
-				'From My Profile → API Tokens, with Read/Write for Linodes and Firewalls. Tramline keeps it encrypted.',
+				'From My Profile → API Tokens, with Read/Write for Linodes and Firewalls (and Object Storage, for buckets). Tramline keeps it encrypted.',
 			secret: true
 		})
 });
@@ -254,7 +255,7 @@ const priceIn = (
 const numberOrNull = (value: unknown) =>
 	typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 
-export function linodeAdapter(options: ClientOptions = {}) {
+export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}) {
 	const client = (creds: LinodeCredentials) => new LinodeClient(creds.token, options);
 	const notFound = (error: unknown) => error instanceof LinodeError && error.status === 404;
 
@@ -389,6 +390,8 @@ export function linodeAdapter(options: ClientOptions = {}) {
 				.map((r) => ({ id: r.id, name: `${r.id} (${r.label})` }))
 				.sort((a, b) => a.id.localeCompare(b.id));
 		},
+
+		storage: linodeStorage<LinodeCredentials>({ client, fetch: options.fetch, now: options.now }),
 
 		async listOffers(creds, regionId): Promise<Offer[]> {
 			const api = client(creds);
