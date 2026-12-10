@@ -301,6 +301,9 @@ importers:
 
   packages/adapters/digitalocean:
     dependencies:
+      '@tramline/adapter-aws':
+        specifier: workspace:*
+        version: link:../aws
       '@tramline/adapter-sdk':
         specifier: workspace:*
         version: link:../../adapter-sdk

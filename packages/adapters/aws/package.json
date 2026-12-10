@@ -6,7 +6,9 @@
 	"description": "Creates AWS EC2 instances that enroll themselves",
 	"exports": {
 		".": "./src/index.ts",
-		"./sigv4": "./src/sigv4.ts"
+		"./sigv4": "./src/sigv4.ts",
+		"./s3": "./src/s3.ts",
+		"./testing/fake-s3": "./src/testing/fake-s3.ts"
 	},
 	"scripts": {
 		"check": "tsc --noEmit",

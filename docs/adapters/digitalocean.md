@@ -10,16 +10,17 @@ In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **AP
 
 For its scopes, choose **Full Access**, or **Custom Scopes** with exactly these:
 
-| Resource | Scopes               | Why                                                                  |
-| -------- | -------------------- | -------------------------------------------------------------------- |
-| droplet  | create, read, delete | the nodes                                                            |
-| firewall | create, read, update | `tramline-mesh` and `tramline-edge`, and adding Droplets to the edge |
-| ssh_key  | create, read         | the throwaway key, so no root password is emailed                    |
-| tag      | create, read         | the `tramline` tag that marks Tramline's Droplets                    |
-| image    | read                 | the Ubuntu image                                                     |
-| actions  | read                 | waiting for a Droplet to be created                                  |
-| regions  | read                 | regions                                                              |
-| sizes    | read                 | sizes and their prices                                               |
+| Resource   | Scopes               | Why                                                                  |
+| ---------- | -------------------- | -------------------------------------------------------------------- |
+| droplet    | create, read, delete | the nodes                                                            |
+| firewall   | create, read, update | `tramline-mesh` and `tramline-edge`, and adding Droplets to the edge |
+| ssh_key    | create, read         | the throwaway key, so no root password is emailed                    |
+| tag        | create, read         | the `tramline` tag that marks Tramline's Droplets                    |
+| image      | read                 | the Ubuntu image                                                     |
+| actions    | read                 | waiting for a Droplet to be created                                  |
+| regions    | read                 | regions                                                              |
+| sizes      | read                 | sizes and their prices                                               |
+| spaces_key | create, read, delete | only for [buckets](#buckets-optional): a key per service             |
 
 Copy the token (it starts with `dop_v1_`): it is shown once. Enter it under Nodes → Compute accounts → DigitalOcean. Tramline stores it encrypted and never shows it again. Testing the account checks the token with a read; whether it can write only shows when the first Droplet is created.
 
@@ -28,6 +29,24 @@ A token works for the team it was made in. Tramline only touches Droplets with i
 - **Limits:** new accounts can only run a few Droplets at once. DigitalOcean raises the limit on request.
 - **Prices:** offers show each size's hourly price, or its monthly price spread over 730 hours when that's lower. Droplets are billed by the second up to a monthly cap, so one that runs all month costs the monthly price. Sizes without a cap (the `s5-` ones) cost their hourly price.
 - **Traffic:** each size includes some transfer out a month (its `transfer`, in TB; DigitalOcean shows 1 TB as 1,000 GiB, which Tramline counts as 1,000 GB). Past that, it's $0.01 per GiB, which Tramline counts as $0.01 per GB. DigitalOcean pools transfer across all of an account's Droplets, so the per-machine allowance in price comparisons is conservative: a node that sends a lot can use what quieter Droplets don't.
+
+## Buckets (optional)
+
+A DigitalOcean account can also hold buckets in Spaces, DigitalOcean's S3-compatible object storage: pick it under **Where it lives** when adding a Bucket to a project. Skip this section if you don't want buckets on DigitalOcean.
+
+**What it costs:** Spaces is a subscription that starts with the account's first bucket: at least **$5 a month**, which includes 250 GiB stored across all of the account's buckets and 1 TiB of transfer out, billed even when the buckets are empty. Tramline shows this where you pick the account. The subscription only stops when you cancel it in the control panel; deleting the last bucket doesn't.
+
+1. **A Spaces access key for making buckets.** DigitalOcean's API has no calls for buckets themselves, so Tramline makes, empties, counts and deletes them through Spaces' S3 API. Under **Spaces Object Storage → Access Keys → Create Access Key**, choose **Full Access**, name it e.g. `tramline`, and copy both halves. Enter them as **Spaces access key** and **Spaces secret key** on the compute account. Tramline keeps the secret encrypted.
+2. **The token needs `spaces_key` create, read and delete** (see the table above) to make each service's key. A Full Access token has them.
+
+### What Tramline makes for buckets
+
+- **The bucket:** a Space named `tl-…` in the region you chose, with a private ACL. Spaces encrypts what it stores. Its S3 endpoint is `https://<region>.digitaloceanspaces.com`.
+- **A key per service:** a Spaces access key named after the bucket and the service, with one grant: **read and write on that bucket only**. When the service stops referencing the bucket, Tramline deletes the key; it only deletes a key whose single grant is on that bucket, so the account's own keys are never touched.
+- **Its size:** Tramline lists the bucket every 10 minutes. Spaces has no API for a bucket's size, so past 50,000 objects the count is what it listed: a lower bound.
+- **Deleting it:** Tramline deletes every object and version, then the bucket.
+
+Spaces has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.
 
 ## 2. Reaching Tramline
 
@@ -57,3 +76,5 @@ TRAMLINE_DIGITALOCEAN_TOKEN=… TRAMLINE_DIGITALOCEAN_REGION=nyc3 TRAMLINE_DIGIT
 ```
 
 It creates a Droplet of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls, the tag and the SSH key stay, for the next run.
+
+Adding `TRAMLINE_DIGITALOCEAN_SPACES_KEY`, `TRAMLINE_DIGITALOCEAN_SPACES_SECRET` and optionally `TRAMLINE_DIGITALOCEAN_SPACES_REGION` (default `ams3`) also makes a `tl-conformance-…` Space, issues and revokes two keys, and deletes it again. Note that this starts the Spaces subscription if the account has none.

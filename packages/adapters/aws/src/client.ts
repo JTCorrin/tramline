@@ -1,5 +1,5 @@
 import { AdapterError, ProviderError } from '@tramline/adapter-sdk';
-import { createHash } from 'node:crypto';
+import { s3Request, S3Error } from './s3';
 import { signV4, type AccessKey } from './sigv4';
 import { at, items, parseXml, text, type XmlNode } from './xml';
 
@@ -144,50 +144,27 @@ export class AwsClient {
 		if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
 			throw new AdapterError(`Invalid bucket name: ${bucket}`);
 		}
-		const url = new URL(`https://${bucket}.s3.${region}.amazonaws.com/${query}`);
 		if (!AWS_REGION.test(region)) throw new AdapterError(`Invalid AWS region: ${region}`);
-		const signed = signV4({
-			key: this.key,
-			region,
-			service: 's3',
-			url,
-			body,
-			method,
-			headers: {
-				...headers,
-				...(body ? { 'content-md5': createHash('md5').update(body).digest('base64') } : {}),
-				'x-amz-content-sha256': createHash('sha256').update(body).digest('hex')
-			},
-			now: this.options.now?.() ?? new Date()
-		});
-		let response: Response;
 		try {
-			response = await this.#fetch(url, {
+			return await s3Request({
+				key: this.key,
+				host: `${bucket}.s3.${region}.amazonaws.com`,
+				region,
 				method,
-				headers: signed,
-				body: body || undefined,
-				redirect: 'error',
-				signal: AbortSignal.timeout(60_000)
+				query,
+				body,
+				headers,
+				fetch: this.#fetch,
+				now: this.options.now?.() ?? new Date()
 			});
 		} catch (error) {
-			throw new AdapterError(
-				`Couldn’t reach S3: ${error instanceof Error ? error.message : String(error)}`
+			if (!(error instanceof S3Error)) throw error;
+			throw new AwsError(
+				explain(error.code, error.message.replace(/^S3: /, ''), region),
+				error.status,
+				error.code
 			);
 		}
-		const raw = await response.text();
-		let root: XmlNode | null;
-		try {
-			root = raw.trim() ? (parseXml(raw).children[0] ?? null) : null;
-		} catch {
-			root = null;
-		}
-		if (!response.ok) {
-			const code = root?.name === 'Error' ? text(root, 'Code') : null;
-			const message =
-				(root?.name === 'Error' && text(root, 'Message')) || `HTTP ${response.status}`;
-			throw new AwsError(explain(code, message, region), response.status, code);
-		}
-		return root;
 	}
 
 	/**
