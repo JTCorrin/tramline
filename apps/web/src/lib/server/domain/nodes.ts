@@ -27,7 +27,7 @@ import { notifyNodes } from '../nodes/bus';
 import { meshMembers, routes } from '../nodes/mesh';
 import { heldOn } from '../nodes/gpus';
 import { nodesOf, onNode, reservedOn } from '../nodes/placement';
-import { agentUpdateState, hashToken, nodeStatus } from '../nodes/registry';
+import { agentUpdateState, hashToken, meshEndpointFor, nodeStatus } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
@@ -255,7 +255,18 @@ export async function update(ctx: Ctx, id: string, input: UpdateNode) {
 		...(input.cordoned === true ? { cordoned: true } : {}),
 		...(input.cordoned === false ? { cordoned: false, draining: false } : {}),
 		...(input.edge !== undefined ? { edge: input.edge } : {}),
-		...(input.meshEndpoint !== undefined ? { meshEndpoint: input.meshEndpoint } : {}),
+		// one set here stays; clearing it hands the endpoint back to the agent and the provider
+		...(input.meshEndpoint !== undefined
+			? {
+					meshEndpoint:
+						input.meshEndpoint ??
+						meshEndpointFor(
+							{ ...row, meshEndpoint: null, meshEndpointPinned: false },
+							row.info?.mesh?.endpoint ?? null
+						),
+					meshEndpointPinned: input.meshEndpoint !== null
+				}
+			: {}),
 		...(input.monthlyCost !== undefined ? { monthlyCost: input.monthlyCost } : {})
 	};
 	if (Object.keys(changes).length) {

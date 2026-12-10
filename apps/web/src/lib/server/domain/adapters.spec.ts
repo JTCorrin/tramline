@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listAdapters, registerAdapter } from '../adapters/registry';
 import { adapterAccount, node as nodeTable, nodeMetric } from '../db/schema';
-import { join } from '../nodes/registry';
+import { join, recordHello } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as adapters from './adapters';
 import type { Ctx } from './context';
@@ -30,6 +30,7 @@ registerAdapter({
 	...fake.adapter,
 	createNode: (creds: Creds, spec: NodeSpec) => fake.adapter.createNode(creds, spec),
 	destroyNode: (creds: Creds, id: string) => fake.adapter.destroyNode(creds, id),
+	getNode: (creds: Creds, id: string) => fake.adapter.getNode(creds, id),
 	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
 	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
 		fake.adapter.resizeDisk!(creds, id, sizeGb)
@@ -486,5 +487,89 @@ describe('disks of machines an adapter created', () => {
 			code: 'forbidden'
 		});
 		expect(fake.diskCalls).toEqual([]);
+	});
+});
+
+describe('public addresses of machines an adapter created', () => {
+	const KEY = `${'A'.repeat(42)}=`;
+	/** The hello of an agent enrolled with the address cloud-init found then. */
+	const meshHello = (endpoint: string | null): AgentHello => ({
+		...hello,
+		mesh: { publicKey: KEY, endpoint }
+	});
+	const row = (ctx: Ctx, id: string) =>
+		ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+
+	async function enrolled(ctx: Ctx, account: string) {
+		await provision(ctx, account, 'web-1');
+		const machine = [...fake.machines.values()].at(-1)!;
+		const { nodeId } = join(
+			ctx.db,
+			created.at(-1)!.install.token,
+			meshHello(`${machine.address}:51820`)
+		);
+		return { nodeId, machine };
+	}
+
+	it('follows a new address after a stop and start, though the agent still has the old one', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		const first = `${machine.address}:51820`;
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId)).toMatchObject({ publicAddress: machine.address, meshEndpoint: first });
+
+		// stopped and started: the provider gave it another address
+		machine.address = '203.0.113.77';
+		recordHello(ctx.db, nodeId, meshHello(first));
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId)).toMatchObject({
+			publicAddress: '203.0.113.77',
+			meshEndpoint: '203.0.113.77:51820'
+		});
+		// its agent's next hello still carries the old address, which doesn't win
+		recordHello(ctx.db, nodeId, meshHello(first));
+		expect(row(ctx, nodeId).meshEndpoint).toBe('203.0.113.77:51820');
+	});
+
+	it('keeps an endpoint an admin set, until they clear it', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		await nodes.update(ctx, nodeId, { meshEndpoint: 'web-1.example.test:51820' });
+		machine.address = '203.0.113.78';
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		recordHello(ctx.db, nodeId, meshHello('198.51.100.1:51820'));
+		expect(row(ctx, nodeId).meshEndpoint).toBe('web-1.example.test:51820');
+
+		await nodes.update(ctx, nodeId, { meshEndpoint: null });
+		expect(row(ctx, nodeId)).toMatchObject({
+			meshEndpointPinned: false,
+			meshEndpoint: '203.0.113.78:51820'
+		});
+	});
+
+	it('leaves alone a node behind NAT, one enrolled by hand, and a machine that has gone', async () => {
+		const { ctx, account } = setup();
+		await provision(ctx, account.id, 'nat-1');
+		const natMachine = [...fake.machines.values()].at(-1)!;
+		const nat = join(ctx.db, created.at(-1)!.install.token, meshHello(null)).nodeId;
+		await adapters.refreshPublicAddress(ctx, nat);
+		// the mesh port may be closed: no endpoint is made up for it
+		expect(row(ctx, nat)).toMatchObject({
+			publicAddress: natMachine.address,
+			meshEndpoint: null
+		});
+
+		const byHand = nodes.createJoinToken(ctx, { name: 'home' }, 'http://t.test');
+		const home = join(ctx.db, byHand.token, meshHello('192.0.2.10:51820')).nodeId;
+		await adapters.refreshPublicAddress(ctx, home);
+		expect(row(ctx, home)).toMatchObject({
+			publicAddress: null,
+			meshEndpoint: '192.0.2.10:51820'
+		});
+
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		fake.machines.delete(machine.id);
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId).meshEndpoint).toBe(`${machine.address}:51820`);
 	});
 });
