@@ -8,6 +8,7 @@
 	import NodeStatus from '#lib/components/canvas/node-status.svelte';
 	import ProjectCanvas from '#lib/components/canvas/project-canvas.svelte';
 	import SourceDialog from '#lib/components/canvas/source-dialog.svelte';
+	import BucketDialog, { type StorageAccount } from '#lib/components/canvas/bucket-dialog.svelte';
 	import TemplateDialog from '#lib/components/templates/template-dialog.svelte';
 	import ServicePanel from '#lib/components/service/service-panel.svelte';
 	import VariablesEditor from '#lib/components/service/variables-editor.svelte';
@@ -39,6 +40,8 @@
 	let sharedSuggestions = $state<string[]>([]);
 	let sourceKind = $state<'image' | 'repo'>();
 	let sourcePosition: Position = { x: 0, y: 0 };
+	let bucketAccounts = $state<StorageAccount[]>();
+	let bucketPosition: Position = { x: 0, y: 0 };
 	let deleting = $state<string | null>(null);
 	let templateOpen = $state(false);
 	let templateChosen = $state<string | null>(null);
@@ -77,11 +80,44 @@
 			sourceKind = action.kind;
 			return;
 		}
+		if (action.kind === 'bucket') {
+			addBucket(position).catch(reportError);
+			return;
+		}
 		create({
 			kind: action.kind,
 			engine: action.kind === 'database' ? action.engine : undefined,
 			position
 		}).catch(reportError);
+	}
+
+	/**
+	 * A bucket is self-hosted unless the install has compute accounts that can
+	 * make buckets (only install admins see those): then the dialog asks where.
+	 */
+	async function addBucket(position: Position) {
+		const [accounts, adapters] = await Promise.all([
+			client.adapters.accounts().catch(() => []),
+			client.adapters.getAll().catch(() => [])
+		]);
+		const offered: StorageAccount[] = accounts.flatMap((a) => {
+			const adapter = adapters.find((x) => x.id === a.adapter);
+			return adapter?.storage
+				? [
+						{
+							id: a.id,
+							name: a.name,
+							adapterName: adapter.name,
+							keyScope: adapter.storage.keyScope,
+							encryptedAtRest: adapter.storage.encryptedAtRest,
+							note: adapter.storage.note ?? null
+						}
+					]
+				: [];
+		});
+		if (!offered.length) return create({ kind: 'bucket', position });
+		bucketPosition = position;
+		bucketAccounts = offered;
 	}
 
 	async function move(moves: { id: string; position: Position }[]) {
@@ -172,6 +208,11 @@
 				: `Added ${result.template.name}. Review it, then deploy.`
 		);
 	}}
+/>
+
+<BucketDialog
+	bind:accounts={bucketAccounts}
+	oncreate={(storage) => create({ kind: 'bucket', storage, position: bucketPosition })}
 />
 
 <SourceDialog

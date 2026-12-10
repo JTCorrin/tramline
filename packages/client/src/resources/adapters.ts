@@ -25,6 +25,9 @@ export const adapters = (http: Http) => ({
 	/** "Test connection". */
 	test: (id: string) => http.post<{ ok: true }>(`/adapter-accounts/${seg(id)}/test`),
 	regions: (id: string) => http.get<AdapterRegion[]>(`/adapter-accounts/${seg(id)}/regions`),
+	/** Regions the account's object storage can make buckets in. */
+	storageRegions: (id: string) =>
+		http.get<AdapterRegion[]>(`/adapter-accounts/${seg(id)}/storage-regions`),
 	offers: (id: string, region: string) =>
 		http.get<AdapterOffer[]>(`/adapter-accounts/${seg(id)}/regions/${seg(region)}/offers`),
 	/** Creates a machine with an account; it appears as a node once it enrolls. */

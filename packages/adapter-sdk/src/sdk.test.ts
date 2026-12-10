@@ -4,6 +4,7 @@ import {
 	AdapterError,
 	cloudInit,
 	conformance,
+	storageConformance,
 	credentialFields,
 	defineAdapter,
 	fakeAdapter,
@@ -259,5 +260,53 @@ describe('cloud-init', () => {
 		// the guest agent comes after Docker and before enrolling
 		expect(data.indexOf('qemu-guest-agent')).toBeGreaterThan(data.indexOf('docker.io'));
 		expect(data.indexOf('qemu-guest-agent')).toBeLessThan(data.indexOf('/install.sh'));
+	});
+});
+
+describe('the storage conformance suite', () => {
+	it("passes the fake adapter's storage, leaving nothing behind", async () => {
+		const { adapter, buckets, keys, storageCalls } = fakeAdapter();
+		const steps = await storageConformance(adapter, { credentials: good });
+		expect(steps).toEqual([
+			'storage regions and endpoint',
+			'createBucket',
+			'issueKey',
+			'usage',
+			'revokeKey',
+			'emptyBucket and deleteBucket'
+		]);
+		expect(buckets.size).toBe(0);
+		expect(keys.size).toBe(0);
+		expect(storageCalls[0]).toMatch(/^create tl-conformance-/);
+	});
+
+	it('uses the key when asked, on a second bucket too', async () => {
+		const { adapter, buckets } = fakeAdapter();
+		const seen: string[] = [];
+		const steps = await storageConformance(adapter, {
+			credentials: good,
+			bucket: 'tl-conformance-fixed',
+			useKey: async ({ endpoint, bucket, otherBucket, key }) => {
+				seen.push(endpoint, bucket.name, otherBucket.name, key.accessKeyId);
+			}
+		});
+		expect(steps).toContain('the key reads and writes its bucket, and only it');
+		expect(seen).toEqual([
+			'https://fake-1.storage.fake.invalid',
+			'tl-conformance-fixed',
+			'tl-conformance-fixed-x',
+			'FAKEKEY000001'
+		]);
+		expect(buckets.size).toBe(0);
+	});
+
+	it('fails an adapter without storage, or a region it lacks', async () => {
+		const { adapter } = fakeAdapter();
+		await expect(
+			storageConformance({ ...adapter, storage: undefined }, { credentials: good })
+		).rejects.toThrow('fake has no storage');
+		await expect(
+			storageConformance(adapter, { credentials: good, region: 'mars-1' })
+		).rejects.toThrow("mars-1 isn't one of the storage regions");
 	});
 });

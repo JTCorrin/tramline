@@ -149,6 +149,19 @@ describe('adapter accounts', () => {
 			vramGb: 24
 		});
 	});
+	it("lists where an account's storage can make buckets, for install admins", async () => {
+		const { ctx, account } = setup();
+		expect(await adapters.storageRegions(ctx, account.id)).toEqual([
+			{ id: 'fake-1', name: 'Fake Region 1' }
+		]);
+		const member = seedCtx(ctx.db);
+		await expect(adapters.storageRegions(member, account.id)).rejects.toThrow(/install's admins/);
+		expect(listAdapters().find((a) => a.id === 'fake')?.storage).toEqual({
+			keyScope: 'service',
+			encryptedAtRest: true,
+			note: null
+		});
+	});
 });
 
 describe('provisioning a node', () => {

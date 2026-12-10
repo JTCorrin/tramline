@@ -42,7 +42,11 @@ export function listAdapters(): AdapterInfo[] {
 		capabilities: adapter.capabilities,
 		fields: credentialFields(adapter.credentials),
 		storage: adapter.storage
-			? { keyScope: adapter.storage.keyScope, encryptedAtRest: adapter.storage.encryptedAtRest }
+			? {
+					keyScope: adapter.storage.keyScope,
+					encryptedAtRest: adapter.storage.encryptedAtRest,
+					note: adapter.storage.note ?? null
+				}
 			: null
 	}));
 }

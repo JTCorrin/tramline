@@ -249,6 +249,16 @@ export async function regions(ctx: Ctx, id: string): Promise<AdapterRegion[]> {
 	return call(row, () => adapter.listRegions(creds));
 }
 
+/** Regions an account's object storage can make buckets in. */
+export async function storageRegions(ctx: Ctx, id: string): Promise<AdapterRegion[]> {
+	requireInstallAdmin(ctx, 'put buckets on a compute account');
+	const row = requireAccount(ctx, id);
+	const { adapter, creds } = connect(ctx, row);
+	if (!adapter.storage) throw new AppError('validation_failed', `${row.name} can't make buckets`);
+	const storage = adapter.storage;
+	return call(row, () => storage.listRegions(creds));
+}
+
 export async function offers(ctx: Ctx, id: string, region: string): Promise<AdapterOffer[]> {
 	requireInstallAdmin(ctx, 'add nodes');
 	const row = requireAccount(ctx, id);

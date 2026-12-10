@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { cloudInit } from './cloud-init';
-import { Offer, ProviderNode, Region, type ComputeAdapter, type NodeSpec } from './contract';
+import {
+	Offer,
+	ProviderNode,
+	Region,
+	type ComputeAdapter,
+	type NodeSpec,
+	type StorageBucket,
+	type StorageKey
+} from './contract';
 
 /**
  * The checks every adapter passes: credentials, regions and offers, then a
@@ -171,5 +179,111 @@ export async function conformance<Creds>(
 		}
 		step('no orphans');
 	}
+	return steps;
+}
+
+export interface StorageConformanceOptions<Creds> {
+	credentials: Creds;
+	/** Defaults to the first region storage offers. */
+	region?: string;
+	/** Defaults to a fresh `tl-conformance-…` name. */
+	bucket?: string;
+	/**
+	 * Checks the key against the real provider, e.g. writes and reads an
+	 * object with it at `endpoint`, and that it can't reach `otherBucket`.
+	 * Skipped when absent (a fake provider has no S3 API).
+	 */
+	useKey?: (input: {
+		endpoint: string;
+		bucket: StorageBucket;
+		otherBucket: StorageBucket;
+		key: StorageKey;
+	}) => Promise<void>;
+}
+
+const StorageKeySchema = z.object({
+	id: z.string().min(1),
+	accessKeyId: z.string().min(1),
+	secretAccessKey: z.string().min(1)
+});
+
+/**
+ * The checks every adapter's object storage passes: regions, a bucket and
+ * two keys through their whole life, every call repeated where the control
+ * plane may retry it, and nothing left behind.
+ */
+export async function storageConformance<Creds>(
+	adapter: ComputeAdapter<Creds>,
+	options: StorageConformanceOptions<Creds>
+): Promise<string[]> {
+	const steps: string[] = [];
+	const step = (name: string) => steps.push(name);
+	const storage = adapter.storage;
+	expect(storage, `${adapter.meta.id} has no storage`);
+	const creds = parse(adapter.credentials, options.credentials, 'The credentials');
+
+	const regions = parse(z.array(Region), await storage.listRegions(creds), 'storage.listRegions');
+	expect(regions.length > 0, 'storage.listRegions returned no regions');
+	const region = options.region ?? regions[0]!.id;
+	expect(
+		regions.some((r) => r.id === region),
+		`${region} isn't one of the storage regions`
+	);
+	const endpoint = storage.endpoint(region);
+	expect(/^https:\/\//.test(endpoint), `storage.endpoint gave ${endpoint}, not an https:// URL`);
+	step('storage regions and endpoint');
+
+	const name = options.bucket ?? `tl-conformance-${random()}`;
+	const bucket: StorageBucket = { name, region };
+	const otherBucket: StorageBucket = { name: `${name}-x`, region };
+	await storage.createBucket(creds, bucket);
+	try {
+		// made again: the job that made it may have failed after the provider did
+		await storage.createBucket(creds, bucket);
+		step('createBucket');
+
+		const key = parse(
+			StorageKeySchema,
+			await storage.issueKey(creds, bucket, 'tramline-conformance-a'),
+			'issueKey'
+		);
+		const second = parse(
+			StorageKeySchema,
+			await storage.issueKey(creds, bucket, 'tramline-conformance-b'),
+			'issueKey'
+		);
+		expect(key.accessKeyId !== second.accessKeyId, 'two services were given the same access key');
+		step('issueKey');
+
+		if (options.useKey) {
+			await storage.createBucket(creds, otherBucket);
+			try {
+				await options.useKey({ endpoint, bucket, otherBucket, key });
+			} finally {
+				await storage.emptyBucket(creds, otherBucket);
+				await storage.deleteBucket(creds, otherBucket);
+			}
+			step('the key reads and writes its bucket, and only it');
+		}
+
+		const usage = await storage.usage(creds, bucket);
+		expect(
+			Number.isInteger(usage.objects) && usage.objects >= 0 && usage.bytes >= 0,
+			`usage gave ${JSON.stringify(usage)}`
+		);
+		step('usage');
+
+		for (const made of [key, second]) {
+			await storage.revokeKey(creds, bucket, made.id);
+			// revoked again: the control plane retries
+			await storage.revokeKey(creds, bucket, made.id);
+		}
+		step('revokeKey');
+	} finally {
+		await storage.emptyBucket(creds, bucket);
+		await storage.deleteBucket(creds, bucket);
+	}
+	await storage.deleteBucket(creds, bucket);
+	step('emptyBucket and deleteBucket');
 	return steps;
 }

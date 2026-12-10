@@ -158,6 +158,11 @@ export interface StorageCapability<Creds = unknown> {
 	keyScope: KeyScope;
 	/** The provider encrypts stored objects. */
 	encryptedAtRest: boolean;
+	/**
+	 * Something a person should know before putting a bucket here, shown when
+	 * they choose where it lives, e.g. a minimum monthly charge.
+	 */
+	note?: string;
 	/** Regions buckets can be made in. */
 	listRegions(creds: Creds): Promise<Region[]>;
 	/** The S3 endpoint for a region, e.g. `https://s3.eu-west-1.amazonaws.com`. Pure: no API call. */

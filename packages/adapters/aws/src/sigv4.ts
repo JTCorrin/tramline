@@ -1,10 +1,10 @@
 import { createHash, createHmac } from 'node:crypto';
 
 /**
- * AWS Signature Version 4, headers form, for requests with no query string:
- * all the EC2 adapter and the Lightsail adapter need. Every header given is
- * signed, along with host and the date. Exported as
- * `@tramline/adapter-aws/sigv4` so other AWS adapters sign the same way.
+ * AWS Signature Version 4, headers form. Every header given is signed, along
+ * with host and the date, and so is the URL's query string (S3's `?versions`,
+ * `?list-type=2&…`). Exported as `@tramline/adapter-aws/sigv4` so other AWS
+ * adapters sign the same way.
  */
 
 export interface AccessKey {
@@ -29,6 +29,21 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 const hmac = (key: string | Buffer, value: string) =>
 	createHmac('sha256', key).update(value).digest();
 
+/** RFC 3986 encoding, as SigV4 wants it. */
+const encode = (value: string) =>
+	encodeURIComponent(value).replace(
+		/[!'()*]/g,
+		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+	);
+
+/** The query string, its parameters encoded and sorted, as SigV4 signs it. */
+export function canonicalQuery(url: URL) {
+	return [...url.searchParams]
+		.map(([name, value]) => `${encode(name)}=${encode(value)}`)
+		.sort()
+		.join('&');
+}
+
 /** `20150830T123600Z`, the form SigV4 dates take. */
 export const amzDate = (now: Date) =>
 	now
@@ -50,7 +65,7 @@ export function signV4(input: SignInput): Record<string, string> {
 	const canonical = [
 		input.method ?? 'POST',
 		url.pathname,
-		'',
+		canonicalQuery(url),
 		...signed.map((name) => `${name}:${headers[name]}`),
 		'',
 		signed.join(';'),
