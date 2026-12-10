@@ -6,6 +6,7 @@ import {
 	DATABASE_ENGINES,
 	EntityId,
 	ServiceConfigPatch,
+	type ScanResult,
 	Template,
 	VariableKey
 } from '@tramline/contracts';
@@ -92,6 +93,12 @@ function requireEntityId(value: string | string[] | undefined, label: string): s
  * an agent can do exactly what its API token allows and nothing more: a
  * token without the `deploy` scope can only stage changes.
  */
+/** A scan without its findings, which can run to hundreds of lines per deployment. */
+const scanSummary = ({ findings, ...summary }: ScanResult) => ({
+	...summary,
+	findings: findings.length
+});
+
 export function createTramlineServer(client: TramlineClient, version = '0.1.0') {
 	const server = new McpServer({ name: SERVER_NAME, version }, { instructions: INSTRUCTIONS });
 	const readOnly = { readOnlyHint: true, openWorldHint: false };
@@ -422,7 +429,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'add_domain',
 		{
 			description:
-				"Add a custom domain (e.g. app.example.com) to a service in an environment. It applies at once, not on deploy, but serves no traffic until a TXT record proves it's the user's: the result lists the DNS records to create; then call verify_domain. route tunnel serves it through the install's Cloudflare tunnel, which creates the CNAME itself.",
+				"Add a custom domain (e.g. app.example.com) to a service in an environment. It applies at once, not on deploy, but serves no traffic until a TXT record proves it's the user's: the result lists the DNS records to create; then call verify_domain. route tunnel serves it through the install's Cloudflare tunnel, which creates the CNAME itself, but only an install admin signed in to Tramline can choose it: API tokens are refused, since the tunnel is the install's, not one organization's. Use route direct, or ask an install admin to add it on the service's Networking settings.",
 			inputSchema: {
 				serviceId: EntityId,
 				environmentId: EntityId,
@@ -472,11 +479,28 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'list_deployments',
 		{
 			description:
-				"A service's deployments in an environment, newest first, with status and message.",
+				"A service's deployments in an environment, newest first, with status and message. Each vulnerability scan is summarised (outcome and counts per severity); get_deployment has its findings.",
 			inputSchema: { serviceId: EntityId, environmentId: EntityId },
 			annotations: readOnly
 		},
-		(query) => run(() => client.deployments.getAll(query))
+		(query) =>
+			run(async () =>
+				(await client.deployments.getAll(query)).map((d) => ({
+					...d,
+					scan: d.scan && scanSummary(d.scan)
+				}))
+			)
+	);
+
+	server.registerTool(
+		'get_deployment',
+		{
+			description:
+				'One deployment in full: its status, commit, image, and its vulnerability scan with the most severe findings (package, version, fixed version).',
+			inputSchema: { deploymentId: EntityId },
+			annotations: readOnly
+		},
+		({ deploymentId }) => run(() => client.deployments.get(deploymentId))
 	);
 
 	server.registerTool(
