@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { EntityId } from './ids';
+import { BucketStorage } from './buckets';
 import { ScanMode } from './scan';
 
-export const SERVICE_KINDS = ['image', 'repo', 'database', 'empty'] as const;
+export const SERVICE_KINDS = ['image', 'repo', 'database', 'bucket', 'empty'] as const;
 export type ServiceKind = (typeof SERVICE_KINDS)[number];
 
 export const DATABASE_ENGINES = ['postgres', 'mysql', 'redis', 'mongo'] as const;
@@ -427,6 +428,11 @@ export const CreateService = z
 		source: ServiceSource.optional(),
 		/** Required when kind is `database`. */
 		engine: z.enum(DATABASE_ENGINES).optional(),
+		/**
+		 * For a `bucket`: the compute account whose object storage it lives on,
+		 * for good. Absent: self-hosted, on a node.
+		 */
+		storage: BucketStorage.optional(),
 		position: Position.optional()
 	})
 	.strict();

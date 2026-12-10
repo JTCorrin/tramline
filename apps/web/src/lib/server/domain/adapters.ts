@@ -20,7 +20,16 @@ import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
 import { getAdapter } from '../adapters/registry';
 import type { DbOrTx } from '../db/client';
-import { adapterAccount, joinToken, node, nodePool, type OfferGpu } from '../db/schema';
+import {
+	adapterAccount,
+	bucket,
+	bucketStorage,
+	joinToken,
+	node,
+	nodePool,
+	service,
+	type OfferGpu
+} from '../db/schema';
 import { newId } from '../ids';
 import { hashToken } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
@@ -159,6 +168,29 @@ export function removeAccount(ctx: Ctx, id: string) {
 		throw new AppError(
 			'conflict',
 			`The node pool ${pool.name} uses ${row.name}. Remove the pool first.`
+		);
+	}
+	const buckets = ctx.db
+		.select({ name: service.name })
+		.from(bucketStorage)
+		.innerJoin(service, eq(service.id, bucketStorage.serviceId))
+		.where(eq(bucketStorage.accountId, id))
+		.all();
+	if (buckets.length) {
+		throw new AppError(
+			'conflict',
+			`${row.name} holds the bucket${buckets.length === 1 ? '' : 's'} ${buckets.map((b) => b.name).join(', ')}. Delete ${buckets.length === 1 ? 'it' : 'them'} first.`
+		);
+	}
+	const leftover = ctx.db
+		.select({ id: bucket.id })
+		.from(bucket)
+		.where(eq(bucket.accountId, id))
+		.get();
+	if (leftover) {
+		throw new AppError(
+			'conflict',
+			`${row.name} is still deleting buckets. Try again once they're gone.`
 		);
 	}
 	const used = usage(ctx.db, id);

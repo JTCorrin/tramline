@@ -24,6 +24,7 @@ import { onNode, replicaNode } from './placement';
 import { recordVolumes } from './volumes';
 import { recordJobReports } from '../domain/backups';
 import { recordReport as recordControlPlaneUpdate } from '../updates';
+import { recordBucketReports } from '../domain/buckets/lifecycle';
 
 /** A node counts as online if its agent reported within this window. */
 export const ONLINE_WINDOW_MS = 30_000;
@@ -283,6 +284,8 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 			})
 			.where(eq(node.id, nodeId))
 			.run();
+		// self-hosted buckets: which keys Garage has, and what it holds
+		if (report.buckets) recordBucketReports(tx, nodeId, report.buckets);
 		if (report.agentUpdate) recordAgentUpdate(tx, nodeId, report.agentUpdate);
 		if (report.controlPlaneUpdate) recordControlPlaneUpdate(tx, nodeId, report.controlPlaneUpdate);
 		// what its service containers tried, counted by the minute; only for its own deployments

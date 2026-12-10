@@ -1,5 +1,6 @@
 import { parseReferences, replaceReferences, type VariableReference } from '@tramline/contracts';
 import { AppError } from '../api/errors';
+import { isBucketKeyVariable, keyMarker } from './buckets/names';
 
 export interface ResolveService {
 	id: string;
@@ -7,6 +8,11 @@ export interface ResolveService {
 	variables: Record<string, string>;
 	/** Values Tramline provides, e.g. TRAMLINE_PRIVATE_DOMAIN. Never contain references. */
 	builtins: Record<string, string>;
+	/**
+	 * A bucket's variables (`S3_ENDPOINT`, `S3_BUCKET`…), for services that
+	 * reference it, which also get keys of their own; only for a bucket.
+	 */
+	bucket?: Record<string, string>;
 }
 
 export interface ResolveInput {
@@ -46,7 +52,21 @@ export function resolveVariables(input: ResolveInput): ResolveResult {
 	function raw(scope: string, key: string): string | undefined {
 		if (scope === 'shared') return input.shared[key];
 		const service = byName.get(scope);
-		return service?.variables[key] ?? service?.builtins[key];
+		return service?.variables[key] ?? service?.builtins[key] ?? service?.bucket?.[key];
+	}
+
+	/**
+	 * A service's own key to a bucket it references: a stand-in, the same for
+	 * every deploy, that the key replaces when its container is sent to its
+	 * node. Only a service's own variables get one: shared variables have no
+	 * service to make the key for.
+	 */
+	function bucketKey(target: string, key: string, scope: string) {
+		if (!isBucketKeyVariable(key) || scope === 'shared' || target === scope) return undefined;
+		const bucket = byName.get(target);
+		const consumer = byName.get(scope);
+		if (!bucket?.bucket || !consumer) return undefined;
+		return keyMarker(bucket.id, consumer.id, key);
 	}
 
 	function resolve(scope: string, key: string, origin: ResolveService): string | undefined {
@@ -66,6 +86,12 @@ export function resolveVariables(input: ResolveInput): ResolveResult {
 		if (sealed.has(id)) tainted.add(id);
 		const resolved = replaceReferences(value, (ref) => {
 			const target = ref.namespace ?? scope;
+			const marker = bucketKey(target, ref.key, scope);
+			if (marker) {
+				// a key is a secret, wherever it's copied
+				tainted.add(id);
+				return marker;
+			}
 			const result = resolve(target, ref.key, origin);
 			if (result === undefined) {
 				missing.push({ serviceId: origin.id, key, reference: label(ref) });

@@ -4,7 +4,8 @@ import {
 	defineAdapter,
 	type NodeSpec,
 	type Offer,
-	type ProviderNode
+	type ProviderNode,
+	type StorageKey
 } from './contract';
 
 /** The token the fake adapter accepts. */
@@ -21,7 +22,9 @@ const credentials = z.object({
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
  * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
  * `resizeDisk` call; machines start with 40 GB disks (`disks`). `extraOffers`
- * are sizes it offers in fake-1 besides Small and GPU.
+ * are sizes it offers in fake-1 besides Small and GPU. Its object storage
+ * keeps `buckets` (whose `objects` tests can set) and `keys`, each limited to
+ * one bucket; `storageCalls` lists every storage call, in order.
  */
 export function fakeAdapter(
 	options: {
@@ -34,6 +37,9 @@ export function fakeAdapter(
 	const edgeCalls: { id: string; open: boolean }[] = [];
 	const diskCalls: { id: string; sizeGb: number }[] = [];
 	const disks = new Map<string, number>();
+	const buckets = new Map<string, { region: string; objects: number; bytes: number }>();
+	const keys = new Map<string, StorageKey & { bucket: string }>();
+	const storageCalls: string[] = [];
 	let seq = 0;
 	const check = async (creds: z.infer<typeof credentials>) => {
 		if (creds.apiToken !== FAKE_TOKEN) throw new AdapterError('The API token was rejected');
@@ -149,7 +155,61 @@ export function fakeAdapter(
 				throw new AdapterError(`${id}'s disk is already ${now} GB, and a disk can only grow`);
 			}
 			disks.set(id, sizeGb);
+		},
+		storage: {
+			keyScope: 'service',
+			encryptedAtRest: true,
+			async listRegions(creds) {
+				await check(creds);
+				return [{ id: 'fake-1', name: 'Fake Region 1' }];
+			},
+			endpoint: (region) => `https://${region}.storage.fake.invalid`,
+			async createBucket(creds, bucket) {
+				await check(creds);
+				storageCalls.push(`create ${bucket.name}`);
+				if (!buckets.has(bucket.name)) {
+					buckets.set(bucket.name, { region: bucket.region, objects: 0, bytes: 0 });
+				}
+			},
+			async emptyBucket(creds, bucket) {
+				await check(creds);
+				storageCalls.push(`empty ${bucket.name}`);
+				const found = buckets.get(bucket.name);
+				if (found) Object.assign(found, { objects: 0, bytes: 0 });
+			},
+			async deleteBucket(creds, bucket) {
+				await check(creds);
+				storageCalls.push(`delete ${bucket.name}`);
+				if (buckets.get(bucket.name)?.objects) {
+					throw new AdapterError(`${bucket.name} isn't empty`);
+				}
+				buckets.delete(bucket.name);
+			},
+			async issueKey(creds, bucket, name) {
+				await check(creds);
+				storageCalls.push(`issue ${bucket.name} ${name}`);
+				if (!buckets.has(bucket.name)) throw new AdapterError(`There is no bucket ${bucket.name}`);
+				const n = ++seq;
+				const key = {
+					id: `fake-key-${n}`,
+					accessKeyId: `FAKEKEY${String(n).padStart(6, '0')}`,
+					secretAccessKey: `fake-secret-${n}-${bucket.name}`
+				};
+				keys.set(key.id, { ...key, bucket: bucket.name });
+				return key;
+			},
+			async revokeKey(creds, bucket, keyId) {
+				await check(creds);
+				storageCalls.push(`revoke ${bucket.name} ${keyId}`);
+				keys.delete(keyId);
+			},
+			async usage(creds, bucket) {
+				await check(creds);
+				const found = buckets.get(bucket.name);
+				if (!found) throw new AdapterError(`There is no bucket ${bucket.name}`);
+				return { objects: found.objects, bytes: found.bytes };
+			}
 		}
 	});
-	return { adapter, machines, edges, edgeCalls, diskCalls, disks };
+	return { adapter, machines, edges, edgeCalls, diskCalls, disks, buckets, keys, storageCalls };
 }

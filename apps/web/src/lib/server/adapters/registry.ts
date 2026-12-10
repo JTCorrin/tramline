@@ -40,6 +40,9 @@ export function listAdapters(): AdapterInfo[] {
 	return [...adapters.values()].map((adapter) => ({
 		...adapter.meta,
 		capabilities: adapter.capabilities,
-		fields: credentialFields(adapter.credentials)
+		fields: credentialFields(adapter.credentials),
+		storage: adapter.storage
+			? { keyScope: adapter.storage.keyScope, encryptedAtRest: adapter.storage.encryptedAtRest }
+			: null
 	}));
 }

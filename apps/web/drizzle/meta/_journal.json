@@ -337,6 +337,13 @@
       "when": 1796729522686,
       "tag": "0047_control_plane_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1796850940101,
+      "tag": "0048_buckets",
+      "breakpoints": true
     }
   ]
 }

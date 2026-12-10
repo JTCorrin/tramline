@@ -162,6 +162,7 @@ export function copyDeployment(
 			config,
 			variables: source.variables,
 			sensitiveKeys: source.sensitiveKeys,
+			bucketGrants: source.bucketGrants,
 			image,
 			commit: source.commit,
 			// the same image needs no new scan

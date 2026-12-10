@@ -1,4 +1,5 @@
 import type {
+	BucketInfo,
 	CreateService,
 	Deployment,
 	OpenedService,
@@ -16,6 +17,17 @@ const base = defineResource<Service, CreateService, UpdateService, { projectId: 
 
 export const services = (http: Http) => ({
 	...base(http),
+	/**
+	 * Deletes a service everywhere. A bucket with objects in it needs its name
+	 * as `confirm`, as deleting it deletes them.
+	 */
+	remove: (id: string, options: { confirm?: string } = {}) =>
+		http.delete<void>(
+			`/services/${seg(id)}${options.confirm ? `?confirm=${encodeURIComponent(options.confirm)}` : ''}`
+		),
+	/** A bucket service's bucket in an environment: where it is, its keys, what it holds. */
+	bucket: (id: string, environmentId: string) =>
+		http.get<BucketInfo>(`/services/${seg(id)}/bucket`, { environmentId }),
 	config: (id: string, environmentId: string) =>
 		http.get<ServiceConfigView>(`/services/${seg(id)}/config`, { environmentId }),
 	/** Deploys the service as deployed now, optionally at a commit (for CI). */

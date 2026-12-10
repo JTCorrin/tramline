@@ -1,6 +1,7 @@
 export * from './adapters';
 export * from './agent';
 export * from './backups';
+export * from './buckets';
 export * from './changes';
 export * from './deployments';
 export * from './domains';

@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import type { Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import { deployment } from '../db/schema';
+import { withBucketKeys } from '../domain/buckets/lifecycle';
 import { sealedKeys } from '../domain/variables';
 import { sealVersion } from './seals';
 
@@ -62,7 +63,12 @@ export function redactorFor(db: DbOrTx, secrets: Secrets, deploymentId: string):
 	// included) stays secret; anything sealed since is added
 	const redact = row
 		? createRedactor(
-				JSON.parse(secrets.decrypt(row.variables)) as Record<string, string>,
+				withBucketKeys(
+					db,
+					secrets,
+					row.environmentId,
+					JSON.parse(secrets.decrypt(row.variables)) as Record<string, string>
+				),
 				new Set([...row.sensitiveKeys, ...sealedKeys(db, row.environmentId, row.serviceId)])
 			)
 		: (line: string) => line;

@@ -11,7 +11,7 @@
 	import TemplateDialog from '#lib/components/templates/template-dialog.svelte';
 	import ServicePanel from '#lib/components/service/service-panel.svelte';
 	import VariablesEditor from '#lib/components/service/variables-editor.svelte';
-	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
+	import DeleteServiceDialog from '#lib/components/service/delete-service-dialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Sheet from '#lib/components/ui/sheet/index.js';
 	import { reportError } from '#lib/forms.js';
@@ -92,9 +92,9 @@
 		}
 	}
 
-	async function remove(serviceId: string) {
+	async function remove(serviceId: string, confirm: string | null) {
 		try {
-			await client.services.remove(serviceId);
+			await client.services.remove(serviceId, confirm ? { confirm } : {});
 			if (workspace.selectedServiceId === serviceId) select(null);
 			await workspace.refresh();
 		} catch (error) {
@@ -201,26 +201,12 @@
 	</Sheet.Content>
 </Sheet.Root>
 
-<AlertDialog.Root bind:open={() => deleting !== null, (open) => !open && (deleting = null)}>
-	<AlertDialog.Content>
-		<AlertDialog.Header>
-			<AlertDialog.Title>Delete {deletingService?.name}?</AlertDialog.Title>
-			<AlertDialog.Description>
-				This removes it from every environment immediately. It cannot be undone.
-			</AlertDialog.Description>
-		</AlertDialog.Header>
-		<AlertDialog.Footer>
-			<AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-			<AlertDialog.Action
-				variant="destructive"
-				onclick={() => {
-					const id = deleting!;
-					deleting = null;
-					remove(id);
-				}}
-			>
-				Delete service
-			</AlertDialog.Action>
-		</AlertDialog.Footer>
-	</AlertDialog.Content>
-</AlertDialog.Root>
+<DeleteServiceDialog
+	bind:open={() => deleting !== null, (open) => !open && (deleting = null)}
+	service={deletingService}
+	ondelete={(confirm) => {
+		const id = deleting!;
+		deleting = null;
+		remove(id, confirm);
+	}}
+/>

@@ -15,6 +15,7 @@ import { systemLog } from '../nodes/logs';
 import type { PlatformSettings } from '../settings';
 import { toDto } from './deployments';
 import { publicHosts } from './public-host';
+import { bucketVariables, grantsIn } from './buckets/lifecycle';
 import { builtinVariables, resolveVariables } from './resolve';
 import { loadEnvironmentState } from './state';
 import { sealedIds } from './variables';
@@ -150,7 +151,8 @@ export function deployCommit(
 					config.networking.port,
 					custom.current.get(svc.service.id) ?? svc.domain,
 					config.volume?.mountPath ?? null
-				)
+				),
+				bucket: bucketVariables(db, svc.service, env)
 			};
 		})
 	});
@@ -164,6 +166,7 @@ export function deployCommit(
 			status: 'queued',
 			config: svc.applied!,
 			variables: secrets.encrypt(JSON.stringify(variables.get(target.serviceId) ?? {})),
+			bucketGrants: grantsIn(variables.get(target.serviceId) ?? {}),
 			sensitiveKeys: [...(sensitive.get(target.serviceId) ?? [])],
 			commit,
 			createdBy

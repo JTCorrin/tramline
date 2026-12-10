@@ -3,6 +3,7 @@
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
 	import type { Workspace } from '#lib/resources/workspace.svelte.js';
 	import BoxIcon from '@lucide/svelte/icons/box';
+	import ArchiveIcon from '@lucide/svelte/icons/archive';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import GitBranchIcon from '@lucide/svelte/icons/git-branch';
 	import PanelRightOpenIcon from '@lucide/svelte/icons/panel-right-open';
@@ -137,6 +138,9 @@
 					{/each}
 				</ContextMenu.SubContent>
 			</ContextMenu.Sub>
+			<ContextMenu.Item onSelect={() => add({ kind: 'bucket' })}>
+				<ArchiveIcon /> Bucket
+			</ContextMenu.Item>
 			<ContextMenu.Item onSelect={() => add({ kind: 'empty' })}>
 				<SquareDashedIcon /> Empty Service
 			</ContextMenu.Item>

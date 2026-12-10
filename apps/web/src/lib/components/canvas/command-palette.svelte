@@ -1,6 +1,7 @@
 <script lang="ts">
 	import * as Command from '#lib/components/ui/command/index.js';
 	import type { Workspace } from '#lib/resources/workspace.svelte.js';
+	import ArchiveIcon from '@lucide/svelte/icons/archive';
 	import BoxIcon from '@lucide/svelte/icons/box';
 	import DatabaseIcon from '@lucide/svelte/icons/database';
 	import GitBranchIcon from '@lucide/svelte/icons/git-branch';
@@ -74,6 +75,12 @@
 					{db.label}
 				</Command.Item>
 			{/each}
+			<Command.Item
+				value="bucket object storage s3"
+				onSelect={() => run(() => onadd({ kind: 'bucket' }))}
+			>
+				<ArchiveIcon /> Bucket
+			</Command.Item>
 			<Command.Item onSelect={() => run(() => onadd({ kind: 'empty' }))}>
 				<SquareDashedIcon /> Empty Service
 			</Command.Item>

@@ -11,6 +11,7 @@
 	import type { CanvasService, ServiceConfigPatch, ServiceConfigView } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
 	import BackupsPanel from './backups-panel.svelte';
+	import BucketPanel from './bucket-panel.svelte';
 	import CustomDomains from './custom-domains.svelte';
 	import DataBrowser from './data-browser.svelte';
 	import DeploymentsList from './deployments-list.svelte';
@@ -101,9 +102,9 @@
 		}
 	}
 
-	async function remove() {
+	async function remove(confirm: string | null) {
 		try {
-			await client.services.remove(service.id);
+			await client.services.remove(service.id, confirm ? { confirm } : {});
 			onclose();
 			toast.success(`Deleted ${service.name}`);
 		} catch (error) {
@@ -157,6 +158,9 @@
 		<Tabs.List class="mx-4 mt-3">
 			<Tabs.Trigger value="deployments">Deployments</Tabs.Trigger>
 			<Tabs.Trigger value="variables">Variables</Tabs.Trigger>
+			{#if service.kind === 'bucket'}
+				<Tabs.Trigger value="bucket">Bucket</Tabs.Trigger>
+			{/if}
 			{#if service.kind === 'database' && service.icon === 'postgres'}
 				<Tabs.Trigger value="data">Data</Tabs.Trigger>
 			{/if}
@@ -182,6 +186,14 @@
 					serviceId={service.id}
 					version={workspace.version}
 					{suggestions}
+				/>
+			</Tabs.Content>
+			<Tabs.Content value="bucket" class="p-4">
+				<BucketPanel
+					serviceId={service.id}
+					serviceName={service.name}
+					environmentId={workspace.environmentId}
+					version={workspace.version}
 				/>
 			</Tabs.Content>
 			<Tabs.Content value="data" class="p-4">

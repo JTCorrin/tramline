@@ -34,7 +34,7 @@ export const service = sqliteTable(
 			.notNull()
 			.references(() => project.id, { onDelete: 'cascade' }),
 		name: text('name').notNull(),
-		kind: text('kind', { enum: ['image', 'repo', 'database', 'empty'] }).notNull(),
+		kind: text('kind', { enum: ['image', 'repo', 'database', 'bucket', 'empty'] }).notNull(),
 		icon: text('icon'),
 		positionX: real('position_x').notNull().default(0),
 		positionY: real('position_y').notNull().default(0),
@@ -187,6 +187,15 @@ export const deployment = sqliteTable(
 		commit: text('commit'),
 		/** Vulnerability scan of the image this deployment runs. */
 		scan: text('scan', { mode: 'json' }).$type<ScanResult>(),
+		/**
+		 * The bucket keys its variables use, as `<bucket service id>/<service id>`:
+		 * it waits for them before it's placed, and they're revoked once no
+		 * deployment uses them.
+		 */
+		bucketGrants: text('bucket_grants', { mode: 'json' })
+			.$type<string[]>()
+			.notNull()
+			.default(sql`'[]'`),
 		...timestamps
 	},
 	(table) => [
