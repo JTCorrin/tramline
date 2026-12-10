@@ -7,6 +7,7 @@ import {
 } from '@tramline/adapter-sdk';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AwsError, type AccessKey, type AwsClient } from './client';
+import { deleteS3Bucket, emptyS3Bucket, listS3Usage } from './s3';
 import { at, text, type XmlNode } from './xml';
 
 /**
@@ -41,18 +42,9 @@ const CLOUDWATCH_VERSION = '2010-08-01';
 /** IAM and STS are global; they're signed for us-east-1. */
 const GLOBAL_REGION = 'us-east-1';
 
-const xmlEscape = (value: string) =>
-	value.replace(
-		/[<>&'"]/g,
-		(c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]!
-	);
-
 /** The `<member>`s of a list at a path, as IAM writes lists. */
 const members = (node: XmlNode | undefined, ...names: string[]) =>
 	at(node, ...names)?.children.filter((c) => c.name === 'member') ?? [];
-
-/** A child element's exact text, untrimmed: S3 object keys can start or end with spaces. */
-const raw = (node: XmlNode, name: string) => node.children.find((c) => c.name === name)?.text;
 
 const code = (error: unknown) => (error instanceof AwsError ? error.code : null);
 
@@ -194,45 +186,16 @@ export function awsStorage<Creds>(options: AwsStorageOptions<Creds>): StorageCap
 		async emptyBucket(creds, bucket) {
 			checkName(bucket);
 			const api = options.client(creds);
-			// each round deletes up to 1,000 versions; a huge bucket finishes on a later run
-			for (let round = 0; round < 1_000; round++) {
-				let listing: XmlNode | null;
-				try {
-					listing = await api.s3('GET', bucket.name, bucket.region, '?versions&max-keys=1000');
-				} catch (error) {
-					if (code(error) === 'NoSuchBucket') return;
-					throw error;
-				}
-				const objects = (listing?.children ?? [])
-					.filter((c) => c.name === 'Version' || c.name === 'DeleteMarker')
-					.map((c) => ({ key: raw(c, 'Key') ?? '', version: text(c, 'VersionId') }));
-				if (!objects.length) return;
-				const body = `<Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Quiet>true</Quiet>${objects
-					.map(
-						(o) =>
-							`<Object><Key>${xmlEscape(o.key)}</Key>${o.version ? `<VersionId>${xmlEscape(o.version)}</VersionId>` : ''}</Object>`
-					)
-					.join('')}</Delete>`;
-				const result = await api.s3('POST', bucket.name, bucket.region, '?delete', body);
-				const failed = (result?.children ?? []).find((c) => c.name === 'Error');
-				if (failed) {
-					throw new AdapterError(
-						`S3 couldn't delete ${raw(failed, 'Key')} from ${bucket.name}: ${text(failed, 'Message') ?? text(failed, 'Code')}`
-					);
-				}
-			}
-			throw new AdapterError(
-				`${bucket.name} still has objects; Tramline will carry on emptying it`
+			await emptyS3Bucket(
+				(method, query, body) => api.s3(method, bucket.name, bucket.region, query, body),
+				bucket.name
 			);
 		},
 
 		async deleteBucket(creds, bucket) {
 			checkName(bucket);
-			try {
-				await options.client(creds).s3('DELETE', bucket.name, bucket.region);
-			} catch (error) {
-				if (code(error) !== 'NoSuchBucket') throw error;
-			}
+			const api = options.client(creds);
+			await deleteS3Bucket((method) => api.s3(method, bucket.name, bucket.region));
 		},
 
 		async issueKey(creds, bucket, name): Promise<StorageKey> {
@@ -307,23 +270,12 @@ export function awsStorage<Creds>(options: AwsStorageOptions<Creds>): StorageCap
 		async usage(creds, bucket) {
 			checkName(bucket);
 			const api = options.client(creds);
-			let objects = 0;
-			let bytes = 0;
-			let token: string | null = null;
-			for (let page = 0; page < LIST_PAGES; page++) {
-				const query: string =
-					'?list-type=2&max-keys=1000' +
-					(token ? `&continuation-token=${encodeURIComponent(token)}` : '');
-				const listing = await api.s3('GET', bucket.name, bucket.region, query);
-				for (const item of (listing?.children ?? []).filter((c) => c.name === 'Contents')) {
-					objects++;
-					bytes += Number(text(item, 'Size') ?? 0);
-				}
-				token = text(listing ?? undefined, 'NextContinuationToken');
-				if (text(listing ?? undefined, 'IsTruncated') !== 'true' || !token) {
-					return { objects, bytes };
-				}
-			}
+			const listed = await listS3Usage(
+				(method, query) => api.s3(method, bucket.name, bucket.region, query),
+				LIST_PAGES
+			);
+			let { objects, bytes } = listed;
+			if (listed.complete) return { objects, bytes };
 			// too many to list every time: CloudWatch's daily figures, at least what was listed
 			const metric = async (name: string, storageType: string) => {
 				const now = options.now();

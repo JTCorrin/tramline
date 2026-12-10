@@ -11,6 +11,7 @@ import {
 import { throwawaySshKey as createThrowawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
 import { DigitalOceanClient, DigitalOceanError, type ClientOptions } from './client';
+import { spacesStorage } from './storage';
 
 /**
  * DigitalOcean: one Droplet per node, from Ubuntu 24.04, with cloud-init
@@ -65,7 +66,23 @@ const credentials = z.object({
 		.trim()
 		.regex(/^[a-z0-9][a-z0-9.-]*$/, 'Use a public image’s slug, like ubuntu-24-04-x64')
 		.default(DEFAULT_IMAGE)
-		.meta({ description: 'A public x64 image with cloud-init, by slug.' })
+		.meta({ description: 'A public x64 image with cloud-init, by slug.' }),
+	spacesAccessKey: z
+		.string()
+		.trim()
+		.regex(/^[A-Z0-9]{16,128}$/, 'Paste the Spaces access key ID')
+		.optional()
+		.meta({
+			title: 'Spaces access key (for buckets)',
+			description:
+				'Optional: a Full Access key from Spaces Object Storage → Access Keys, for making buckets. Leave both blank if you don’t want buckets on DigitalOcean.'
+		}),
+	spacesSecretKey: z
+		.string()
+		.trim()
+		.min(1)
+		.optional()
+		.meta({ title: 'Spaces secret key', secret: true })
 });
 
 export type DigitalOceanCredentials = z.infer<typeof credentials>;
@@ -252,7 +269,7 @@ function dropletId(id: string) {
 /** DigitalOcean's sizes are all x86-64; this guards against one that isn't. */
 const notX86 = (size: Size) => /\b(arm|arm64|aarch64)\b/i.test(`${size.slug} ${size.description}`);
 
-export function digitalOceanAdapter(options: ClientOptions = {}) {
+export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date } = {}) {
 	const client = (creds: DigitalOceanCredentials) => new DigitalOceanClient(creds.token, options);
 	const query = (value: string) => encodeURIComponent(value);
 
@@ -380,6 +397,16 @@ export function digitalOceanAdapter(options: ClientOptions = {}) {
 					.sort((a, b) => a.id.localeCompare(b.id))
 			);
 		},
+
+		storage: spacesStorage<DigitalOceanCredentials>({
+			client,
+			spacesKey: (creds) =>
+				creds.spacesAccessKey && creds.spacesSecretKey
+					? { accessKeyId: creds.spacesAccessKey, secretAccessKey: creds.spacesSecretKey }
+					: undefined,
+			fetch: options.fetch,
+			now: options.now
+		}),
 
 		async listOffers(creds, region): Promise<Offer[]> {
 			const api = client(creds);
