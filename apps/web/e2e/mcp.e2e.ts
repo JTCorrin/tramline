@@ -148,6 +148,32 @@ test('a token without the deploy scope can stage but not deploy, over stdio too'
 	await mcp.close();
 });
 
+test('an agent adds a self-hosted bucket over MCP and reads where it is', async ({ page }) => {
+	await signUp(page);
+	await createProject(page, 'Storage');
+	const token = await createToken(page, 'claude', ['write']);
+
+	const mcp = await overHttp(token);
+	const [project] = await tool<{ id: string }[]>(mcp, 'list_projects');
+	const [env] = await tool<{ id: string }[]>(mcp, 'list_environments', { projectId: project!.id });
+	const bucket = await tool<{ id: string; name: string; kind: string }>(mcp, 'create_service', {
+		projectId: project!.id,
+		kind: 'bucket'
+	});
+	expect(bucket.kind).toBe('bucket');
+	const info = await tool<{ status: string; location: { kind: string } }>(mcp, 'get_bucket', {
+		serviceId: bucket.id,
+		environmentId: env!.id
+	});
+	expect(info).toMatchObject({ status: 'not-deployed', location: { kind: 'self-hosted' } });
+	const vars = await tool<{ bucket: string }>(mcp, 'list_variables', {
+		environmentId: env!.id,
+		serviceId: bucket.id
+	});
+	expect(vars.bucket).toContain(`\${{${bucket.name}.S3_BUCKET}}`);
+	await mcp.close();
+});
+
 test('/mcp needs an API token', async ({ request }) => {
 	const response = await request.post(`${BASE}/mcp`, { data: {} });
 	expect(response.status()).toBe(401);
