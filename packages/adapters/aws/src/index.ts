@@ -353,7 +353,8 @@ export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {})
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -524,6 +525,25 @@ export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {})
 				if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') return;
 				throw error;
 			}
+		},
+
+		async restart(creds, id) {
+			const api = client(creds);
+			const found = await describe(api, id);
+			if (!found) throw new AdapterError(`There is no instance ${id}`);
+			const { region, instanceId, instance } = found;
+			if (tagOf(instance, TAG) !== 'node') {
+				throw new AdapterError(`${instanceId} wasn't created by Tramline, so it was left alone`);
+			}
+			// a reboot falls back to a hard reboot when the OS doesn't shut down within
+			// a few minutes; a stopped instance is started instead
+			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RebootInstances.html
+			const stopped = ['stopped', 'stopping'].includes(
+				text(instance, 'instanceState', 'name') ?? ''
+			);
+			await api.call(region, stopped ? 'StartInstances' : 'RebootInstances', {
+				'InstanceId.1': instanceId
+			});
 		},
 
 		async setEdge(creds, id, open) {

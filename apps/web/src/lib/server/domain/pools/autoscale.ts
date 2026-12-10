@@ -16,6 +16,7 @@ import { gpuRequest, offerFits } from '../../nodes/gpus';
 import { usableMemoryMb } from '../../nodes/overhead';
 import { mayUseSpot, replicaRequest } from '../../nodes/placement';
 import { isOnline, ONLINE_WINDOW_MS } from '../../nodes/registry';
+import { machineBusy } from '../../nodes/machine-action';
 import { notOnline } from '../../nodes/reconciler/schedule';
 import { volumeFor } from '../../nodes/volumes';
 import { HOURS_PER_MONTH } from '../../prices/costs';
@@ -329,6 +330,8 @@ export async function reclaimSpot(
 		if (isOnline(n, now) || !n.lastSeenAt || now - n.lastSeenAt.getTime() < RECLAIM_CHECK_MS) {
 			continue;
 		}
+		// stopped for a restart Tramline asked for, not taken back
+		if (machineBusy(n.machineAction, now)) continue;
 		const account = db
 			.select()
 			.from(adapterAccount)

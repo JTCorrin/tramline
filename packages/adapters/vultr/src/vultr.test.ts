@@ -45,6 +45,8 @@ interface FakeGroup {
 let instances: Map<string, FakeInstance>;
 let groups: Map<string, FakeGroup>;
 let requests: string[];
+/** Starts and reboots asked for: `<id> <action>`. */
+let powerCalls: string[];
 /** Plans whose create Vultr refuses, and calls that fail once with a 500. */
 let refused: Set<string>;
 let failing: Set<string>;
@@ -134,6 +136,7 @@ function reset() {
 	instances = new Map();
 	groups = new Map();
 	requests = [];
+	powerCalls = [];
 	refused = new Set();
 	failing = new Set();
 	seq = 1000;
@@ -292,6 +295,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			{ instance: { ...view(instance), default_password: instance.default_password } },
 			202
 		);
+	}
+	if ((m = path.match(/^instances\/([^/]+)\/(reboot|start)$/)) && method === 'POST') {
+		const instance = instances.get(m[1]!);
+		if (!instance) return apiError(404, 'Invalid instance-id.');
+		powerCalls.push(`${instance.id} ${m[2]}`);
+		instance.power_status = 'running';
+		return new Response(null, { status: 204 });
 	}
 	if ((m = path.match(/^instances\/([^/]+)$/))) {
 		const instance = instances.get(m[1]!);
@@ -639,6 +649,19 @@ describe('Vultr adapter', () => {
 		await adapter.destroyNode(creds(), first.id);
 		expect(await adapter.getNode(creds(), first.id)).toBeNull();
 		await adapter.destroyNode(creds(), first.id);
+	});
+
+	it('reboots instances it tagged, and starts one that is stopped', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), node.id);
+		instances.get(node.id)!.power_status = 'stopped';
+		await adapter.restart!(creds(), node.id);
+		expect(powerCalls).toEqual([`${node.id} reboot`, `${node.id} start`]);
+		expect(instances.get(node.id)!.power_status).toBe('running');
+
+		await expect(adapter.restart!(creds(), 'theirs')).rejects.toThrow(/left alone/);
+		await expect(adapter.restart!(creds(), 'gone')).rejects.toThrow(/There is no instance/);
+		expect(powerCalls).toHaveLength(2);
 	});
 
 	it('treats an instance deleted meanwhile as destroyed', async () => {

@@ -156,11 +156,16 @@ export function authenticate(db: DbOrTx, token: string | null) {
 export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 	const row = db.select().from(node).where(eq(node.id, nodeId)).get();
 	const mesh = hello.mesh;
+	// the agent connecting again after its provider restarted the machine means it's back
+	const action = row?.machineAction;
+	const back =
+		action?.state === 'waiting' && action.sentAt && Date.parse(action.sentAt) <= Date.now();
 	db.update(node)
 		.set({
 			info: hello,
 			error: hello.docker ? null : (hello.dockerError ?? 'Docker is unavailable'),
 			lastSeenAt: new Date(),
+			...(back ? { machineAction: null } : {}),
 			...(mesh
 				? {
 						meshPublicKey: mesh.publicKey,

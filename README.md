@@ -107,7 +107,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
   --header "Authorization: Bearer tl_…"
 ```
 
-- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name).
+- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name). `restart_node` restarts a node's machine, but like all node changes it needs an install admin signed in, so tokens are refused.
 - **What needs which scope:** staging needs `write`. Deploying, redeploying, and deleting a service or a domain need `deploy`. Publishing a domain through the Cloudflare tunnel needs an install admin signed in to Tramline: tokens can only add domains that point at a node directly.
 - **Connecting:** the server is stateless Streamable HTTP. It answers POST, and GET with 405, since it pushes nothing.
 
@@ -753,6 +753,14 @@ npx supabase db push --db-url "$DATABASE_URL" --yes
 Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.
 
 On a machine Tramline created on GCP, click **Resize** beside the disk, choose a size and confirm: the provider grows the disk, and the machine restarts so Ubuntu can use the room, so its services are down for a minute or two. Disks only grow. Elsewhere, grow the disk with your provider and restart the machine. New cloud machines get 40 GB unless you change **Disk size (GB)** on the compute account; templates say about how much disk their images take.
+
+## Restart a node's machine
+
+A node that runs out of memory or hangs goes **offline**, and its services stop answering. On a machine Tramline created, click the node on **Nodes** to open its inspector: an offline node offers **Restart machine** at the top, and any node has **Restart** beside **Drain**. The provider restarts it the way a reset button would, without waiting for a hung OS to shut down, and a stopped machine is started instead. The node shows **Restarting** until its agent connects again, usually within a minute or two; its services then come back by themselves. If it isn't back within 15 minutes, the inspector says so.
+
+- **Where:** AWS, AWS Lightsail, Azure, DigitalOcean, Google Cloud, Hetzner, Lambda, Linode, Proxmox and Vultr. On a machine you enrolled yourself, restart it where it runs.
+- **Its address:** a machine that was stopped and started may come back with a new public IP (on Google Cloud with an ephemeral IP, on AWS without an Elastic IP). Tramline asks the provider each time a node's agent starts, and the mesh follows the new address. A mesh endpoint you set under the node's **Settings** stays as you set it.
+- **Permissions:** the AWS and Lightsail guides' policies include the restart actions; a key made from an older version of them needs `ec2:RebootInstances` and `ec2:StartInstances` (AWS), or `lightsail:RebootInstance` and `lightsail:StartInstance` (Lightsail), on instances tagged `tramline=node`.
 
 ## Update Tramline
 

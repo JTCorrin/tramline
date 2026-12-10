@@ -824,6 +824,24 @@ export const NodeSummary = z.object({
 	 * (`POST /nodes/:id/disk`), `manual` when the person does, with their provider.
 	 */
 	diskResize: z.enum(['managed', 'manual']),
+	/**
+	 * Who restarts its machine: `managed` when its adapter can from Tramline
+	 * (`POST /nodes/:id/restart`), `manual` when the person does, with their provider.
+	 */
+	restart: z.enum(['managed', 'manual']),
+	/**
+	 * A restart asked for from Tramline: `working` while the provider is asked,
+	 * `waiting` until the machine is back (its agent connects again), or
+	 * `failed`, with why. null once it's back, or when none was asked for.
+	 */
+	machineAction: z
+		.object({
+			kind: z.enum(['restart']),
+			state: z.enum(['working', 'waiting', 'failed']),
+			error: z.string().nullable(),
+			requestedAt: z.iso.datetime()
+		})
+		.nullable(),
 	mesh: z
 		.object({
 			address: z.string(),

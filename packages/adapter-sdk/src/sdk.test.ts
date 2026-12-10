@@ -18,7 +18,7 @@ const good = { apiToken: FAKE_TOKEN, project: 'default' };
 
 describe('the fake adapter', () => {
 	it('passes the conformance suite, enrollment included', async () => {
-		const { adapter, machines } = fakeAdapter();
+		const { adapter, machines, restartCalls } = fakeAdapter();
 		let enrolled = '';
 		const steps = await conformance(adapter, {
 			credentials: good,
@@ -31,6 +31,8 @@ describe('the fake adapter', () => {
 		expect(steps).toContain('no orphans');
 		expect(steps).toContain('setEdge');
 		expect(steps).toContain('the machine enrolled');
+		expect(steps).toContain('restart');
+		expect(restartCalls).toHaveLength(1);
 		expect(enrolled).toMatch(/^conformance-/);
 		expect(machines.size).toBe(0);
 	});
@@ -136,6 +138,12 @@ describe('the conformance suite', () => {
 		await expect(
 			conformance(broken({ setEdge: undefined }), { credentials: good })
 		).rejects.toThrow('there is no setEdge');
+	});
+
+	it('catches restart without a restart method', async () => {
+		await expect(
+			conformance(broken({ restart: undefined }), { credentials: good })
+		).rejects.toThrow('there is no restart');
 	});
 
 	it('catches a machine that outlives destroyNode', async () => {

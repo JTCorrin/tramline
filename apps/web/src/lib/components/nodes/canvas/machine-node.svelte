@@ -103,6 +103,9 @@
 	{/if}
 
 	<div class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+		{#if node.machineAction?.state === 'working' || node.machineAction?.state === 'waiting'}
+			<Badge variant="secondary" class="h-4.5 px-1.5 text-[10px]">Restarting</Badge>
+		{/if}
 		{#if node.reclaimedAt}
 			<Badge variant="secondary" class="h-4.5 px-1.5 text-[10px]">Taken back</Badge>
 		{:else if node.draining}

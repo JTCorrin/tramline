@@ -67,6 +67,8 @@ let keys: Map<number, FakeKey>;
 let tags: Set<string>;
 let actions: Map<number, { polls: number; errored: boolean; done?: () => void }>;
 let requests: string[];
+/** Droplet actions asked for: `<id> <type>`. */
+let dropletActions: string[];
 let readOnly: boolean;
 let failing: Set<string>;
 let unavailable: Set<string>;
@@ -139,6 +141,7 @@ function reset() {
 	tags = new Set(['env:prod']);
 	actions = new Map();
 	requests = [];
+	dropletActions = [];
 	readOnly = false;
 	failing = new Set();
 	unavailable = new Set();
@@ -336,6 +339,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			},
 			202
 		);
+	}
+	if ((m = path.match(/^droplets\/(\d+)\/actions$/)) && method === 'POST') {
+		const droplet = droplets.get(Number(m[1]));
+		if (!droplet)
+			return apiError(404, 'not_found', 'The resource you were accessing could not be found.');
+		dropletActions.push(`${droplet.id} ${body.type}`);
+		return json({ action: action(body.type, () => (droplet.status = 'active')) }, 201);
 	}
 	if ((m = path.match(/^droplets\/(\d+)$/))) {
 		const droplet = droplets.get(Number(m[1]));
@@ -640,6 +650,21 @@ describe('DigitalOcean adapter', () => {
 		await adapter.destroyNode(creds(), first.id);
 		expect(await adapter.getNode(creds(), first.id)).toBeNull();
 		await adapter.destroyNode(creds(), first.id);
+	});
+
+	it('power cycles Droplets it tagged, and powers on one that is off', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), node.id);
+		droplets.get(Number(node.id))!.status = 'off';
+		await adapter.restart!(creds(), node.id);
+		expect(dropletActions).toEqual([`${node.id} power_cycle`, `${node.id} power_on`]);
+		expect(droplets.get(Number(node.id))!.status).toBe('active');
+
+		await expect(adapter.restart!(creds(), '1')).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.restart!(creds(), '999999')).rejects.toThrow(/There is no Droplet/);
+		expect(dropletActions).toHaveLength(2);
 	});
 
 	it('opens TCP 80 and 443 to an edge Droplet only, through its own firewall', async () => {

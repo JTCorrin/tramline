@@ -294,7 +294,8 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -494,6 +495,23 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 				if (error instanceof HetznerError && error.status === 404) return;
 				throw error;
 			}
+		},
+
+		// a reset is a hard one, like the reset button; a server that's off is powered on
+		// https://docs.hetzner.cloud/reference/cloud#server-actions-reset-a-server
+		async restart(creds, id) {
+			const api = client(creds);
+			const server = await find(api, id);
+			if (!server) throw new AdapterError(`There is no server ${id}`);
+			if (!ours(server.labels, 'node')) {
+				throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const command = server.status === 'off' ? 'poweron' : 'reset';
+			const result = await api.call<{ action?: Action }>(
+				'POST',
+				`servers/${server.id}/actions/${command}`
+			);
+			await api.wait(result?.action);
 		},
 
 		async setEdge(creds, id, open) {

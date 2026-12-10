@@ -227,3 +227,71 @@ test("an install admin puts a bucket on a compute account's storage, in a region
 	});
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
+
+// the e2e server's fake machines named boots-… enroll themselves, as a booted machine would
+test("restart a machine its provider made, and see it restarting until it's back", async ({
+	page
+}) => {
+	await becomeInstallAdmin(page);
+	const origin = { origin: new URL(page.url()).origin };
+	const connected = await page.request.post('/api/v1/adapter-accounts', {
+		headers: origin,
+		data: {
+			adapter: 'fake',
+			name: 'Restart lab',
+			credentials: { apiToken: 'fake-token', project: 'restart' }
+		}
+	});
+	expect(connected.ok(), await connected.text()).toBe(true);
+	const account = (await connected.json()) as { id: string };
+	// cordoned, so other tests' deployments never land on it
+	const made = await page.request.post('/api/v1/nodes/provision', {
+		headers: origin,
+		data: {
+			account: account.id,
+			name: 'boots-restart',
+			region: 'fake-1',
+			offer: 'small',
+			cordoned: true
+		}
+	});
+	expect(made.ok(), await made.text()).toBe(true);
+
+	let nodeId = '';
+	await expect
+		.poll(async () => {
+			const list = (await (await page.request.get('/api/v1/nodes')).json()) as {
+				id: string;
+				name: string;
+				restart: string;
+			}[];
+			const found = list.find((n) => n.name === 'boots-restart');
+			nodeId = found?.id ?? '';
+			return found?.restart;
+		})
+		.toBe('managed');
+
+	try {
+		await page.reload();
+		await page.locator('[data-testid="machine-node"][data-node="boots-restart"]').click();
+		const inspector = page.getByTestId('node-inspector');
+		await inspector.getByRole('button', { name: 'Restart', exact: true }).click();
+		const confirm = page.getByRole('alertdialog');
+		await expect(confirm).toContainText('Its services are down for a minute or two');
+		await confirm.getByRole('button', { name: 'Restart' }).click();
+
+		await expect(inspector.getByTestId('node-restarting')).toBeVisible();
+		await expect(inspector.getByTestId('machine-action')).toContainText(
+			/Asking Restart lab to restart the machine|Restarting: waiting for boots-restart to come back/
+		);
+		await expect(inspector.getByRole('button', { name: 'Restart', exact: true })).toBeDisabled();
+		// one restart at a time
+		const again = await page.request.post(`/api/v1/nodes/${nodeId}/restart`, { headers: origin });
+		expect(again.status()).toBe(409);
+		expect(await again.text()).toContain('boots-restart is already restarting');
+	} finally {
+		const removed = await page.request.delete(`/api/v1/nodes/${nodeId}`, { headers: origin });
+		expect(removed.ok(), await removed.text()).toBe(true);
+		await page.request.delete(`/api/v1/adapter-accounts/${account.id}`, { headers: origin });
+	}
+});

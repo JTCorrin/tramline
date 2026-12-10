@@ -366,7 +366,8 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -543,6 +544,17 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			const api = client(creds);
 			const linode = await findOurs(api, id);
 			if (linode) await destroy(api, linode.id);
+		},
+
+		// a reboot shuts the Linode down, forcing it off when it won't go, and boots it;
+		// one that's offline is booted instead
+		// https://techdocs.akamai.com/linode-api/reference/post-reboot-linode-instance
+		async restart(creds, id) {
+			const api = client(creds);
+			const linode = await findOurs(api, id);
+			if (!linode) throw new AdapterError(`There is no Linode ${id}`);
+			const action = linode.status === 'offline' ? 'boot' : 'reboot';
+			await api.call('POST', `linode/instances/${linode.id}/${action}`, {});
 		},
 
 		async setEdge(creds, id, open) {

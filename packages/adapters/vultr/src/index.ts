@@ -329,7 +329,8 @@ export function vultrAdapter(options: ClientOptions = {}) {
 			inventory: true,
 			edgePorts: true,
 			// a Vultr disk comes with the plan; only a bigger plan grows it
-			diskResize: false
+			diskResize: false,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -469,6 +470,18 @@ export function vultrAdapter(options: ClientOptions = {}) {
 				if (error instanceof VultrError && error.status === 404) return;
 				throw error;
 			}
+		},
+
+		// a stopped instance is started rather than rebooted
+		// https://www.vultr.com/api/#tag/instances/operation/reboot-instance
+		// https://www.vultr.com/api/#tag/instances/operation/start-instance
+		async restart(creds, id) {
+			const api = client(creds);
+			const instance = await find(api, id);
+			if (!instance) throw new AdapterError(`There is no instance ${id}`);
+			if (!tagged(instance)) throw notOurs(instance.label || instance.id);
+			const action = instance.power_status === 'stopped' ? 'start' : 'reboot';
+			await api.call('POST', `instances/${query(instance.id)}/${action}`);
 		},
 
 		async setEdge(creds, id, open) {

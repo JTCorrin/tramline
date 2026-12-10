@@ -371,7 +371,8 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -536,6 +537,24 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 				throw new AdapterError(`${droplet.name} wasn't created by Tramline, so it was left alone`);
 			}
 			await remove(api, droplet.id);
+		},
+
+		// a power cycle is a hard reset; a Droplet that's off is powered on instead
+		// https://docs.digitalocean.com/reference/api/digitalocean/#tag/Droplet-Actions
+		async restart(creds, id) {
+			const api = client(creds);
+			const droplet = await find(api, id);
+			if (!droplet) throw new AdapterError(`There is no Droplet ${id}`);
+			if (!tagged(droplet)) {
+				throw new AdapterError(`${droplet.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const type = droplet.status === 'off' ? 'power_on' : 'power_cycle';
+			const { action } = await api.call<{ action: { id: number } }>(
+				'POST',
+				`droplets/${droplet.id}/actions`,
+				{ type }
+			);
+			await api.wait(action.id, `restart the Droplet ${droplet.name}`);
 		},
 
 		async setEdge(creds, id, open) {

@@ -63,6 +63,8 @@ function makeNode(overrides: Partial<NodeSummary> = {}): NodeSummary {
 		edgePorts: 'manual',
 		disk: null,
 		diskResize: 'manual',
+		restart: 'manual',
+		machineAction: null,
 		mesh: null,
 		createdAt: now,
 		...overrides

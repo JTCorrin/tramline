@@ -595,6 +595,39 @@ export async function refreshPublicAddress(ctx: Ctx, nodeId: string) {
 	}
 }
 
+/** An adapter that restarts machines itself. */
+export const restartsMachines = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.restart && typeof adapter.restart === 'function';
+
+/**
+ * The machine behind a node an adapter created, ready to restart: throws
+ * what the person should do instead when Tramline can't.
+ */
+export async function machineToRestart(ctx: Ctx, target: typeof node.$inferSelect) {
+	if (!target.adapterAccountId) {
+		throw new AppError(
+			'conflict',
+			`${target.name} was enrolled by hand, so restart it where it runs`
+		);
+	}
+	const row = requireAccount(ctx, target.adapterAccountId);
+	const { adapter, creds } = connect(ctx, row);
+	if (!restartsMachines(adapter)) {
+		throw new AppError(
+			'conflict',
+			`Tramline can't restart machines on ${row.name}. Restart ${target.name} with the provider.`
+		);
+	}
+	const machine = await machineOf(ctx, row, target);
+	if (!machine) {
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	}
+	return {
+		account: row,
+		restart: () => call(row, () => (adapter as ComputeAdapter).restart!(creds, machine))
+	};
+}
+
 /** An adapter that opens and closes edge nodes' TCP 80 and 443 itself. */
 export const opensEdgePorts = (adapter: ComputeAdapter | undefined) =>
 	!!adapter?.capabilities.edgePorts && typeof adapter.setEdge === 'function';

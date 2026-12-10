@@ -311,6 +311,16 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		}
 	}
 
+	/** A VM Tramline created; throws when it's gone, or someone else's. */
+	async function owned(api: GcpClient, id: string) {
+		const vm = await find(api, id);
+		if (!vm) throw new AdapterError(`There is no VM ${id}`);
+		if (!vm.labels?.[LABEL]) {
+			throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
+		}
+		return vm;
+	}
+
 	/** A firewall rule, created the first time; there is one of each per network. */
 	async function ensureRule(
 		api: GcpClient,
@@ -421,7 +431,8 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
-			diskResize: true
+			diskResize: true,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -644,11 +655,7 @@ export function gcpAdapter(options: GcpOptions = {}) {
 
 		async resizeDisk(creds, id, sizeGb) {
 			const api = client(creds);
-			const vm = await find(api, id);
-			if (!vm) throw new AdapterError(`There is no VM ${id}`);
-			if (!vm.labels?.[LABEL]) {
-				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
-			}
+			const vm = await owned(api, id);
 			const boot = vm.disks?.find((d) => d.boot);
 			if (!boot?.source) throw new AdapterError(`${vm.name} has no boot disk Tramline can see`);
 			const now = Number(boot.diskSizeGb ?? 0);
@@ -663,6 +670,17 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			);
 			// Ubuntu's cloud image grows its root filesystem to fill the disk as it boots
 			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/reset`));
+		},
+		// a hard reset, which a VM that ran out of memory needs:
+		// https://cloud.google.com/compute/docs/reference/rest/v1/instances/reset
+		async restart(creds, id) {
+			const api = client(creds);
+			const vm = await owned(api, id);
+			const { zone, name } = splitId(id);
+			// reset only works on a running VM; a stopped one is started instead
+			// https://cloud.google.com/compute/docs/reference/rest/v1/instances/start
+			const action = vm.status === 'RUNNING' ? 'reset' : 'start';
+			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/${action}`));
 		}
 	});
 	return adapter;

@@ -122,6 +122,17 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 	);
 
 	server.registerTool(
+		'restart_node',
+		{
+			description:
+				"Restart the machine behind a node, through the cloud account that created it, as a reset button would: for a node that went offline because it ran out of memory or hung. Its services are down for a minute or two, then come back by themselves; list_nodes shows machineAction until it's back. Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can use Restart on the Nodes page instead.",
+			inputSchema: { nodeId: EntityId },
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
+		},
+		({ nodeId }) => run(() => client.nodes.restart(nodeId))
+	);
+
+	server.registerTool(
 		'list_environments',
 		{
 			description:

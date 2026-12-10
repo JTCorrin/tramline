@@ -58,6 +58,8 @@ interface FakeFirewall {
 let linodes: Map<number, FakeLinode>;
 let firewalls: Map<number, FakeFirewall>;
 let requests: string[];
+/** Boots and reboots asked for: `<id> <action>`. */
+let powerCalls: string[];
 let readOnly: boolean;
 /** What the next create does wrong. */
 let createFault: null | 'server-error-after-create' | 'no-firewall' | 'no-ipv4' | 'linode-only';
@@ -163,6 +165,7 @@ function reset() {
 	linodes = new Map();
 	firewalls = new Map();
 	requests = [];
+	powerCalls = [];
 	readOnly = false;
 	createFault = null;
 	transferDown = false;
@@ -332,6 +335,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			url,
 			linode.firewalls.map((id) => firewallView(firewalls.get(id)!))
 		);
+	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/(reboot|boot)$/)) && method === 'POST') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		powerCalls.push(`${linode.id} ${m[2]}`);
+		linode.status = 'rebooting';
+		return json({});
 	}
 	if ((m = path.match(/^linode\/instances\/(\d+)$/))) {
 		const linode = linodes.get(Number(m[1]));
@@ -614,6 +624,20 @@ describe('Linode adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		await adapter.destroyNode(creds(), node.id);
 		expect(await adapter.getNode(creds(), node.id)).toBeNull();
+	});
+
+	it('reboots Linodes it created, and boots one that is offline', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const linode = linodes.get(Number(node.id))!;
+		linode.status = 'running';
+		await adapter.restart!(creds(), node.id);
+		linode.status = 'offline';
+		await adapter.restart!(creds(), node.id);
+		expect(powerCalls).toEqual([`${node.id} reboot`, `${node.id} boot`]);
+
+		await expect(adapter.restart!(creds(), '1')).rejects.toThrow(/wasn't created by Tramline/);
+		await expect(adapter.restart!(creds(), '999999')).rejects.toThrow(/There is no Linode/);
+		expect(powerCalls).toHaveLength(2);
 	});
 
 	it('reports a Linode’s status and address', async () => {
