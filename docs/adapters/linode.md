@@ -29,6 +29,7 @@ A Linode account can also hold buckets in Object Storage: pick it under **Where 
 - **The bucket:** a bucket named `tl-…` at the chosen endpoint, with a private ACL and CORS off. Linode doesn't say Object Storage encrypts at rest, so Tramline shows these buckets as not encrypted: encrypt in your app for anything sensitive.
 - **A key per service:** a limited access key with **read_write** on that one bucket, labelled with the bucket's name and a hash of the service. When the service stops referencing the bucket, Tramline deletes the key; it only deletes a limited key whose single grant is that bucket, so other keys are never touched.
 - **Its size:** read from the bucket's own object count and size in Linode's API, one call every 10 minutes however big it is.
+- **Its cost:** the $5-a-month Object Storage subscription, split between the buckets Tramline has on the account, plus $0.02 per GB stored past 250 GB across them, split by what each holds. Traffic out past the transfer pool is $0.005/GB, priced but not counted.
 - **Deleting it:** Linode's API can't delete objects in bulk, so Tramline makes a short-lived limited key on the bucket, deletes every object and version through the S3 API with it, deletes that key, then deletes the bucket.
 
 Object Storage has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.

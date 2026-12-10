@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { AwsError, type AccessKey, type AwsClient } from './client';
 import { deleteS3Bucket, emptyS3Bucket, listS3Usage } from './s3';
 import { at, text, type XmlNode } from './xml';
+import { s3Prices } from './storage-prices';
 
 /**
  * S3 buckets, and a key per service: an IAM user of its own, under the
@@ -266,6 +267,8 @@ export function awsStorage<Creds>(options: AwsStorageOptions<Creds>): StorageCap
 			await unlessGone(iam(api, 'DeleteUserPolicy', { UserName: keyId, PolicyName: 'bucket' }));
 			await unlessGone(iam(api, 'DeleteUser', { UserName: keyId }));
 		},
+
+		prices: async (region) => s3Prices(region),
 
 		async usage(creds, bucket) {
 			checkName(bucket);

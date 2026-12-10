@@ -800,6 +800,7 @@ AWS_SECRET_ACCESS_KEY=${{ Bucket.S3_SECRET_ACCESS_KEY }}
 - **Encryption at rest:** AWS (SSE-S3), Google Cloud, DigitalOcean and Lightsail encrypt every object. Linode doesn't say it does, and Hetzner doesn't by default, so Tramline shows their buckets as unencrypted. **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
 - **A new environment gets a new, empty bucket.** Deleting a bucket that holds objects asks you to type its name; its objects go with it.
 - Its panel's **Bucket** tab shows where it lives, its endpoint, roughly what it holds and which services have keys.
+- **What it costs:** a provider bucket's **Bucket** tab shows about what it costs a month for what it holds now, from its adapter's price table (looked up once a day): the provider's flat charge (Lightsail's per bucket; DigitalOcean's, Linode's and Hetzner's per account, split between the buckets Tramline has there) and storage past what that includes. Traffic out is priced but not counted, since Tramline can't see it; nor are requests or tax. The bucket also shows in the environment's cost, and its spend adds up like a service's. A self-hosted bucket costs nothing beyond its node: Garage's part of the node is counted like any container's.
 
 ## Reach a service
 

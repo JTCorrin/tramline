@@ -194,6 +194,7 @@ An AWS account can also hold buckets: pick it under **Where it lives** when addi
 - **The bucket:** in the region you chose, with Block Public Access on (all four settings), object ownership enforced (ACLs off), default encryption with S3-managed keys (SSE-S3), and the tag `tramline=bucket`. Its endpoint is `https://s3.<region>.amazonaws.com`.
 - **A key per service:** an IAM user `tl-…-<service>` under `/tramline/`, with `TramlineBucketKeyBoundary` as its boundary, an inline policy reaching only its bucket, and one access key. Tramline waits until AWS accepts the new key (IAM takes a few seconds) before the service starts. When the service stops referencing the bucket, the user and its key are deleted.
 - **Its size:** Tramline lists the bucket every 10 minutes while it has up to 10,000 objects. Past that it reads CloudWatch's daily `BucketSizeBytes` and `NumberOfObjects` instead, which lag by up to a day, so a big bucket costs two requests a count rather than many LISTs.
+- **Its cost:** S3 Standard's price in the region (e.g. $0.023 per GB-month in us-east-1), from AWS's price list and kept in the adapter's table, times what the bucket holds; a region not in the table is priced as us-east-1 and shown as an estimate. Traffic out is priced at $0.09/GB but not counted.
 - **Deleting it:** Tramline deletes every object and version, then the bucket.
 
 ## 3. Reaching Tramline

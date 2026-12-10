@@ -7,6 +7,7 @@ import {
 	type StorageKey
 } from '@tramline/adapter-sdk';
 import { LightsailError, type ClientOptions, type LightsailClient } from './client';
+import { lightsailPrices } from './storage-prices';
 
 /**
  * Lightsail object storage: buckets on a monthly plan, each made, counted
@@ -244,6 +245,8 @@ export function lightsailStorage<Creds>(
 			if (!(await find(api, bucket))) return;
 			await deleteKey(api, bucket, keyId);
 		},
+
+		prices: async (region) => lightsailPrices(region),
 
 		async usage(creds, bucket) {
 			checkName(bucket);

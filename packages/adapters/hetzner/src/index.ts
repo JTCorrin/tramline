@@ -315,7 +315,8 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 					? { accessKeyId: creds.s3AccessKey, secretAccessKey: creds.s3SecretKey }
 					: undefined,
 			fetch: options.fetch,
-			now: options.now
+			now: options.now,
+			toUsd
 		}),
 
 		async validate(creds) {

@@ -39,6 +39,7 @@ Install admins can put a canvas **Bucket** on this account's Hetzner Object Stor
 2. Edit the account under Nodes → Compute accounts, and fill in **S3 access key** and **S3 secret key**. Tramline stores the secret encrypted and never shows it again. Without them, the account can't be chosen for buckets.
 
 - **Price:** Hetzner bills Object Storage from the first bucket: a base price of €6.49 a month (excl. VAT, billed hourly up to that cap) at the time of writing, which includes 1 TB stored and 1 TB out; more is billed by use.
+- **Its cost:** the €6.49 base price, in US dollars at the ECB's daily rate and split between the buckets Tramline has in the project, plus €0.0087 per TB-hour stored past 1 TB across them (about €6.35 a TB a month), split by what each holds. Traffic out past 1 TB is €1.00 a TB, priced but not counted.
 - **Endpoint:** `https://<location>.your-objectstorage.com`, with the bucket addressed by name (`<bucket>.<location>.your-objectstorage.com`). The region is the location.
 - **Private:** buckets are made with the `private` ACL. Hetzner doesn't encrypt what it stores by default, so Tramline shows its buckets as unencrypted; encrypt in your app for anything sensitive.
 - **Keys:** a service is given the account's key when it deploys. When no service uses a bucket, there's nothing to revoke: the key belongs to the account. To replace the key, generate a new one in Hetzner, paste it into the account, and then delete the old one. Tramline gives services the new key within a minute and restarts them with it.

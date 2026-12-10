@@ -44,6 +44,7 @@ A DigitalOcean account can also hold buckets in Spaces, DigitalOcean's S3-compat
 - **The bucket:** a Space named `tl-…` in the region you chose, with a private ACL. Spaces encrypts what it stores. Its S3 endpoint is `https://<region>.digitaloceanspaces.com`.
 - **A key per service:** a Spaces access key named after the bucket and the service, with one grant: **read and write on that bucket only**. When the service stops referencing the bucket, Tramline deletes the key; it only deletes a key whose single grant is on that bucket, so the account's own keys are never touched.
 - **Its size:** Tramline lists the bucket every 10 minutes. Spaces has no API for a bucket's size, so past 50,000 objects the count is what it listed: a lower bound.
+- **Its cost:** the $5-a-month Spaces subscription, split between the buckets Tramline has on the account, plus $0.02 per GiB stored past 250 GiB across them, split by what each holds. Traffic out past 1 TiB is $0.01/GiB, priced but not counted.
 - **Deleting it:** Tramline deletes every object and version, then the bucket.
 
 Spaces has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.

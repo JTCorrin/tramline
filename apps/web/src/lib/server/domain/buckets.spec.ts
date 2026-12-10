@@ -12,7 +12,8 @@ import {
 	bucketKey,
 	container,
 	deployment,
-	environment
+	environment,
+	serviceSpend
 } from '../db/schema';
 import { buildDesiredState, containerName } from '../nodes/desired';
 import { redactorFor } from '../nodes/redact';
@@ -21,7 +22,14 @@ import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as adapters from './adapters';
 import { bucketInfo, checkStorage, confirmBucketDelete, withBucketKeys } from './buckets/lifecycle';
-import { RETRY_FIRST_MS, runBucketJobs, USAGE_EVERY_MS } from './buckets/jobs';
+import {
+	PRICES_EVERY_MS,
+	PRICES_RETRY_MS,
+	RETRY_FIRST_MS,
+	runBucketJobs,
+	USAGE_EVERY_MS
+} from './buckets/jobs';
+import { accrueSpend, environmentCosts } from '../prices/costs';
 import {
 	bucketName,
 	GARAGE_IMAGE,
@@ -504,6 +512,60 @@ describe('a bucket on a compute account', () => {
 		await runBucketJobs(ctx.db, testSecrets, now + USAGE_EVERY_MS);
 		expect(ctx.db.select().from(bucket).get()!.objects).toBe(4);
 		expect(() => services.remove(ctx, files.id)).toThrow(/still has 4 objects/);
+	});
+
+	it("keeps its provider's prices, and costs what it holds", async () => {
+		const { ctx, env, files } = onProvider();
+		changes.deploy(ctx, env.id);
+		const now = Date.now();
+		fake.storagePrices.current = null;
+		await runBucketJobs(ctx.db, testSecrets, now);
+		expect(bucketInfo(ctx, files, env).cost).toBeNull();
+		expect(environmentCosts(ctx, env.id).services).toContainEqual(
+			expect.objectContaining({ serviceId: files.id, monthly: null, storage: true, nodes: [] })
+		);
+
+		// asked for again a little later, not on every run
+		fake.storagePrices.current = {
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			egressPerUnit: 0.01,
+			source: 'https://storage.fake.invalid/pricing'
+		};
+		fake.buckets.get(bucketName(files.id, env.id))!.bytes = 50e9;
+		await runBucketJobs(ctx.db, testSecrets, now + 1000);
+		expect(bucketInfo(ctx, files, env).cost).toBeNull();
+		await runBucketJobs(ctx.db, testSecrets, now + Math.max(PRICES_RETRY_MS, USAGE_EVERY_MS));
+		expect(bucketInfo(ctx, files, env).cost).toMatchObject({
+			monthly: 1,
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			base: null,
+			estimate: false
+		});
+		expect(environmentCosts(ctx, env.id)).toMatchObject({ monthly: 1, complete: true });
+
+		// and a day later, prices again
+		fake.storagePrices.current = { ...fake.storagePrices.current, storedPerUnitMonth: 0.04 };
+		await runBucketJobs(ctx.db, testSecrets, now + PRICES_EVERY_MS / 2);
+		expect(bucketInfo(ctx, files, env).cost!.monthly).toBe(1);
+		await runBucketJobs(ctx.db, testSecrets, now + PRICES_EVERY_MS * 2);
+		expect(bucketInfo(ctx, files, env).cost!.monthly).toBe(2);
+
+		// spend accrues like any service's
+		accrueSpend(ctx.db, new Date(now), new Date(now + 5 * 60_000));
+		const spend = ctx.db
+			.select()
+			.from(serviceSpend)
+			.where(eq(serviceSpend.serviceId, files.id))
+			.get();
+		expect(spend!.amount).toBeCloseTo((2 * 5) / 60 / 730, 8);
+		fake.storagePrices.current = {
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			egressPerUnit: 0.01,
+			source: 'https://storage.fake.invalid/pricing'
+		};
 	});
 
 	it('keeps trying to revoke keys and delete the bucket when its environment goes', async () => {

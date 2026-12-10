@@ -411,7 +411,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'get_bucket',
 		{
 			description:
-				"A bucket service's bucket in an environment: whether it's made yet, its name, endpoint and region, where it lives (self-hosted Garage or a cloud account), whether keys are per service or shared, which services have keys, and how many objects and bytes it holds. Keys themselves are never shown.",
+				"A bucket service's bucket in an environment: whether it's made yet, its name, endpoint and region, where it lives (self-hosted Garage or a cloud account), whether keys are per service or shared, which services have keys, how many objects and bytes it holds, and (on a cloud account) what it costs a month at the provider's prices. Keys themselves are never shown.",
 			inputSchema: { serviceId: EntityId, environmentId: EntityId },
 			annotations: readOnly
 		},
