@@ -53,7 +53,7 @@ test('an agent adds Postgres and an app over MCP, wires DATABASE_URL and deploys
 	expect(project!.name).toBe('Agents');
 	const [env] = await tool<{ id: string }[]>(mcp, 'list_environments', { projectId: project!.id });
 
-	await tool(mcp, 'create_service', {
+	const postgres = await tool<{ id: string }>(mcp, 'create_service', {
 		projectId: project!.id,
 		kind: 'database',
 		engine: 'postgres'
@@ -73,6 +73,22 @@ test('an agent adds Postgres and an app over MCP, wires DATABASE_URL and deploys
 		serviceId: app.id,
 		set: { DATABASE_URL: '${{Postgres.DATABASE_URL}}' }
 	});
+
+	// reading before wiring: what Postgres offers, and the app's config as staged
+	const offered = await tool<{
+		referenceAs: string;
+		variables: { key: string; value: string; sealed: boolean }[];
+		provided: { key: string }[];
+	}>(mcp, 'list_variables', { environmentId: env!.id, serviceId: postgres.id });
+	expect(offered.referenceAs).toBe('${{Postgres.KEY}}');
+	expect(offered.variables.map((v) => v.key)).toContain('DATABASE_URL');
+	expect(offered.provided.map((v) => v.key)).toContain('TRAMLINE_PRIVATE_DOMAIN');
+	const config = await tool<{ effective: { networking: { port: number } }; staged: boolean }>(
+		mcp,
+		'get_service_config',
+		{ serviceId: app.id, environmentId: env!.id }
+	);
+	expect(config).toMatchObject({ effective: { networking: { port: 80 } }, staged: true });
 
 	const canvas = await tool<{ edges: unknown[] }>(mcp, 'get_canvas', { environmentId: env!.id });
 	expect(canvas.edges).toHaveLength(1);

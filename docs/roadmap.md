@@ -444,7 +444,15 @@ Database templates with generated credentials and connection variables, `${{Serv
 - **`packages/mcp`:** an MCP server (SDK 1.32.1) built only on `packages/client`, so an agent can do exactly what its token allows and never touches the database.
   - **Transports:** stdio (`TRAMLINE_URL=… TRAMLINE_TOKEN=… pnpm --filter @tramline/mcp start`), and stateless Streamable HTTP served by Tramline at `/mcp` with the token as a bearer.
   - **Tools:** `list_projects`, `list_environments`, `create_environment` (with `copyFrom`), `get_canvas`, `create_service` (image, repo or database), `update_service_config`, `set_variables`, `get_staged_changes`, `deploy`, `discard_changes`, `list_deployments` and `get_deployment_logs`.
-    - `deploy` and `discard_changes` carry `destructiveHint`; reads carry `readOnlyHint`.
+    - **Added since:**
+      - `get_service_config`: a service's full config, applied and effective, so an agent reads before it patches.
+      - `list_variables`: sealed values shown as `[sealed]`, with how to reference them and the variables Tramline provides, such as `TRAMLINE_PRIVATE_DOMAIN`.
+      - Custom domains: `list_domains`, `add_domain` (its result lists the DNS records to make), `verify_domain` and `remove_domain`.
+      - `redeploy`: restarts a service's latest deployment, or rolls back to an older one.
+      - `delete_service`: immediate, in every environment.
+      - Templates and nodes, with their phases.
+    - **Destructive:** `deploy`, `discard_changes`, `redeploy`, `delete_service` and `remove_domain` carry `destructiveHint`; reads carry `readOnlyHint`.
+    - **GET `/mcp`:** answers 405, since the server is stateless and pushes nothing. An empty event stream made clients reconnect and give up.
     - API errors (e.g. a missing scope) come back as tool errors the model can act on.
   - **Resources:** `tramline://environment/{id}/canvas` and `tramline://deployment/{id}/logs`.
   - **Prompt:** `deploy_repo_with_postgres`.
@@ -479,6 +487,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 - OAuth for `/mcp`, so agents can sign in without pasting a token.
 - Requiring 2FA for an organization.
 - Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8.
+- A one-off command in a service's container (`run_command`), for migrations and checks without a deploy. It needs its own design: an exec relayed through the agent, a scope of its own, and output that may hold secrets.
 
 ### Phase 6: Multi-node + adapter SDK + Proxmox adapter
 

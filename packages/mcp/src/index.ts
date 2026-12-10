@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { ApiError, type TramlineClient } from '@tramline/client';
 import {
+	type CustomDomain,
 	DATABASE_ENGINES,
 	EntityId,
 	ServiceConfigPatch,
@@ -15,8 +16,26 @@ export const SERVER_NAME = 'tramline';
 const INSTRUCTIONS = `Tramline deploys services onto your own infrastructure, like Railway.
 A project has environments (e.g. production); each has services drawn on a canvas.
 Changes are staged first: create services, update config and set variables, then
-call get_staged_changes to review and deploy to apply them. Reference another
-service's variables with \${{Service.KEY}} (e.g. \${{Postgres.DATABASE_URL}}).`;
+call get_staged_changes to review and deploy to apply them. Read before you change:
+get_service_config shows a service's config and list_variables its variables and the
+names other services can reference. Reference another service's variables with
+\${{Service.KEY}} (e.g. \${{Postgres.DATABASE_URL}}, \${{api.TRAMLINE_PRIVATE_DOMAIN}}).
+Custom domains, redeploy and delete_service act at once rather than being staged.`;
+
+/** Variables Tramline gives every service, which others can reference too. */
+const PROVIDED_VARIABLES = [
+	{ key: 'TRAMLINE_PRIVATE_DOMAIN', about: "Its name on the environment's private network" },
+	{ key: 'TRAMLINE_SERVICE_ID', about: "The service's id" },
+	{ key: 'TRAMLINE_SERVICE_NAME', about: "The service's name" },
+	{ key: 'TRAMLINE_ENVIRONMENT_ID', about: "The environment's id" },
+	{ key: 'TRAMLINE_ENVIRONMENT_NAME', about: "The environment's name" },
+	{ key: 'PORT', about: 'When networking.port is set' },
+	{ key: 'TRAMLINE_PUBLIC_DOMAIN', about: 'When it has a public domain' },
+	{ key: 'TRAMLINE_VOLUME_MOUNT_PATH', about: 'When it has a volume' }
+];
+
+/** What sealed values show as: the API never returns them. */
+const SEALED = '[sealed]';
 
 /** A tool's JSON result, as MCP text content. */
 const json = (value: unknown) => ({
@@ -43,6 +62,23 @@ const RepoUrl = z
 	.trim()
 	.max(256)
 	.pipe(z.url({ protocol: /^https?$/, message: 'Use an http:// or https:// repository URL' }));
+
+/** The DNS records a custom domain needs from the user. */
+function dnsRecords(domain: CustomDomain) {
+	const records: { type: string; name: string; value: string }[] = [
+		{ type: 'TXT', name: domain.verification.name, value: domain.verification.value }
+	];
+	if (domain.route === 'direct') {
+		records.push({
+			type: 'CNAME',
+			name: domain.hostname,
+			value:
+				domain.target ??
+				"the service's generated domain, once it has one (deploy it with a public domain)"
+		});
+	}
+	return records;
+}
 
 function requireEntityId(value: string | string[] | undefined, label: string): string {
 	if (typeof value !== 'string') throw new Error(`Invalid ${label}`);
@@ -219,10 +255,21 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 	);
 
 	server.registerTool(
+		'get_service_config',
+		{
+			description:
+				"A service's full config in one environment: source, build, deploy (start command, args, pre-deploy command, replicas, memory, files written into the container…), networking and volume. applied is what the last deploy used (null if never deployed), effective what the next deploy will use, and staged whether they differ. Read it before update_service_config.",
+			inputSchema: { serviceId: EntityId, environmentId: EntityId },
+			annotations: readOnly
+		},
+		({ serviceId, environmentId }) => run(() => client.services.config(serviceId, environmentId))
+	);
+
+	server.registerTool(
 		'update_service_config',
 		{
 			description:
-				"Stage a change to a service's config in one environment: source, build (builder, scan, watchPaths), deploy (startCommand, replicas, healthcheckPath, restartPolicy, cronSchedule, memoryMb), networking (port, publicDomain) or volume (mountPath). Sections merge.",
+				"Stage a change to a service's config in one environment: source, build (builder, buildCommand, scan, watchPaths), deploy (startCommand or args, preDeployCommand, replicas, healthcheckPath, restartPolicy, cronSchedule, memoryMb, files, dependsOn…), networking (port, publicDomain, tcpProxy) or volume (mountPath). Sections merge; a list such as files replaces the old one, so read get_service_config first.",
 			inputSchema: {
 				serviceId: EntityId,
 				environmentId: EntityId,
@@ -231,6 +278,34 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		},
 		({ serviceId, environmentId, patch }) =>
 			run(() => client.services.stageConfig(serviceId, environmentId, patch))
+	);
+
+	server.registerTool(
+		'list_variables',
+		{
+			description: `A service's variables in an environment (or the environment's shared variables when serviceId is omitted), with what changes are staged. Sealed values are write-only and show as "${SEALED}". For a service, also the variables Tramline provides it, which other services can reference too, and how to reference them.`,
+			inputSchema: { environmentId: EntityId, serviceId: EntityId.optional() },
+			annotations: readOnly
+		},
+		({ environmentId, serviceId }) =>
+			run(async () => {
+				const [variables, service] = await Promise.all([
+					client.variables.getAll(serviceId ? { environmentId, serviceId } : { environmentId }),
+					serviceId ? client.services.get(serviceId) : null
+				]);
+				const scope = service ? service.name : 'shared';
+				return {
+					...(service ? { service: service.name } : { shared: true }),
+					referenceAs: `\${{${scope}.KEY}}`,
+					variables: variables.map((v) => ({
+						key: v.key,
+						value: v.sealed ? SEALED : v.value,
+						sealed: v.sealed,
+						staged: v.staged
+					})),
+					...(service ? { provided: PROVIDED_VARIABLES } : {})
+				};
+			})
 	);
 
 	server.registerTool(
@@ -286,6 +361,111 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			annotations: { destructiveHint: true, openWorldHint: false }
 		},
 		({ environmentId }) => run(() => client.environments.discard(environmentId))
+	);
+
+	server.registerTool(
+		'redeploy',
+		{
+			description:
+				"Deploy a copy of a deployment, without staging anything: a restart when it's the service's latest deployment, a rollback when it's older. Give deploymentId, or serviceId and environmentId to restart the latest. Needs a token with the deploy scope.",
+			inputSchema: {
+				deploymentId: EntityId.optional(),
+				serviceId: EntityId.optional(),
+				environmentId: EntityId.optional()
+			},
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
+		},
+		({ deploymentId, serviceId, environmentId }) =>
+			run(async () => {
+				let id = deploymentId;
+				if (!id) {
+					if (!serviceId || !environmentId) {
+						throw new Error('Give deploymentId, or serviceId and environmentId');
+					}
+					const [latest] = await client.deployments.getAll({ serviceId, environmentId });
+					if (!latest) {
+						throw new Error('That service has never been deployed in this environment; use deploy');
+					}
+					id = latest.id;
+				}
+				return client.deployments.redeploy(id);
+			})
+	);
+
+	server.registerTool(
+		'delete_service',
+		{
+			description:
+				"Delete a service from its project at once, in every environment: its containers stop and its volumes, data, domains and deployments go with it. It isn't staged and can't be undone; to remove a service from one environment's plans instead, use discard_changes before it's deployed. Ask the user first. Needs a token with the deploy scope.",
+			inputSchema: { serviceId: EntityId },
+			annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
+		},
+		({ serviceId }) =>
+			run(async () => {
+				await client.services.remove(serviceId);
+				return { deleted: serviceId };
+			})
+	);
+
+	server.registerTool(
+		'list_domains',
+		{
+			description:
+				"A service's custom domains in an environment: whether each is verified, and the DNS records it needs.",
+			inputSchema: { serviceId: EntityId, environmentId: EntityId },
+			annotations: readOnly
+		},
+		(query) => run(() => client.domains.getAll(query))
+	);
+
+	server.registerTool(
+		'add_domain',
+		{
+			description:
+				"Add a custom domain (e.g. app.example.com) to a service in an environment. It applies at once, not on deploy, but serves no traffic until a TXT record proves it's the user's: the result lists the DNS records to create; then call verify_domain. route tunnel serves it through the install's Cloudflare tunnel, which creates the CNAME itself.",
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				hostname: z.string().trim().min(1).max(253),
+				route: z.enum(['direct', 'tunnel']).optional()
+			},
+			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false }
+		},
+		(input) =>
+			run(async () => {
+				const domain = await client.domains.create(input);
+				return {
+					domain,
+					dnsRecords: dnsRecords(domain),
+					next: 'Create these records, then call verify_domain.'
+				};
+			})
+	);
+
+	server.registerTool(
+		'verify_domain',
+		{
+			description:
+				"Check a custom domain's DNS now. Once its TXT record is found it's verified and starts serving; otherwise the result says why not.",
+			inputSchema: { domainId: EntityId },
+			annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true }
+		},
+		({ domainId }) => run(() => client.domains.verify(domainId))
+	);
+
+	server.registerTool(
+		'remove_domain',
+		{
+			description:
+				'Remove a custom domain from its service at once: it stops serving. Needs a token with the deploy scope.',
+			inputSchema: { domainId: EntityId },
+			annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
+		},
+		({ domainId }) =>
+			run(async () => {
+				await client.domains.remove(domainId);
+				return { removed: domainId };
+			})
 	);
 
 	server.registerTool(
