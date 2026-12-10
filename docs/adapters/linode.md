@@ -8,13 +8,30 @@ You need two things: a personal access token with Read/Write for Linodes and Fir
 
 1. Sign in to [Cloud Manager](https://cloud.linode.com/), open your profile menu (top right) and choose **API Tokens** → **Create a Personal Access Token**.
 2. Give it a label, e.g. `tramline`, and pick when it expires. Tramline stops being able to create or remove machines once it does, so pick **Never** or put a reminder in your calendar.
-3. Set **Linodes** to **Read/Write** and **Firewalls** to **Read/Write**. Leave everything else at **No Access**: Tramline reads regions, sizes and prices from Linode's public catalogue, which needs no scope.
+3. Set **Linodes** to **Read/Write** and **Firewalls** to **Read/Write**. Leave everything else at **No Access**: Tramline reads regions, sizes and prices from Linode's public catalogue, which needs no scope. For [buckets](#buckets-optional), also set **Object Storage** to **Read/Write**.
 4. Click **Create Token** and copy it: it is shown once.
 
 Enter it under Nodes → Compute accounts → Linode. Tramline stores it encrypted and never shows it again. Testing the account checks the token can read Linodes and Firewalls; whether it can write only shows when the first Linode is created, so pick Read/Write for both.
 
 - **Limits:** new accounts can only run a few Linodes at once. Linode's support raises the limit on request.
 - **Interfaces:** Tramline creates Linodes with configuration-profile interfaces, so the firewall covers the whole Linode. Accounts created before or after Linode Interfaces became generally available allow these by default. If your account is set to **Linode Interfaces only** (Account → Settings), creating a node fails and says so; allow configuration-profile interfaces again to use Tramline.
+
+## Buckets (optional)
+
+A Linode account can also hold buckets in Object Storage: pick it under **Where it lives** when adding a Bucket to a project. All it needs is **Object Storage: Read/Write** on the token. Skip this section if you don't want buckets on Linode.
+
+**What it costs:** Object Storage is a subscription that starts with the account's first bucket: at least **$5 a month**, which includes 250 GB stored, billed even when the buckets are empty. Tramline shows this where you pick the account. It only stops when you cancel Object Storage in Cloud Manager; deleting the last bucket doesn't.
+
+**Regions** are Object Storage's S3 endpoints, e.g. `us-east-1` or `us-iad-10`, listed with their Linode region and endpoint type (E0–E3). A region can have more than one; each has its own hostname, which is the bucket's endpoint (`https://<endpoint>.linodeobjects.com`).
+
+### What Tramline makes for buckets
+
+- **The bucket:** a bucket named `tl-…` at the chosen endpoint, with a private ACL and CORS off. Linode doesn't say Object Storage encrypts at rest, so Tramline shows these buckets as not encrypted: encrypt in your app for anything sensitive.
+- **A key per service:** a limited access key with **read_write** on that one bucket, labelled with the bucket's name and a hash of the service. When the service stops referencing the bucket, Tramline deletes the key; it only deletes a limited key whose single grant is that bucket, so other keys are never touched.
+- **Its size:** read from the bucket's own object count and size in Linode's API, one call every 10 minutes however big it is.
+- **Deleting it:** Linode's API can't delete objects in bulk, so Tramline makes a short-lived limited key on the bucket, deletes every object and version through the S3 API with it, deletes that key, then deletes the bucket.
+
+Object Storage has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.
 
 ## 2. Reaching Tramline
 
@@ -50,3 +67,5 @@ TRAMLINE_LINODE_TOKEN=… TRAMLINE_LINODE_REGION=us-east TRAMLINE_LINODE_OFFER=g
 ```
 
 It creates a Linode of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls stay, for the next run. A Nanode costs a cent or two for the few minutes it runs.
+
+With `TRAMLINE_LINODE_BUCKETS=1` (and optionally `TRAMLINE_LINODE_BUCKET_REGION`, default `us-east-1`), and Object Storage Read/Write on the token, it also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes it again. This starts the Object Storage subscription if the account has none.
