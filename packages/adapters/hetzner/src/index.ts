@@ -63,12 +63,7 @@ const credentials = z.object({
 			description:
 				'Optional: from the project’s Security → S3 credentials, for buckets. It reaches every bucket in the project, and every service using a bucket here shares it, so use a project only Tramline uses. Leave both blank if you don’t want buckets on Hetzner.'
 		}),
-	s3SecretKey: z
-		.string()
-		.trim()
-		.min(1)
-		.optional()
-		.meta({ title: 'S3 secret key', secret: true })
+	s3SecretKey: z.string().trim().min(1).optional().meta({ title: 'S3 secret key', secret: true })
 });
 
 export type HetznerCredentials = z.infer<typeof credentials>;
