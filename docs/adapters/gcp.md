@@ -22,6 +22,24 @@ Paste the file's contents into Nodes → Compute accounts → Google Cloud, or l
 
 If key creation is blocked, your organization enforces `iam.disableServiceAccountKeyCreation`. An organization admin can lift it for this project.
 
+## Buckets (optional)
+
+A Google Cloud account can also hold buckets: pick it under **Where it lives** when adding a Bucket to a project. Each bucket is a Cloud Storage bucket named `tl-…`, and each service that references it gets a key of its own. Skip this section if you don't want buckets on Google Cloud.
+
+1. **Use a project for Tramline alone.** Making buckets and their keys needs Storage Admin, which reaches every bucket in the project and can make S3 keys (HMAC keys) for any of its service accounts. In a project that holds nothing else, that's only Tramline's. The project Tramline's VMs live in is fine: they have no service account.
+2. **Turn on the IAM API** (`iam.googleapis.com`) under APIs & Services → Library. The Cloud Storage JSON API is on in new projects; the Cloud Monitoring API is optional (see below).
+3. **Give Tramline's service account these roles on the project:**
+   - **Storage Admin** (`roles/storage.admin`) to make, configure and delete buckets, set who can use each one, and make and delete HMAC keys.
+   - **A custom role for key accounts:** under IAM & Admin → Roles → Create role, add `iam.serviceAccounts.create`, `iam.serviceAccounts.delete` and `iam.serviceAccounts.get`, and nothing else. Don't use Service Account Admin instead: it can also change who may act as any service account, which a leaked key could use to take over a stronger one.
+   - **Monitoring Viewer** (`roles/monitoring.viewer`), optional: without it, a bucket of more than 10,000 objects shows at least what Tramline listed.
+
+### What Tramline makes for buckets
+
+- **The bucket:** in the region you chose, with uniform bucket-level access (no object ACLs), public access prevention enforced, and the label `tramline=bucket`. Google encrypts everything it stores. Its S3 endpoint is `https://storage.googleapis.com`.
+- **A key per service:** a service account `tl-<hash>` with no role in the project, given **Storage Object Admin** on its one bucket only, and an HMAC key for it: Cloud Storage's S3-compatible access key. A new service account takes a few seconds to be usable; Tramline waits for it. When the service stops referencing the bucket, the HMAC key is deactivated and deleted, the account's role on the bucket removed, and the account deleted.
+- **Its size:** Tramline lists the bucket every 10 minutes while it has up to 10,000 objects. Past that it reads Cloud Monitoring's daily `storage/object_count` and `storage/total_bytes` instead, which lag by up to a day.
+- **Deleting it:** Tramline deletes every object and noncurrent version, then the bucket.
+
 ## 3. Reaching Tramline
 
 VMs enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
@@ -44,3 +62,5 @@ TRAMLINE_GCP_KEY_FILE=key.json TRAMLINE_GCP_REGION=us-central1 \
 ```
 
 It creates an `e2-micro`, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewall rules stay, for the next run.
+
+With the [bucket roles](#buckets-optional) in place, the same command also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes the bucket again.

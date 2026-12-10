@@ -21,10 +21,21 @@ const COMPUTE_ORIGIN = new URL(COMPUTE).origin;
 /** The public price catalog; reading it needs no role, only the API turned on. */
 export const BILLING = 'https://cloudbilling.googleapis.com/v1/';
 const BILLING_ORIGIN = new URL(BILLING).origin;
+/** Cloud Storage, IAM (bucket keys' service accounts) and Cloud Monitoring (bucket sizes). */
+export const STORAGE = 'https://storage.googleapis.com/storage/v1/';
+export const IAM = 'https://iam.googleapis.com/v1/';
+export const MONITORING = 'https://monitoring.googleapis.com/v3/';
+/** The APIs buckets use, each limited to its own path. */
+const STORAGE_APIS = [STORAGE, IAM, MONITORING].map((url) => new URL(url));
 export const SCOPE = [
 	'https://www.googleapis.com/auth/compute',
 	'https://www.googleapis.com/auth/cloud-billing.readonly'
 ].join(' ');
+/**
+ * Buckets' calls get a token of their own: IAM has no narrower scope than
+ * this, so the service account's roles are what limit it.
+ */
+export const STORAGE_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
 export interface ClientOptions {
 	fetch?: typeof fetch;
@@ -70,9 +81,9 @@ export class GcpClient {
 		return this.key.project_id;
 	}
 
-	async #token() {
+	async #token(scope = SCOPE) {
 		const cacheKey = createHash('sha256')
-			.update(`${this.key.client_email}\n${this.key.private_key}`)
+			.update(`${this.key.client_email}\n${this.key.private_key}\n${scope}`)
 			.digest('hex');
 		const cached = tokens.get(cacheKey);
 		if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
@@ -86,7 +97,7 @@ export class GcpClient {
 		const claims = base64url(
 			JSON.stringify({
 				iss: this.key.client_email,
-				scope: SCOPE,
+				scope,
 				aud: audience,
 				iat: now,
 				exp: now + 3600
@@ -159,6 +170,30 @@ export class GcpClient {
 		);
 	}
 
+	/**
+	 * A call to Cloud Storage, IAM or Cloud Monitoring, for buckets; `url` is
+	 * a full URL under one of them.
+	 */
+	storageCall<T>(method: string, url: string, body?: unknown): Promise<T> {
+		const parsed = new URL(url);
+		if (
+			!STORAGE_APIS.some(
+				(api) => parsed.origin === api.origin && parsed.pathname.startsWith(api.pathname)
+			)
+		) {
+			throw new AdapterError(
+				'Only the Cloud Storage, IAM and Monitoring APIs are used for buckets'
+			);
+		}
+		return this.#request<T>(
+			method,
+			parsed.href,
+			body,
+			(status, message) => explainStorage(status, message, this.project),
+			STORAGE_SCOPE
+		);
+	}
+
 	/** A Cloud Billing catalog read; `path` is relative to `v1/`. */
 	catalog<T>(path: string): Promise<T> {
 		const parsed = new URL(`${BILLING}${path}`);
@@ -176,12 +211,13 @@ export class GcpClient {
 		method: string,
 		url: string,
 		body: unknown,
-		describe: (status: number, message: string) => string
+		describe: (status: number, message: string) => string,
+		scope = SCOPE
 	): Promise<T> {
 		const response = await this.#send(url, {
 			method,
 			headers: {
-				authorization: `Bearer ${await this.#token()}`,
+				authorization: `Bearer ${await this.#token(scope)}`,
 				...(body === undefined ? {} : { 'content-type': 'application/json' })
 			},
 			body: body === undefined ? undefined : JSON.stringify(body)
@@ -240,6 +276,17 @@ function explain(status: number, message: string, project: string) {
 	}
 	if (status === 403) {
 		return `Google Cloud refused: ${message}. Give the service account the Compute Instance Admin (v1) role on project ${project}.`;
+	}
+	return `Google Cloud: ${message}`;
+}
+
+/** Cloud Storage's and IAM's messages, with what to do about the usual ones. */
+function explainStorage(status: number, message: string, project: string) {
+	if (/has not been used in project|is disabled/.test(message)) {
+		return `An API buckets need is off in project ${project}: ${message} Turn it on under APIs & Services → Library.`;
+	}
+	if (status === 403) {
+		return `Google Cloud refused: ${message}. Give the service account the bucket roles in docs/adapters/gcp.md.`;
 	}
 	return `Google Cloud: ${message}`;
 }
