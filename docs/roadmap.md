@@ -420,6 +420,7 @@ Database templates with generated credentials and connection variables, `${{Serv
   - The deployment shows the next run, recent runs and **Run now**. Output goes to the deployment log, including for runs that finish between two agent passes.
   - Invalid schedules are refused at deploy.
 - **Watch paths** (deferred from Phase 3b): gitignore-style patterns in Build settings.
+- **Variables-only changes reuse the image ✅** (unit-tested): applying a change to variables alone, with the commit, repository settings and build settings unchanged and auto-deploy on, runs the image already built with its scan, rather than building again uncached (variables reach builds as secrets, so any change missed the cache). It builds anyway for variables frameworks bake in (`NEXT_PUBLIC_`, `VITE_`, `PUBLIC_`, `REACT_APP_`, `NUXT_PUBLIC_`, `EXPO_PUBLIC_`), or when the service turns on **Rebuild when variables change**. **Rebuild** on a deployment (`POST /deployments/:id/redeploy {"rebuild": true}`, the MCP `redeploy` tool's `rebuild`) builds its commit again.
   - A push or poll deploys only if a changed file matches, in addition to the root directory.
   - `**` crosses directories, a pattern without `/` matches at any depth, and `!` excludes, with the last match deciding.
 - **Postgres data browser:** a read-only "Data" tab on Postgres services lists tables and pages through rows, 50 at a time.

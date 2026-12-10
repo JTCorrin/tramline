@@ -19,6 +19,7 @@ import { bucketVariables, ensureBuckets, grantsIn } from './buckets/lifecycle';
 import { builtinVariables, resolveVariables } from './resolve';
 import { describeConfigChanges, scopeOf } from './staging';
 import { pruneSeals, sealedIds } from './variables';
+import { reusableImage } from './reuse-image';
 import { hasStaged, loadEnvironmentState } from './state';
 
 export function summary(ctx: Ctx, environmentId: string): StagedChanges {
@@ -194,8 +195,18 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 
 		return affected
 			.filter((svc) => svc.effective.source)
-			.map((svc) =>
-				tx
+			.map((svc) => {
+				const vars = variables.get(svc.service.id) ?? {};
+				// only variables changed: run the image already built rather than build it again
+				const reused = reusableImage(
+					tx,
+					ctx.secrets,
+					svc.service.id,
+					environmentId,
+					svc.effective,
+					vars
+				);
+				const row = tx
 					.insert(deployment)
 					.values({
 						id: newId('deployment'),
@@ -203,22 +214,32 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 						environmentId,
 						status: 'queued',
 						config: svc.effective,
-						variables: ctx.secrets.encrypt(JSON.stringify(variables.get(svc.service.id) ?? {})),
-						bucketGrants: grantsIn(variables.get(svc.service.id) ?? {}),
+						variables: ctx.secrets.encrypt(JSON.stringify(vars)),
+						bucketGrants: grantsIn(vars),
 						sensitiveKeys: [...(sensitive.get(svc.service.id) ?? [])].sort(),
+						...(reused && { image: reused.image, commit: reused.commit, scan: reused.scan }),
 						createdBy: ctx.userId
 					})
 					.returning()
-					.get()
-			);
+					.get();
+				return { row, reused };
+			});
 	});
 
-	for (const dep of created) systemLog(ctx.settings.dataDir, dep.id, 'Queued');
+	for (const { row, reused } of created) {
+		systemLog(
+			ctx.settings.dataDir,
+			row.id,
+			reused
+				? `Queued with the image ${reused.from} built from ${reused.commit.slice(0, 7)}: only variables changed, so there's nothing to build. Redeploy with a fresh build, or turn on "Rebuild when variables change", if the build uses them.`
+				: 'Queued'
+		);
+	}
 	notifyNodes();
 	publish({ type: 'changes', projectId: env.projectId, environmentId });
 	publish({ type: 'deployments', projectId: env.projectId, environmentId });
 	publish({ type: 'services', projectId: env.projectId });
-	return created.map((row) => deploymentDto(row));
+	return created.map(({ row }) => deploymentDto(row));
 }
 
 function neverDeployed(db: DbOrTx, serviceId: string) {

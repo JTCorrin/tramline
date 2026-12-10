@@ -178,6 +178,28 @@
 				}}
 			/>
 		</Setting>
+		<div class="flex items-start justify-between gap-4">
+			<div class="space-y-1">
+				<label for="build-rebuild-variables" class="flex items-center gap-2 text-sm font-medium">
+					Rebuild when variables change
+					{#if staged('rebuildOnVariableChange')}
+						<span class="size-1.5 rounded-full bg-amber-400" title="Changed, not deployed yet"
+						></span>
+					{/if}
+				</label>
+				<p class="text-xs text-muted-foreground">
+					Off: a change to variables alone runs the image already built, in seconds. Variables
+					frameworks bake into a build (NEXT_PUBLIC_, VITE_, PUBLIC_…) rebuild anyway. Turn on if
+					the build reads other variables.
+				</p>
+			</div>
+			<Switch
+				id="build-rebuild-variables"
+				checked={!!config.build.rebuildOnVariableChange}
+				onCheckedChange={(checked) => stageBuild({ rebuildOnVariableChange: checked })}
+				aria-label="Rebuild when variables change"
+			/>
+		</div>
 	</section>
 {/if}
 

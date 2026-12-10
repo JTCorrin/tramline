@@ -104,7 +104,12 @@ export const BuildConfig = z.object({
 	 * Gitignore-style patterns, relative to the repository root: a push
 	 * deploys only if it changes a matching file. Empty means any change.
 	 */
-	watchPaths: z.array(z.string().trim().min(1).max(200)).max(50)
+	watchPaths: z.array(z.string().trim().min(1).max(200)).max(50),
+	/**
+	 * Build again when only variables change. Off: the running image is reused,
+	 * unless a changed variable is one frameworks bake in (`NEXT_PUBLIC_…`).
+	 */
+	rebuildOnVariableChange: z.boolean().optional()
 });
 
 export const RESTART_POLICIES = ['on_failure', 'always', 'never'] as const;

@@ -39,11 +39,18 @@
 	const RUNNING = new Set(['queued', 'building', 'deploying', 'active', 'crashed']);
 	const latestLive = $derived(deployments?.find((d) => d.status === 'active')?.id);
 
-	async function act(action: 'redeploy' | 'remove', deployment: Deployment, label: string) {
+	async function act(
+		action: 'redeploy' | 'rebuild' | 'remove',
+		deployment: Deployment,
+		label: string
+	) {
 		try {
-			const result = await client.deployments[action](deployment.id);
+			const result =
+				action === 'rebuild'
+					? await client.deployments.redeploy(deployment.id, { rebuild: true })
+					: await client.deployments[action](deployment.id);
 			toast.success(label);
-			if (action === 'redeploy') open = result.id;
+			if (action !== 'remove') open = result.id;
 		} catch (error) {
 			reportError(error);
 		}
@@ -108,6 +115,16 @@
 							>
 								Redeploy
 							</Button>
+							{#if deployment.commit}
+								<Button
+									variant="ghost"
+									size="sm"
+									title="Build this commit again, rather than run the image it built"
+									onclick={() => act('rebuild', deployment, 'Rebuilding')}
+								>
+									Rebuild
+								</Button>
+							{/if}
 						{:else if deployment.status === 'removed' && deployment.id !== latestLive}
 							<Button
 								variant="ghost"
