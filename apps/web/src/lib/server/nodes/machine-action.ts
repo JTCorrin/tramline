@@ -8,6 +8,15 @@ import type { MachineAction } from '../db/schema';
 export const MACHINE_WORKING_MS = 30 * 60_000;
 /** How long a machine may take to come back after its provider restarted it. */
 export const MACHINE_BACK_MS = 15 * 60_000;
+/**
+ * After a resize: some providers (Linode) move the machine to another host
+ * first, which takes longer the bigger its disk.
+ */
+export const MACHINE_RESIZED_BACK_MS = 45 * 60_000;
+
+const backMs = (action: MachineAction) =>
+	action.kind === 'resize' ? MACHINE_RESIZED_BACK_MS : MACHINE_BACK_MS;
+const noun = (action: MachineAction) => (action.kind === 'resize' ? 'resize' : 'restart');
 
 /**
  * The action as it stands now: a `working` or `waiting` one that has taken
@@ -24,26 +33,26 @@ export function currentMachineAction(
 		return {
 			...action,
 			state: 'failed',
-			error: `Tramline lost track of ${name}'s restart. Check the machine with its provider.`
+			error: `Tramline lost track of ${name}'s ${noun(action)}. Check the machine with its provider.`
 		};
 	}
 	if (
 		action.state === 'waiting' &&
 		action.sentAt &&
-		now - Date.parse(action.sentAt) >= MACHINE_BACK_MS
+		now - Date.parse(action.sentAt) >= backMs(action)
 	) {
 		const minutes = Math.round((now - Date.parse(action.sentAt)) / 60_000);
 		return {
 			...action,
 			state: 'failed',
-			error: `${name} hasn't come back ${minutes} minutes after its restart. Check the machine with its provider.`
+			error: `${name} hasn't come back ${minutes} minutes after its ${noun(action)}. Check the machine with its provider.`
 		};
 	}
 	return action;
 }
 
 /**
- * The machine is restarting, so going quiet is expected: it isn't
+ * The machine is restarting or changing size, so going quiet is expected: it isn't
  * reported offline, and a spot machine isn't taken for one its provider took back.
  */
 export const machineBusy = (action: MachineAction | null | undefined, now = Date.now()) => {

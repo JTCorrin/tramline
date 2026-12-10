@@ -296,6 +296,20 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			202
 		);
 	}
+	if ((m = path.match(/^instances\/([^/]+)\/upgrades$/)) && method === 'GET') {
+		const instance = instances.get(m[1]!);
+		if (!instance) return apiError(404, 'Invalid instance-id.');
+		const now = PLANS.find((p) => p.id === instance.plan)!;
+		const plans = PLANS.filter(
+			(p) =>
+				p.id !== now.id &&
+				p.locations.includes(instance.region!) &&
+				p.vcpu_count >= now.vcpu_count &&
+				p.ram >= now.ram &&
+				p.disk >= now.disk
+		).map((p) => p.id);
+		return json({ upgrades: { plans } });
+	}
 	if ((m = path.match(/^instances\/([^/]+)\/(reboot|start)$/)) && method === 'POST') {
 		const instance = instances.get(m[1]!);
 		if (!instance) return apiError(404, 'Invalid instance-id.');
@@ -649,6 +663,14 @@ describe('Vultr adapter', () => {
 		await adapter.destroyNode(creds(), first.id);
 		expect(await adapter.getNode(creds(), first.id)).toBeNull();
 		await adapter.destroyNode(creds(), first.id);
+	});
+
+	it('upgrades the plan of an instance it tagged, and refuses a smaller one', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.resize!(creds(), node.id, 'vc2-2c-4gb');
+		expect(instances.get(node.id)!.plan).toBe('vc2-2c-4gb');
+		await expect(adapter.resize!(creds(), node.id, 'vc2-1c-1gb')).rejects.toThrow(/only upgrades/);
+		await expect(adapter.resize!(creds(), node.id, 'nope')).rejects.toThrow(/only upgrades/);
 	});
 
 	it('reboots instances it tagged, and starts one that is stopped', async () => {

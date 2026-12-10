@@ -2,10 +2,14 @@ import type {
 	CreatedJoinToken,
 	CreateJoinToken,
 	DrainResult,
+	AdapterOffer,
+	NodeSizes,
 	NodeSummary,
+	ResizeNode,
 	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
+import { ResizeNode as ResizeNodeSchema } from '@tramline/contracts';
 import { and, asc, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { ulid } from 'ulid';
@@ -32,7 +36,9 @@ import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
 import {
+	cantResize,
 	destroyMachine,
+	machineToResize,
 	machineToRestart,
 	opensEdgePorts,
 	resizeMachineDisk,
@@ -140,6 +146,11 @@ export function list(ctx: Ctx): NodeSummary[] {
 					account && row.providerNodeId && restartsMachines(getAdapter(account.adapter))
 						? ('managed' as const)
 						: ('manual' as const),
+				resize: !row.adapterAccountId
+					? ('manual' as const)
+					: cantResize(row, account ?? undefined, account ? getAdapter(account.adapter) : undefined)
+						? ('replace' as const)
+						: ('managed' as const),
 				machineAction: machineActionSummary(row),
 				mesh: row.meshAddress
 					? {
@@ -161,7 +172,8 @@ function machineActionSummary(row: typeof node.$inferSelect): NodeSummary['machi
 			kind: action.kind,
 			state: action.state,
 			error: action.error,
-			requestedAt: action.requestedAt
+			requestedAt: action.requestedAt,
+			offer: action.offer ?? null
 		}
 	);
 }
@@ -349,19 +361,50 @@ export async function machineActionsSettled() {
 export async function restart(ctx: Ctx, id: string) {
 	requireInstallAdmin(ctx, 'restart nodes');
 	const row = requireNode(ctx, id);
-	if (machineBusy(row.machineAction)) {
-		throw new AppError('conflict', `${row.name} is already restarting`);
-	}
+	refuseWhileBusy(row);
 	const target = await machineToRestart(ctx, row);
-	const requestedAt = new Date().toISOString();
+	startMachineAction(ctx, row, { kind: 'restart' }, () => target.restart());
+	return list(ctx).find((n) => n.id === id)!;
+}
+
+function refuseWhileBusy(row: typeof node.$inferSelect) {
+	const action = currentMachineAction(row.machineAction, row.name);
+	if (action && machineBusy(row.machineAction)) {
+		throw new AppError(
+			'conflict',
+			`${row.name} is already ${action.kind === 'resize' ? 'changing size' : 'restarting'}`
+		);
+	}
+}
+
+/**
+ * Records an action on a node's machine as `working`, and has the provider
+ * do it in the background: then `waiting` for the agent's hello, after
+ * `done`, or `failed` with the provider's error.
+ */
+function startMachineAction(
+	ctx: Ctx,
+	row: typeof node.$inferSelect,
+	what: Pick<MachineAction, 'kind' | 'offer'>,
+	work: () => Promise<void>,
+	done?: () => void
+) {
 	const set = (action: MachineAction) => {
-		ctx.db.update(node).set({ machineAction: action }).where(eq(node.id, id)).run();
+		ctx.db.update(node).set({ machineAction: action }).where(eq(node.id, row.id)).run();
 		notifyNodes();
 	};
-	const base = { kind: 'restart' as const, requestedBy: ctx.userId, requestedAt, sentAt: null };
+	const base = {
+		...what,
+		requestedBy: ctx.userId,
+		requestedAt: new Date().toISOString(),
+		sentAt: null
+	};
 	set({ ...base, state: 'working', error: null });
-	const run = target.restart().then(
-		() => set({ ...base, state: 'waiting', error: null, sentAt: new Date().toISOString() }),
+	const run = work().then(
+		() => {
+			done?.();
+			set({ ...base, state: 'waiting', error: null, sentAt: new Date().toISOString() });
+		},
 		(error: unknown) =>
 			set({
 				...base,
@@ -371,6 +414,92 @@ export async function restart(ctx: Ctx, id: string) {
 	);
 	underWay.add(run);
 	void run.finally(() => underWay.delete(run));
+}
+
+/** Why a machine can't move from `current` to `size`, or null when it can. */
+function sizeRefused(
+	row: typeof node.$inferSelect,
+	current: Pick<AdapterOffer, 'arch' | 'vcpus' | 'memoryMb' | 'diskGb'> | null,
+	size: Pick<AdapterOffer, 'id' | 'arch' | 'vcpus' | 'memoryMb' | 'diskGb' | 'gpu'>,
+	can: { shrink: boolean; growsDisk: boolean },
+	account: string
+) {
+	if (size.id === row.offer) return `${row.name} is this size now`;
+	if (size.gpu) return 'GPU sizes need a machine made for them: add a node of this size instead';
+	const arch = current?.arch ?? (row.info?.arch === 'arm64' ? 'arm64' : 'amd64');
+	if (size.arch !== arch) return `${row.name}'s disk is for ${arch}, and this size is ${size.arch}`;
+	if (!current) return null;
+	const smaller =
+		size.vcpus < current.vcpus ||
+		size.memoryMb < current.memoryMb ||
+		(can.growsDisk && (size.diskGb ?? 0) < (current.diskGb ?? 0));
+	if (smaller && !can.shrink) return `${account} only moves machines to bigger sizes`;
+	if (smaller && can.growsDisk && (size.diskGb ?? 0) < (current.diskGb ?? 0)) {
+		return `${row.name}'s disk is ${current.diskGb} GB, and a disk can't shrink`;
+	}
+	return null;
+}
+
+/**
+ * The sizes a node's machine could move to on its provider, priced, each
+ * with why not when it can't. For install admins, as resizing is.
+ */
+export async function sizes(ctx: Ctx, id: string): Promise<NodeSizes> {
+	requireInstallAdmin(ctx, 'resize nodes');
+	const row = requireNode(ctx, id);
+	const target = await machineToResize(ctx, row);
+	const offers = (await target.offers()).map((o) => ({
+		...o,
+		includedEgressGb: o.includedEgressGb ?? null
+	}));
+	const current = offers.find((o) => o.id === row.offer) ?? null;
+	return {
+		current,
+		sizes: offers.map((o) => ({
+			...o,
+			refused: sizeRefused(row, current, o, target.capability, target.account.name)
+		})),
+		addressMayChange: target.capability.addressMayChange,
+		growsDisk: target.capability.growsDisk,
+		shrink: target.capability.shrink
+	};
+}
+
+/**
+ * Moves the machine behind a node to another of its region's sizes, through
+ * the provider that created it: for a node that keeps running out of
+ * memory, say. The machine is stopped while its size changes, so its
+ * services are down for a few minutes, then come back by themselves. The
+ * node's size, and so its price, changes once the provider has done it; it
+ * shows "Changing size…" until its agent says hello again.
+ */
+export async function resize(ctx: Ctx, id: string, input: ResizeNode) {
+	requireInstallAdmin(ctx, 'resize nodes');
+	const parsed = ResizeNodeSchema.parse(input);
+	const row = requireNode(ctx, id);
+	refuseWhileBusy(row);
+	const target = await machineToResize(ctx, row);
+	const offers = await target.offers();
+	const size = offers.find((o) => o.id === parsed.offer);
+	if (!size) {
+		throw new AppError(
+			'validation_failed',
+			`There is no size ${parsed.offer} in ${row.region} on ${target.account.name}`
+		);
+	}
+	const current = offers.find((o) => o.id === row.offer) ?? null;
+	const refused = sizeRefused(row, current, size, target.capability, target.account.name);
+	if (refused) throw new AppError('validation_failed', refused);
+	startMachineAction(
+		ctx,
+		row,
+		{ kind: 'resize', offer: size.id },
+		() => target.resize(size.id),
+		() => {
+			ctx.db.update(node).set({ offer: size.id, offerGpu: null }).where(eq(node.id, id)).run();
+			console.log(`[nodes] ${row.name} is now ${size.name} on ${target.account.name}`);
+		}
+	);
 	return list(ctx).find((n) => n.id === id)!;
 }
 

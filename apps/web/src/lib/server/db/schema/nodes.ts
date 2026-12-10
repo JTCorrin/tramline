@@ -103,12 +103,14 @@ export interface OfferGpu {
 }
 
 /**
- * A restart of a node's machine, through its provider. `working` while the
+ * A restart or resize of a node's machine, through its provider. `working` while the
  * provider is asked; `waiting` once it has restarted it, until the agent
  * says hello again, which clears it; `failed` with the reason.
  */
 export interface MachineAction {
-	kind: 'restart';
+	kind: 'restart' | 'resize';
+	/** The size a resize moves the machine to; its node's `offer` becomes this once the provider has done it. */
+	offer?: string | null;
 	state: 'working' | 'waiting' | 'failed';
 	error: string | null;
 	requestedBy: string | null;

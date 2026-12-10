@@ -487,7 +487,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 
 - OAuth for `/mcp`, so agents can sign in without pasting a token.
 - Requiring 2FA for an organization.
-- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8. `list_nodes` and `restart_node` are there; `restart_node` needs an install admin, so tokens can't use it until node admin has a scope of its own.
+- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8. `list_nodes`, `restart_node` and `resize_node` are there; the last two need an install admin, so tokens can't use them until node admin has a scope of its own.
 - A one-off command in a service's container (`run_command`), for migrations and checks without a deploy. It needs its own design: an exec relayed through the agent, a scope of its own, and output that may hold secrets.
 
 ### Phase 6: Multi-node + adapter SDK + Proxmox adapter
@@ -718,6 +718,29 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Control plane:** `POST /nodes/:id/restart`, for install admins. The provider is asked in the background; the node records the action (`machineAction`): `working`, then `waiting` until its agent says hello again, which clears it. Past 30 minutes working or 15 waiting, it shows as failed with what to check. While it's under way the node isn't reported offline, and a spot machine stopped for it isn't taken for one its provider took back.
   - **UI:** **Restart** in the inspector and the node list, with a confirmation; an offline node whose adapter can restart it offers **Restart machine** prominently; a **Restarting** badge on the canvas.
   - **MCP:** `restart_node`. Nodes are the install's, so it needs an install admin signed in; API tokens are refused, as for other node changes.
+- **Changing a node's size ✅** (unit-tested against each provider's fake API; not yet run against real accounts): for a node that keeps running out of memory.
+  - **Adapter SDK:**
+    - An optional `resize(creds, id, offer)` checks the size before it stops anything, stops the machine if it must, changes the size and starts it again.
+    - `capabilities.resize` says whether it can shrink, whether a bigger size's disk grows the machine's for good, and whether stopping may change the public IP. Conformance checks the method and the flags agree.
+  - **Adapters:**
+    - GCP: stop, `setMachineType`, start.
+    - AWS: `StopInstances`, `ModifyInstanceAttribute` instance type, `StartInstances`.
+    - Hetzner: shutdown (power off after two minutes), `change_type` with `upgrade_disk: false`, power on.
+    - DigitalOcean: shutdown (power off if it fails), `resize` with `disk: false`, power on.
+    - Linode: `resize` with `allow_auto_disk_resize: false`, which migrates the machine.
+    - Vultr: plan upgrade, only to the plans `upgrades` lists.
+    - Proxmox: cores and memory, then a shutdown and start.
+    - Lightsail, Azure, Lambda and manual have none.
+  - **Control plane:**
+    - `GET /nodes/:id/sizes` lists the region's sizes with prices, and why not for each one the machine can't move to: GPU sizes, another architecture, a smaller size where the provider only grows machines, a disk that can't shrink.
+    - `POST /nodes/:id/resize { offer }` refuses spot, pool and GPU machines and providers without resize, and says to add a node of the size instead.
+    - It runs in the background, like a restart (`machineAction` kind `resize`), and allows 45 minutes to come back, since Linode migrates.
+    - The node's `offer`, and so its price, changes once the provider has done it.
+  - **UI:**
+    - **Change size** in the inspector opens a picker with monthly prices and the reason each greyed-out size can't be chosen.
+    - The picker warns that the machine stops, that its IP may change on GCP and AWS, that a bigger disk stays, and how the price changes.
+    - Machines that can't be resized say to add a node of the size instead.
+  - **MCP:** `resize_node`, which needs an install admin, like `restart_node`.
 - **Mesh endpoints follow the machine's address ✅** (unit-tested): a machine stopped and started (on GCP with an ephemeral IP, on AWS without an Elastic IP, on Azure with a dynamic one) comes back with a new public address, while its agent still offers the one cloud-init found when it was set up. Peers kept dialling the old one, so the node's services couldn't be reached through the tunnel or edge on other nodes.
   - **How:** whenever an agent says hello (it does as it starts, so after any restart), the control plane asks the provider for the machine's address. When it has changed, it's recorded (`publicAddress`), the mesh endpoint takes it in place of the agent's (same port), and peers get the new one with the next desired state.
   - **Precedence:** an endpoint an admin sets under the node's Settings stays as set (`meshEndpointPinned`); clearing it goes back to the agent's, with the provider's address. An agent configured with a name rather than an address keeps it. Nodes enrolled by hand, and machines behind NAT (no endpoint offered), are left alone.

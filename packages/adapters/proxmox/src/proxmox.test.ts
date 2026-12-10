@@ -131,6 +131,11 @@ async function handle(method: string, url: URL, form: URLSearchParams) {
 		vm.resets = (vm.resets ?? 0) + 1;
 		return task(vm.node);
 	}
+	if (vm && m![3] === '/status/shutdown' && method === 'POST') {
+		expect(form.get('forceStop')).toBe('1');
+		vm.status = 'stopped';
+		return task(vm.node);
+	}
 	if (vm && m![3] === '/status/stop' && method === 'POST') {
 		vm.status = 'stopped';
 		return task(vm.node);
@@ -311,6 +316,19 @@ describe('the Proxmox adapter', () => {
 		expect(await adapter.getNode(creds(), '100')).toBeNull();
 		// already gone is fine
 		await adapter.destroyNode(creds(), '555');
+	});
+
+	it('sets the cores and memory of a VM it created, then shuts it down and starts it', async () => {
+		await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.vmid === 101)!;
+		vm.status = 'running';
+		await adapter.resize!(creds(), '101', 'medium');
+		expect(vm.config).toMatchObject({ cores: '4', memory: '8192' });
+		expect(vm.status).toBe('running');
+		await expect(adapter.resize!(creds(), '101', 'huge')).rejects.toThrow('There is no size huge');
+		await expect(adapter.resize!(creds(), '100', 'small')).rejects.toThrow(
+			"wasn't created by Tramline"
+		);
 	});
 
 	it('resets a VM it created, and starts one that has stopped', async () => {

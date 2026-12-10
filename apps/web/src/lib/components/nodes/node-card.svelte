@@ -14,7 +14,11 @@
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import type { NodeSummary, PublicAccess, UpdateNode } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
-	import MachineRestart, { restartMachine, restarting } from './machine-restart.svelte';
+	import MachineRestart, {
+		machineBadge,
+		restartMachine,
+		restarting
+	} from './machine-restart.svelte';
 	import SshFailures from './ssh-failures.svelte';
 
 	let {
@@ -153,7 +157,7 @@
 			{node.status}
 		</span>
 		{#if restarting(node)}
-			<Badge variant="secondary" data-testid="node-restarting">Restarting</Badge>
+			<Badge variant="secondary" data-testid="node-restarting">{machineBadge(node)}</Badge>
 		{/if}
 		{#if node.reclaimedAt}
 			<Badge variant="secondary" data-testid="node-reclaimed">Taken back</Badge>

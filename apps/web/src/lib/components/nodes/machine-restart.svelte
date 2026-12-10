@@ -4,9 +4,16 @@
 	import { reportError } from '#lib/forms.js';
 	import type { NodeSummary } from '@tramline/contracts';
 
-	/** A restart under way: asked of the provider, or waiting for the machine to come back. */
+	/**
+	 * A restart or resize under way: asked of the provider, or waiting for the
+	 * machine to come back.
+	 */
 	export const restarting = (node: NodeSummary) =>
 		node.machineAction?.state === 'working' || node.machineAction?.state === 'waiting';
+
+	/** What the node's badge says while that's under way. */
+	export const machineBadge = (node: NodeSummary) =>
+		node.machineAction?.kind === 'resize' ? 'Changing size' : 'Restarting';
 
 	/** Asks first, then restarts the node's machine through its provider. */
 	export async function restartMachine(node: NodeSummary, onupdated: (node: NodeSummary) => void) {
@@ -47,12 +54,20 @@
 {#if action && restarting(node)}
 	<p class="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="machine-action">
 		<Loader2Icon class="size-3 animate-spin" />
-		{action.state === 'working'
-			? `Asking ${node.account?.name ?? 'the provider'} to restart the machine…`
-			: `Restarting: waiting for ${node.name} to come back…`}
+		{#if action.kind === 'resize'}
+			{action.state === 'working'
+				? `Asking ${node.account?.name ?? 'the provider'} to change the machine's size to ${action.offer}…`
+				: `Now ${action.offer}: waiting for ${node.name} to come back…`}
+		{:else}
+			{action.state === 'working'
+				? `Asking ${node.account?.name ?? 'the provider'} to restart the machine…`
+				: `Restarting: waiting for ${node.name} to come back…`}
+		{/if}
 	</p>
 {:else if action?.state === 'failed'}
-	<p class="text-xs text-red-400" data-testid="machine-action">Restart failed: {action.error}</p>
+	<p class="text-xs text-red-400" data-testid="machine-action">
+		{action.kind === 'resize' ? 'Changing size failed' : 'Restart failed'}: {action.error}
+	</p>
 {/if}
 
 {#if canManage && node.restart === 'managed' && node.status === 'offline' && !restarting(node)}

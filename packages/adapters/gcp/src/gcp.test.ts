@@ -53,6 +53,7 @@ interface Vm {
 	body?: Record<string, unknown>;
 	networkInterfaces?: unknown[];
 	disks?: { boot: boolean; source: string; diskSizeGb: string }[];
+	machineType?: string;
 }
 
 let vms: Vm[];
@@ -376,6 +377,16 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		const vm = vms.find((v) => v.name === m![2] && v.zone.endsWith(`/zones/${m![1]}`));
 		if (!vm) return googleError(404, 'not found', 'notFound');
 		vm.status = m[3] === 'start' ? 'RUNNING' : 'TERMINATED';
+		return operation(m[1]!);
+	}
+	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/setMachineType$/);
+	if (m && method === 'POST') {
+		const vm = vms.find((v) => v.name === m![2] && v.zone.endsWith(`/zones/${m![1]}`));
+		if (!vm) return googleError(404, 'not found', 'notFound');
+		if (vm.status !== 'TERMINATED') {
+			return googleError(400, 'The instance must be stopped to change its machine type', 'invalid');
+		}
+		vm.machineType = body.machineType;
 		return operation(m[1]!);
 	}
 	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/setTags$/);
@@ -831,6 +842,28 @@ describe('GCP adapter', () => {
 		);
 		await expect(adapter.restart!(creds(), 'us-central1-a/gone')).rejects.toThrow(/There is no VM/);
 		expect(resets).toEqual(['gcp-node']);
+	});
+
+	it('changes the machine type of a VM it created: stopped, set, started', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.name === 'gcp-node')!;
+		vm.status = 'RUNNING';
+		requests.length = 0;
+		await adapter.resize!(creds(), node.id, 'e2-standard-2');
+		expect(vm.machineType).toBe('zones/us-central1-a/machineTypes/e2-standard-2');
+		expect(vm.status).toBe('RUNNING');
+		const posts = requests.filter((r) => r.startsWith('POST') && /instances\//.test(r));
+		expect(posts.map((r) => r.split('/').pop())).toEqual(['stop', 'setMachineType', 'start']);
+
+		// nothing is stopped for a size that isn't there, or someone else's VM
+		requests.length = 0;
+		await expect(adapter.resize!(creds(), node.id, 'e2-huge-999')).rejects.toThrow(
+			/no size e2-huge-999/
+		);
+		await expect(
+			adapter.resize!(creds(), 'us-central1-a/someone-elses-vm', 'e2-standard-2')
+		).rejects.toThrow(/wasn't created by Tramline/);
+		expect(requests.some((r) => r.endsWith('/stop'))).toBe(false);
 	});
 
 	it('names VMs the way GCE allows', () => {

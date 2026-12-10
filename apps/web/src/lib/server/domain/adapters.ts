@@ -595,6 +595,61 @@ export async function refreshPublicAddress(ctx: Ctx, nodeId: string) {
 	}
 }
 
+/** An adapter that changes its machines' sizes itself. */
+export const resizesMachines = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.resize && typeof adapter.resize === 'function';
+
+/**
+ * Why a node's machine can't change size through its adapter at all, as
+ * what the person should do instead; null when it can, given a size.
+ */
+export function cantResize(
+	target: typeof node.$inferSelect,
+	account: { name: string } | undefined,
+	adapter: ComputeAdapter | undefined
+) {
+	const replace = `Add a node of the size you want, move ${target.name}'s services to it, then remove ${target.name}.`;
+	if (!target.adapterAccountId || !account) {
+		return `${target.name} was enrolled by hand, so change its size where it runs`;
+	}
+	if (target.poolId) {
+		return `${target.name} is one of a pool's machines, which take the pool's sizes; change those instead`;
+	}
+	if (target.spot) return `${target.name} is a spot machine, whose size stays as it is. ${replace}`;
+	if (target.offerGpu) return `${target.name} has a GPU, so its size stays as it is. ${replace}`;
+	if (!target.region || !target.offer) {
+		return `Tramline doesn't know ${target.name}'s size on ${account.name}. ${replace}`;
+	}
+	if (!resizesMachines(adapter)) {
+		return `Tramline can't change the size of machines on ${account.name}. ${replace}`;
+	}
+	return null;
+}
+
+/**
+ * The machine behind a node an adapter created, ready to resize, with the
+ * sizes of its region: throws what the person should do instead when
+ * Tramline can't.
+ */
+export async function machineToResize(ctx: Ctx, target: typeof node.$inferSelect) {
+	const row = target.adapterAccountId ? requireAccount(ctx, target.adapterAccountId) : undefined;
+	const connected = row && connect(ctx, row);
+	const refused = cantResize(target, row, connected?.adapter);
+	if (refused || !row || !connected) throw new AppError('conflict', refused!);
+	const { adapter, creds } = connected;
+	const machine = await machineOf(ctx, row, target);
+	if (!machine) {
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	}
+	return {
+		account: row,
+		capability: adapter.capabilities.resize!,
+		offers: () => call(row, () => adapter.listOffers(creds, target.region!)),
+		resize: (offer: string) =>
+			call(row, () => (adapter as ComputeAdapter).resize!(creds, machine, offer))
+	};
+}
+
 /** An adapter that restarts machines itself. */
 export const restartsMachines = (adapter: ComputeAdapter | undefined) =>
 	!!adapter?.capabilities.restart && typeof adapter.restart === 'function';

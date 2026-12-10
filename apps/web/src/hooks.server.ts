@@ -120,7 +120,26 @@ function enrollFakeMachine(spec: NodeSpec) {
 
 export const init: ServerInit = () => {
 	if (building) return;
-	if (TRAMLINE_FAKE_ADAPTER) registerFakeAdapter(enrollFakeMachine);
+	if (TRAMLINE_FAKE_ADAPTER) {
+		registerFakeAdapter({
+			onCreate: enrollFakeMachine,
+			// a bigger size than Small, for changing a machine's size to
+			extraOffers: [
+				{
+					id: 'medium',
+					name: 'Medium',
+					vcpus: 4,
+					memoryMb: 8192,
+					diskGb: 80,
+					arch: 'amd64',
+					gpu: null,
+					hourly: 0.02,
+					spotHourly: null,
+					egressPerGb: 0.01
+				}
+			]
+		});
+	}
 	ensureLocalNode(db, settings.dataDir);
 	const setup = ensureSetupToken(db, settings.dataDir);
 	if (setup) {

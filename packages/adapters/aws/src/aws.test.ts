@@ -146,7 +146,7 @@ const matches = (instance: Instance, filters: Record<string, string[]>) =>
 	});
 
 const instanceXml = (i: Instance) =>
-	`<instanceId>${i.id}</instanceId><instanceState><code>16</code><name>${i.state}</name></instanceState>` +
+	`<instanceId>${i.id}</instanceId><instanceType>${i.params.InstanceType ?? 't3.micro'}</instanceType><instanceState><code>16</code><name>${i.state}</name></instanceState>` +
 	(i.state === 'running' ? '<ipAddress>54.0.0.10</ipAddress>' : '') +
 	`<vpcId>vpc-1</vpcId><groupSet>${items(i.groups.map((g) => `<groupId>${g}</groupId><groupName>${groups.find((x) => x.id === g)?.name ?? 'other'}</groupName>`))}</groupSet>` +
 	`<tagSet>${items(Object.entries(i.tags).map(([k, v]) => `<key>${k}</key><value>${v}</value>`))}</tagSet>`;
@@ -320,6 +320,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			for (const i of found) {
 				if (i.state === 'pending') i.state = 'running';
 				else if (i.state === 'shutting-down') i.state = 'terminated';
+				else if (i.state === 'stopping') i.state = 'stopped';
 			}
 			return reply;
 		}
@@ -407,6 +408,20 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				['c7i.xlarge', 4, 8192],
 				['m7i.metal-24xl', 96, 393_216]
 			] as const;
+			if (params['InstanceType.1']) {
+				const one = all.filter(([name]) => name === params['InstanceType.1']);
+				if (!one.length) {
+					return awsError(
+						400,
+						'InvalidInstanceType',
+						`Invalid instance type ${params['InstanceType.1']}`
+					);
+				}
+				return xml(
+					action,
+					`<instanceTypeSet>${items(one.map(([name]) => `<instanceType>${name}</instanceType><processorInfo><supportedArchitectures>${items(['x86_64'])}</supportedArchitectures></processorInfo>`))}</instanceTypeSet>`
+				);
+			}
 			const page = params.NextToken === 'page-2' ? all.slice(3) : all.slice(0, 3);
 			return xml(
 				action,
@@ -444,10 +459,27 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		}
 		case 'ModifyInstanceAttribute': {
 			const instance = instances.find((i) => i.id === params.InstanceId)!;
+			if (params['InstanceType.Value']) {
+				if (instance.state !== 'stopped') {
+					return awsError(
+						400,
+						'IncorrectInstanceState',
+						'The instance is not in the stopped state'
+					);
+				}
+				instance.params.InstanceType = params['InstanceType.Value'];
+				return xml(action, '<return>true</return>');
+			}
 			instance.groups = Object.entries(params)
 				.filter(([k]) => /^GroupId\.\d+$/.test(k))
 				.sort(([a], [b]) => Number(a.slice(8)) - Number(b.slice(8)))
 				.map(([, v]) => v);
+			return xml(action, '<return>true</return>');
+		}
+		case 'StopInstances': {
+			const instance = instances.find((i) => i.id === params['InstanceId.1'])!;
+			// the next look finds it stopped
+			instance.state = 'stopping';
 			return xml(action, '<return>true</return>');
 		}
 		case 'RebootInstances':
@@ -469,7 +501,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 const fetcher = (async (input: string | URL, init: RequestInit = {}) =>
 	handle(new URL(String(input)), init)) as typeof fetch;
 
-const adapter = awsAdapter({ fetch: fetcher, now: () => clock });
+const adapter = awsAdapter({ fetch: fetcher, now: () => clock, stopPollMs: 1 });
 /** An adapter with a price cache of its own. */
 const fresh = () => awsAdapter({ fetch: fetcher, now: () => clock });
 const later = (ms: number) => (clock = new Date(clock.getTime() + ms));
@@ -950,6 +982,35 @@ describe('AWS adapter', () => {
 		denied.add('RebootInstances');
 		instance.state = 'running';
 		await expect(adapter.restart!(creds(), node.id)).rejects.toThrow(/ec2:RebootInstances/);
+	});
+
+	it('changes the type of an instance it created: stopped, changed, started', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const instance = instances.at(-1)!;
+		instance.state = 'running';
+		await adapter.resize!(creds(), node.id, 'm7i.large');
+		expect(instance.params.InstanceType).toBe('m7i.large');
+		expect(instance.state).toBe('running');
+		const order = actions.filter((a) =>
+			/StopInstances|ModifyInstanceAttribute|StartInstances/.test(a)
+		);
+		expect(order.map((a) => a.split(' ').at(-1))).toEqual([
+			'StopInstances',
+			'ModifyInstanceAttribute',
+			'StartInstances'
+		]);
+
+		// nothing is stopped for a size that isn't there, or for someone else's instance
+		actions = [];
+		await expect(adapter.resize!(creds(), node.id, 'm7i.huge')).rejects.toThrow(/no size m7i.huge/);
+		await expect(
+			adapter.resize!(creds(), 'us-east-1/i-0000000000000aaaa', 'm7i.large')
+		).rejects.toThrow(/left alone/);
+		expect(actions.some((a) => a.endsWith('StopInstances'))).toBe(false);
+		denied.add('StopInstances');
+		await expect(adapter.resize!(creds(), node.id, 'c7i.xlarge')).rejects.toThrow(
+			/ec2:StopInstances/
+		);
 	});
 
 	it('keeps Name tags printable and short', () => {

@@ -830,16 +830,26 @@ export const NodeSummary = z.object({
 	 */
 	restart: z.enum(['managed', 'manual']),
 	/**
-	 * A restart asked for from Tramline: `working` while the provider is asked,
-	 * `waiting` until the machine is back (its agent connects again), or
-	 * `failed`, with why. null once it's back, or when none was asked for.
+	 * Whether Tramline can change the machine's size: `managed` on a machine
+	 * its adapter can resize; `replace` on one an adapter created but can't
+	 * resize (a spot or pool machine, a GPU one, or a provider without it),
+	 * which takes a new node of the size wanted; `manual` for one enrolled by
+	 * hand.
+	 */
+	resize: z.enum(['managed', 'replace', 'manual']),
+	/**
+	 * A restart or resize asked for from Tramline: `working` while the
+	 * provider is asked, `waiting` until the machine is back (its agent
+	 * connects again), or `failed`, with why. null once it's back, or when
+	 * none was asked for. `offer` is the size a resize moves it to.
 	 */
 	machineAction: z
 		.object({
-			kind: z.enum(['restart']),
+			kind: z.enum(['restart', 'resize']),
 			state: z.enum(['working', 'waiting', 'failed']),
 			error: z.string().nullable(),
-			requestedAt: z.iso.datetime()
+			requestedAt: z.iso.datetime(),
+			offer: z.string().nullable()
 		})
 		.nullable(),
 	mesh: z

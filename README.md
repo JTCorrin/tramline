@@ -107,7 +107,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
   --header "Authorization: Bearer tl_…"
 ```
 
-- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name). `restart_node` restarts a node's machine, but like all node changes it needs an install admin signed in, so tokens are refused.
+- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name). `restart_node` and `resize_node` restart a node's machine or change its size, but like all node changes they need an install admin signed in, so tokens are refused.
 - **What needs which scope:** staging needs `write`. Deploying, redeploying, and deleting a service or a domain need `deploy`. Publishing a domain through the Cloudflare tunnel needs an install admin signed in to Tramline: tokens can only add domains that point at a node directly.
 - **Connecting:** the server is stateless Streamable HTTP. It answers POST, and GET with 405, since it pushes nothing.
 
@@ -761,6 +761,24 @@ A node that runs out of memory or hangs goes **offline**, and its services stop 
 - **Where:** AWS, AWS Lightsail, Azure, DigitalOcean, Google Cloud, Hetzner, Lambda, Linode, Proxmox and Vultr. On a machine you enrolled yourself, restart it where it runs.
 - **Its address:** a machine that was stopped and started may come back with a new public IP (on Google Cloud with an ephemeral IP, on AWS without an Elastic IP). Tramline asks the provider each time a node's agent starts, and the mesh follows the new address. A mesh endpoint you set under the node's **Settings** stays as you set it.
 - **Permissions:** the AWS and Lightsail guides' policies include the restart actions; a key made from an older version of them needs `ec2:RebootInstances` and `ec2:StartInstances` (AWS), or `lightsail:RebootInstance` and `lightsail:StartInstance` (Lightsail), on instances tagged `tramline=node`.
+
+## Change a node's size
+
+A node that keeps running out of memory may need a bigger machine. On a machine Tramline created, click the node on **Nodes** and click **Change size**. The dialog lists the sizes of the machine's region with their monthly prices. Sizes it can't move to are greyed out, with the reason. Pick one and click **Change size**. The provider stops the machine, changes its size and starts it again, so its services are down for a few minutes and then come back by themselves. The node shows **Changing size** until its agent connects again, and from then on its price is the new size's.
+
+| Provider     | What changes                                                       | Smaller sizes                | Public IP                  |
+| ------------ | ------------------------------------------------------------------ | ---------------------------- | -------------------------- |
+| Google Cloud | machine type                                                       | yes                          | may change (ephemeral IP)  |
+| AWS          | instance type                                                      | yes                          | may change (no Elastic IP) |
+| Hetzner      | server type; the disk stays as it is                               | yes, if the disk fits        | stays                      |
+| DigitalOcean | CPU and memory; the disk stays as it is                            | yes, if the disk fits        | stays                      |
+| Linode       | plan; the disks stay, and Linode moves the machine to another host | yes, if the disks fit        | stays                      |
+| Vultr        | plan, disk included                                                | no: Vultr only upgrades      | stays                      |
+| Proxmox      | cores and memory                                                   | yes, up to what its host has | stays                      |
+
+- **Where you can't:** AWS Lightsail, Azure and Lambda machines, spot machines, GPU machines and a pool's machines keep their size. Add a node of the size you want, move the services to it (pin them, or drain the old node), then remove the old node. A pool's sizes are changed on the pool.
+- **Its address:** when the public IP changes, Tramline points the mesh at the new one as the agent reconnects. Update any DNS records that point at the machine yourself.
+- **Permissions:** AWS needs `ec2:StopInstances`, `ec2:StartInstances` and `ec2:ModifyInstanceAttribute` on instances tagged `tramline=node`; the AWS guide's policy has them.
 
 ## Update Tramline
 

@@ -330,7 +330,9 @@ export function vultrAdapter(options: ClientOptions = {}) {
 			edgePorts: true,
 			// a Vultr disk comes with the plan; only a bigger plan grows it
 			diskResize: false,
-			restart: true
+			restart: true,
+			// Vultr only upgrades, and a bigger plan's disk is the instance's from then on
+			resize: { shrink: false, growsDisk: true, addressMayChange: false }
 		},
 
 		async validate(creds) {
@@ -482,6 +484,28 @@ export function vultrAdapter(options: ClientOptions = {}) {
 			if (!tagged(instance)) throw notOurs(instance.label || instance.id);
 			const action = instance.power_status === 'stopped' ? 'start' : 'reboot';
 			await api.call('POST', `instances/${query(instance.id)}/${action}`);
+		},
+
+		// a plan upgrade, which Vultr applies with a restart (unverified: that
+		// it restarts the instance by itself)
+		// https://www.vultr.com/api/#tag/instances/operation/update-instance
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const instance = await find(api, id);
+			if (!instance) throw new AdapterError(`There is no instance ${id}`);
+			if (!tagged(instance)) throw notOurs(instance.label || instance.id);
+			if (instance.plan === offer) return;
+			// the plans this instance can move to, which are only bigger ones
+			// https://www.vultr.com/api/#tag/instances/operation/get-instance-upgrades
+			const { upgrades } = await api.get<{ upgrades: { plans?: string[] } }>(
+				`instances/${query(instance.id)}/upgrades?type=plans`
+			);
+			if (!upgrades.plans?.includes(offer)) {
+				throw new AdapterError(
+					`${instance.label || instance.id} can't move to ${offer}: Vultr only upgrades to a bigger plan sold in its region`
+				);
+			}
+			await api.call('PATCH', `instances/${query(instance.id)}`, { plan: offer });
 		},
 
 		async setEdge(creds, id, open) {

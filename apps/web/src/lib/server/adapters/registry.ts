@@ -1,9 +1,4 @@
-import {
-	credentialFields,
-	fakeAdapter,
-	type ComputeAdapter,
-	type NodeSpec
-} from '@tramline/adapter-sdk';
+import { credentialFields, fakeAdapter, type ComputeAdapter } from '@tramline/adapter-sdk';
 import { aws } from '@tramline/adapter-aws';
 import { azure } from '@tramline/adapter-azure';
 import { digitalocean } from '@tramline/adapter-digitalocean';
@@ -36,8 +31,8 @@ export function registerAdapter(adapter: ComputeAdapter) {
  * The in-memory fake adapter, offered when TRAMLINE_FAKE_ADAPTER=1 (tests
  * only). `onCreate` can play the machine booting and enrolling.
  */
-export function registerFakeAdapter(onCreate?: (spec: NodeSpec) => void) {
-	if (!adapters.has('fake')) registerAdapter(fakeAdapter({ onCreate }).adapter as ComputeAdapter);
+export function registerFakeAdapter(options: Parameters<typeof fakeAdapter>[0] = {}) {
+	if (!adapters.has('fake')) registerAdapter(fakeAdapter(options).adapter as ComputeAdapter);
 }
 
 export function getAdapter(id: string) {

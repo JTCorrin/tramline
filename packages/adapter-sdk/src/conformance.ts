@@ -77,6 +77,14 @@ export async function conformance<Creds>(
 		!can.restart || typeof adapter.restart === 'function',
 		'capabilities.restart is true, but there is no restart'
 	);
+	expect(
+		!can.resize || typeof adapter.resize === 'function',
+		'capabilities.resize is set, but there is no resize'
+	);
+	expect(
+		!adapter.resize || !!can.resize,
+		'there is a resize, but capabilities.resize says nothing of what it does'
+	);
 	const creds = parse(adapter.credentials, options.credentials, 'The credentials');
 	step('credentials match the schema');
 
