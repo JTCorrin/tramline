@@ -373,8 +373,9 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 				'ps',
 				'--filter',
 				'label=tramline.role=workload',
+				// the only service with data there; it pulled alpine by digest, so no alpine:3.22
 				'--filter',
-				'ancestor=alpine:3.22',
+				'label=tramline.stateful=true',
 				'--format',
 				'{{.Names}}'
 			).split('\n');
