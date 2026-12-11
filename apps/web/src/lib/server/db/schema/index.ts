@@ -10,3 +10,4 @@ export * from './metrics';
 export * from './prices';
 export * from './templates';
 export * from './updates';
+export * from './moves';

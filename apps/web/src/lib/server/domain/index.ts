@@ -10,6 +10,7 @@ export * as adapters from './adapters';
 export * as admins from './admins';
 export * as invites from './invites';
 export * as metrics from './metrics';
+export * as moves from './moves';
 export * as nodes from './nodes';
 export * as oidc from './oidc';
 export * as open from './open';

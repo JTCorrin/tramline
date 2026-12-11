@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Move } from './moves';
 import { BackupKind } from './backups';
 import { BUCKET_NAME } from './buckets';
 import { ScanMode, ScanResult } from './scan';
@@ -1022,9 +1023,16 @@ export const UpdateNode = z
 export type UpdateNode = z.infer<typeof UpdateNode>;
 
 /** What draining did: deployments moved, and those that stay with their volume. */
+/** Draining a node; with `moveTo`, the services it can't simply redeploy elsewhere (data, a pin) move there. */
+export const DrainNode = z.object({ moveTo: z.string().optional() }).strict();
+export type DrainNode = z.infer<typeof DrainNode>;
+
 export const DrainResult = z.object({
 	moved: z.number().int(),
-	kept: z.array(z.object({ deploymentId: z.string(), service: z.string() }))
+	kept: z.array(z.object({ deploymentId: z.string(), service: z.string() })),
+	/** With `moveTo`: the moves started for what was kept, and why any couldn't start. */
+	moves: z.array(Move).optional(),
+	problems: z.array(z.string()).optional()
 });
 export type DrainResult = z.infer<typeof DrainResult>;
 

@@ -31,6 +31,7 @@ import { ensureRegistryHost, knowsRegistry } from './image-registry';
 import { isOnline } from './registry';
 import { PRE_DEPLOY_RUNNING, preDeploy, preDeployRuns, preparing } from './predeploy';
 import { ensureVolume, recreatePlan } from './volumes';
+import { advanceMoves } from '../domain/moves';
 
 export {
 	BUILD_TIMEOUT_MS,
@@ -91,6 +92,8 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		changed.set(dep.id, row);
 	};
 
+	// services moving between nodes: switched over once their data has crossed, or given up
+	advanceMoves(db, settings, now);
 	// a second node in the mesh brings the image registry
 	ensureRegistryHost(db, now);
 	const nodes = db.select().from(node).orderBy(asc(node.createdAt)).all();
@@ -205,6 +208,8 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		} else apply(dep, { ...health(dep, replicas), set: pin(dep, replicas) });
 	}
 
+	// and again, for deployments that just came up on a move's target
+	if (changed.size) advanceMoves(db, settings, now);
 	const runs = runCronSchedules(db, settings.dataDir, new Date(now));
 	if (changed.size || runs.length) {
 		notifyNodes();

@@ -110,10 +110,12 @@ describe('Tramline MCP server', () => {
 			'list_deployments',
 			'list_domains',
 			'list_environments',
+			'list_moves',
 			'list_nodes',
 			'list_projects',
 			'list_templates',
 			'list_variables',
+			'move_services',
 			'redeploy',
 			'remove_domain',
 			'save_environment_as_template',
@@ -137,6 +139,14 @@ describe('Tramline MCP server', () => {
 	it.each([
 		['list_projects', {}, 'GET', '/projects', undefined],
 		['list_nodes', {}, 'GET', '/nodes', undefined],
+		[
+			'move_services',
+			{ nodeId: 'node_1', to: 'node_2', dryRun: true },
+			'POST',
+			'/nodes/node_1/move',
+			{ to: 'node_2', dryRun: true }
+		],
+		['list_moves', { nodeId: 'node_1' }, 'GET', '/nodes/node_1/moves', undefined],
 		['list_templates', {}, 'GET', '/templates', undefined],
 		[
 			'add_template',

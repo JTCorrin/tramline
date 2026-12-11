@@ -23,6 +23,7 @@ import { containerName } from './names';
 import { onNode, replicaNode } from './placement';
 import { recordVolumes } from './volumes';
 import { recordJobReports } from '../domain/backups';
+import { recordCopiesGone, recordTransferReports } from '../domain/moves';
 import { recordReport as recordControlPlaneUpdate } from '../updates';
 import { recordBucketReports } from '../domain/buckets/lifecycle';
 
@@ -251,7 +252,11 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 				})
 				.run();
 		}
-		if (report.volumes) recordVolumes(tx, nodeId, report.volumes);
+		if (report.volumes) {
+			recordVolumes(tx, nodeId, report.volumes);
+			recordCopiesGone(tx, nodeId, report.volumes);
+		}
+		if (report.transfers) recordTransferReports(tx, nodeId, report.transfers);
 		recordJobReports(tx, nodeId, {
 			backups: report.backups ?? [],
 			restores: report.restores ?? [],
