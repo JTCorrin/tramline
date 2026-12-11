@@ -16,7 +16,7 @@
 	"dependencies": {
 		"@tramline/contracts": "workspace:*",
 		"dockerode": "^5.0.1",
-		"tar-stream": "^3.2.2"
+		"tar-stream": "^3.3.0"
 	},
 	"devDependencies": {
 		"@types/dockerode": "^4.0.2",
