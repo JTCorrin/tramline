@@ -6,6 +6,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import * as backupStorageRoute from './backup-storage/+server';
+import * as bucketObjectsRoute from './services/[id]/bucket/objects/+server';
 import * as auditRoute from './audit-log/+server';
 import * as deployRoute from './environments/[id]/deploy/+server';
 import * as environmentsRoute from './environments/+server';
@@ -204,6 +205,24 @@ describe('API tokens', () => {
 		expect(discard.status).not.toBe(403);
 
 		expect((await remove(deploy.token)).status).toBe(204);
+	});
+
+	it("need the deploy scope to write to a bucket, as it isn't staged", async () => {
+		const { session } = setup();
+		const write = await createToken(session, ['write']);
+		for (const method of ['PUT', 'DELETE'] as const) {
+			const res = await call(bucketObjectsRoute[method], {
+				path: '/services/svc_1/bucket/objects?environmentId=env_1&key=a.txt',
+				method,
+				params: { id: 'svc_1' },
+				body: method === 'DELETE' ? { environmentId: 'env_1', keys: ['a.txt'] } : 'hello',
+				bearer: write.token
+			});
+			expect(res).toMatchObject({
+				status: 403,
+				body: { error: { message: 'This token needs the deploy scope' } }
+			});
+		}
 	});
 
 	it('cannot manage tokens or organization settings', async () => {
