@@ -12,6 +12,7 @@
 	import TerminalIcon from '@lucide/svelte/icons/terminal';
 	import TrashIcon from '@lucide/svelte/icons/trash-2';
 	import WindIcon from '@lucide/svelte/icons/wind';
+	import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
 	import type {
 		AdapterAccount,
 		AdapterInfo,
@@ -97,6 +98,7 @@
 		removeTunnel: () => actions.removeTunnel(),
 		cordonNode: (id, cordoned) => actions.cordonNode(id, cordoned),
 		drainNode: (id) => actions.drainNode(id),
+		moveServices: (id) => actions.moveServices(id),
 		removeNode: (id) => actions.removeNode(id),
 		destroyProvisioning: (id) => actions.destroyProvisioning(id)
 	});
@@ -257,6 +259,9 @@
 						<WindIcon /> Drain
 					</ContextMenu.Item>
 				{/if}
+				<ContextMenu.Item onSelect={() => actions.moveServices(machine.id)}>
+					<ArrowRightLeftIcon /> Move services
+				</ContextMenu.Item>
 				{#if machine.name !== 'local'}
 					<ContextMenu.Separator />
 					<ContextMenu.Item variant="destructive" onSelect={() => actions.removeNode(machine.id)}>

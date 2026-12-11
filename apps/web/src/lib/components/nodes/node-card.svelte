@@ -14,6 +14,8 @@
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import type { NodeSummary, PublicAccess, UpdateNode } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
+	import MoveServicesDialog from './dialogs/move-services-dialog.svelte';
+	import NodeMoves from './node-moves.svelte';
 	import SshFailures from './ssh-failures.svelte';
 
 	let {
@@ -32,6 +34,9 @@
 
 	let charted = $state(false);
 	let manualUpdate = $state(false);
+	/** The move dialog, as a move or as a drain; null when closed. */
+	let moving = $state<'move' | 'drain' | null>(null);
+	let movesShown = $state(0);
 	/** Bumped to redraw the edge switch, undoing a flip that didn't happen. */
 	let edgeSwitch = $state(0);
 
@@ -73,16 +78,9 @@
 		}
 	}
 
-	async function act(action: 'cordon' | 'uncordon' | 'drain' | 'remove') {
+	async function act(action: 'cordon' | 'uncordon' | 'remove') {
 		try {
-			if (action === 'drain') {
-				const result = await api().nodes.drain(node.id);
-				const kept = result.kept.map((k) => k.service).join(', ');
-				toast.success(
-					`Moving ${result.moved} deployment${result.moved === 1 ? '' : 's'} off ${node.name}` +
-						(kept ? `. Staying: ${kept} (data or pin on this node)` : '')
-				);
-			} else if (action === 'remove') {
+			if (action === 'remove') {
 				const machine = node.account ? ` Its machine on ${node.account.name} is destroyed.` : '';
 				if (
 					!(await confirmAction({
@@ -284,8 +282,9 @@
 				<Button size="sm" variant="outline" onclick={() => act('cordon')}>Cordon</Button>
 			{/if}
 			{#if !node.draining}
-				<Button size="sm" variant="outline" onclick={() => act('drain')}>Drain</Button>
+				<Button size="sm" variant="outline" onclick={() => (moving = 'drain')}>Drain</Button>
 			{/if}
+			<Button size="sm" variant="outline" onclick={() => (moving = 'move')}>Move services</Button>
 			{#if node.agent.version && node.status !== 'offline' && (node.agent.canUpdate || node.name !== 'local')}
 				<Button size="sm" variant="outline" disabled={updating} onclick={updateAgent}
 					>Update agent</Button
@@ -295,6 +294,18 @@
 				<Button size="sm" variant="ghost" onclick={() => act('remove')}>Remove</Button>
 			{/if}
 		</div>
+		<NodeMoves nodeId={node.id} refresh={movesShown} />
+		{#if moving}
+			<MoveServicesDialog
+				bind:open={() => moving !== null, (value) => !value && (moving = null)}
+				{node}
+				mode={moving}
+				ondone={async () => {
+					movesShown++;
+					await onrefresh();
+				}}
+			/>
+		{/if}
 		{#if manualUpdate && !node.agent.canUpdate}
 			<div class="mt-3 space-y-2 rounded-lg border p-3 text-xs" data-testid="manual-update">
 				<p>
