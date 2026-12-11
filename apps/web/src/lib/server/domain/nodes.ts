@@ -21,7 +21,7 @@ import {
 	service,
 	volume
 } from '../db/schema';
-import type { OfferGpu } from '../db/schema';
+import type { MachineAction, OfferGpu } from '../db/schema';
 import { newId } from '../ids';
 import { notifyNodes } from '../nodes/bus';
 import { meshMembers, routes } from '../nodes/mesh';
@@ -33,11 +33,14 @@ import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
 import {
 	destroyMachine,
+	machineToRestart,
 	opensEdgePorts,
 	resizeMachineDisk,
 	resizesDisks,
+	restartsMachines,
 	setMachineEdge
 } from './adapters';
+import { currentMachineAction, machineBusy } from '../nodes/machine-action';
 import { nodeCosts, nodeSpentThisMonth } from '../prices/costs';
 import { copyDeployment } from './deployments';
 import { agentUrl } from './public-access';
@@ -133,6 +136,11 @@ export function list(ctx: Ctx): NodeSummary[] {
 					account && row.providerNodeId && resizesDisks(getAdapter(account.adapter))
 						? ('managed' as const)
 						: ('manual' as const),
+				restart:
+					account && row.providerNodeId && restartsMachines(getAdapter(account.adapter))
+						? ('managed' as const)
+						: ('manual' as const),
+				machineAction: machineActionSummary(row),
 				mesh: row.meshAddress
 					? {
 							address: row.meshAddress,
@@ -144,6 +152,18 @@ export function list(ctx: Ctx): NodeSummary[] {
 				createdAt: row.createdAt.toISOString()
 			};
 		});
+}
+
+function machineActionSummary(row: typeof node.$inferSelect): NodeSummary['machineAction'] {
+	const action = currentMachineAction(row.machineAction, row.name);
+	return (
+		action && {
+			kind: action.kind,
+			state: action.state,
+			error: action.error,
+			requestedAt: action.requestedAt
+		}
+	);
 }
 
 function agentSummary(row: typeof node.$inferSelect): NodeSummary['agent'] {
@@ -307,6 +327,50 @@ export async function resizeDisk(ctx: Ctx, id: string, input: ResizeNodeDisk) {
 		);
 	}
 	await resizeMachineDisk(ctx, row, input.sizeGb);
+	return list(ctx).find((n) => n.id === id)!;
+}
+
+/** Restarts and resizes still talking to a provider; tests wait for them. */
+const underWay = new Set<Promise<void>>();
+
+/** Resolves once every restart running now has finished with its provider. */
+export async function machineActionsSettled() {
+	await Promise.allSettled([...underWay]);
+}
+
+/**
+ * Restarts the machine behind a node, through the provider that created
+ * it, the way a reset button would: for a machine that stopped answering
+ * (out of memory, say), or one that was stopped. Its services are down until
+ * it's back, then come back by themselves, as Docker starts them again. The
+ * provider is asked in the background; the node shows "Restarting…" until
+ * its agent says hello again.
+ */
+export async function restart(ctx: Ctx, id: string) {
+	requireInstallAdmin(ctx, 'restart nodes');
+	const row = requireNode(ctx, id);
+	if (machineBusy(row.machineAction)) {
+		throw new AppError('conflict', `${row.name} is already restarting`);
+	}
+	const target = await machineToRestart(ctx, row);
+	const requestedAt = new Date().toISOString();
+	const set = (action: MachineAction) => {
+		ctx.db.update(node).set({ machineAction: action }).where(eq(node.id, id)).run();
+		notifyNodes();
+	};
+	const base = { kind: 'restart' as const, requestedBy: ctx.userId, requestedAt, sentAt: null };
+	set({ ...base, state: 'working', error: null });
+	const run = target.restart().then(
+		() => set({ ...base, state: 'waiting', error: null, sentAt: new Date().toISOString() }),
+		(error: unknown) =>
+			set({
+				...base,
+				state: 'failed',
+				error: error instanceof Error ? error.message : String(error)
+			})
+	);
+	underWay.add(run);
+	void run.finally(() => underWay.delete(run));
 	return list(ctx).find((n) => n.id === id)!;
 }
 

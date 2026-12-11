@@ -4,7 +4,9 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listAdapters, registerAdapter } from '../adapters/registry';
 import { adapterAccount, node as nodeTable, nodeMetric } from '../db/schema';
+import { MACHINE_BACK_MS, MACHINE_WORKING_MS } from '../nodes/machine-action';
 import { join, recordHello } from '../nodes/registry';
+import { evaluateAlerts } from '../metrics/alerts';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as adapters from './adapters';
 import type { Ctx } from './context';
@@ -33,15 +35,22 @@ registerAdapter({
 	getNode: (creds: Creds, id: string) => fake.adapter.getNode(creds, id),
 	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
 	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
-		fake.adapter.resizeDisk!(creds, id, sizeGb)
+		fake.adapter.resizeDisk!(creds, id, sizeGb),
+	restart: (creds: Creds, id: string) => fake.adapter.restart!(creds, id)
 } as never);
 // a provider whose firewall Tramline leaves to the person
 registerAdapter({
 	...fakeAdapter({ onCreate: (spec) => created.push(spec) }).adapter,
 	meta: { ...fake.adapter.meta, id: 'fake-open' },
-	capabilities: { ...fake.adapter.capabilities, edgePorts: false, diskResize: false },
+	capabilities: {
+		...fake.adapter.capabilities,
+		edgePorts: false,
+		diskResize: false,
+		restart: false
+	},
 	setEdge: undefined,
-	resizeDisk: undefined
+	resizeDisk: undefined,
+	restart: undefined
 } as never);
 
 // a provider that only makes on-demand machines
@@ -571,5 +580,142 @@ describe('public addresses of machines an adapter created', () => {
 		fake.machines.delete(machine.id);
 		await adapters.refreshPublicAddress(ctx, nodeId);
 		expect(row(ctx, nodeId).meshEndpoint).toBe(`${machine.address}:51820`);
+	});
+});
+
+describe('restarting machines an adapter created', () => {
+	async function enrolled(ctx: Ctx, account: string, name = 'gpu-1') {
+		await provision(ctx, account, name);
+		const { nodeId } = join(ctx.db, created.at(-1)!.install.token, hello);
+		const machine = [...fake.machines.keys()].at(-1)!;
+		return { nodeId, machine };
+	}
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+	const quiet = (ctx: Ctx, id: string, ms: number) =>
+		ctx.db
+			.update(nodeTable)
+			.set({ lastSeenAt: new Date(Date.now() - ms) })
+			.where(eq(nodeTable.id, id))
+			.run();
+	const shift = (ctx: Ctx, id: string, ms: number) => {
+		const row = ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+		const back = (iso: string | null) => iso && new Date(Date.parse(iso) - ms).toISOString();
+		ctx.db
+			.update(nodeTable)
+			.set({
+				machineAction: {
+					...row.machineAction!,
+					requestedAt: back(row.machineAction!.requestedAt)!,
+					sentAt: back(row.machineAction!.sentAt)
+				}
+			})
+			.where(eq(nodeTable.id, id))
+			.run();
+	};
+
+	it('restarts through the provider, and shows it restarting until the agent is back', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		expect(summary(ctx, nodeId)).toMatchObject({ restart: 'managed', machineAction: null });
+
+		const asked = await nodes.restart(ctx, nodeId);
+		expect(asked.machineAction).toMatchObject({ kind: 'restart', state: 'working' });
+		await nodes.machineActionsSettled();
+		expect(fake.restartCalls).toEqual([machine]);
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({ state: 'waiting', error: null });
+
+		// one at a time
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow('gpu-1 is already restarting');
+
+		// quiet while it reboots: no offline alert, which a node that doesn't come back still gets
+		quiet(ctx, nodeId, 5 * 60_000);
+		expect(evaluateAlerts(ctx.db).opened.filter((a) => a.kind === 'node_offline')).toEqual([]);
+
+		recordHello(ctx.db, nodeId, hello);
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+		expect(fake.restartCalls).toHaveLength(1);
+	});
+
+	it('says when the provider refuses, and lets it be asked again', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		fake.machines.delete(machine);
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error: `Fake lab: There is no machine ${machine}`
+		});
+	});
+
+	it("gives up on a machine that doesn't come back, or a restart Tramline lost track of", async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		shift(ctx, nodeId, MACHINE_BACK_MS + 60_000);
+		quiet(ctx, nodeId, MACHINE_BACK_MS + 60_000);
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error:
+				"gpu-1 hasn't come back 16 minutes after its restart. Check the machine with its provider."
+		});
+		expect(evaluateAlerts(ctx.db).opened.some((a) => a.kind === 'node_offline')).toBe(true);
+		// and it can be restarted again
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		expect(fake.restartCalls).toHaveLength(2);
+
+		ctx.db
+			.update(nodeTable)
+			.set({
+				machineAction: {
+					kind: 'restart',
+					state: 'working',
+					error: null,
+					requestedBy: ctx.userId,
+					requestedAt: new Date(Date.now() - MACHINE_WORKING_MS).toISOString(),
+					sentAt: null
+				}
+			})
+			.where(eq(nodeTable.id, nodeId))
+			.run();
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error: "Tramline lost track of gpu-1's restart. Check the machine with its provider."
+		});
+	});
+
+	it('leaves the restart to the person on nodes enrolled by hand, or whose provider can’t', async () => {
+		const { ctx } = setup();
+		const byHand = nodes.createJoinToken(ctx, { name: 'home' }, 'http://t.test');
+		const home = join(ctx.db, byHand.token, hello).nodeId;
+		expect(summary(ctx, home).restart).toBe('manual');
+		await expect(nodes.restart(ctx, home)).rejects.toThrow(
+			'home was enrolled by hand, so restart it where it runs'
+		);
+
+		const open = adapters.createAccount(ctx, {
+			adapter: 'fake-open',
+			name: 'Open lab',
+			credentials: good
+		});
+		const { nodeId } = await enrolled(ctx, open.id, 'open-1');
+		expect(summary(ctx, nodeId).restart).toBe('manual');
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow(
+			"Tramline can't restart machines on Open lab. Restart open-1 with the provider."
+		);
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+	});
+
+	it('is for install admins only', async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		const other = { ...ctx, userId: 'user_not_an_admin' };
+		await expect(nodes.restart(other, nodeId)).rejects.toMatchObject({ code: 'forbidden' });
+		await expect(
+			nodes.restart({ ...ctx, token: { id: 't' } } as never, nodeId)
+		).rejects.toMatchObject({ code: 'forbidden' });
+		expect(fake.restartCalls).toEqual([]);
 	});
 });

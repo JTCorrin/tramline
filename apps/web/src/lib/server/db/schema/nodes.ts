@@ -90,6 +90,8 @@ export const node = sqliteTable('node', {
 	sshWatch: text('ssh_watch', { enum: ['watching', 'unavailable', 'off'] }),
 	/** The latest agent update asked for from the Nodes page, and how the agent says it went. */
 	agentUpdate: text('agent_update', { mode: 'json' }).$type<AgentUpdate>(),
+	/** A restart asked for from Tramline: while it's under way, and if it failed. */
+	machineAction: text('machine_action', { mode: 'json' }).$type<MachineAction>(),
 	...timestamps
 });
 
@@ -98,6 +100,21 @@ export interface OfferGpu {
 	model: string;
 	count: number;
 	vramGb: number | null;
+}
+
+/**
+ * A restart of a node's machine, through its provider. `working` while the
+ * provider is asked; `waiting` once it has restarted it, until the agent
+ * says hello again, which clears it; `failed` with the reason.
+ */
+export interface MachineAction {
+	kind: 'restart';
+	state: 'working' | 'waiting' | 'failed';
+	error: string | null;
+	requestedBy: string | null;
+	requestedAt: string;
+	/** When the provider finished: the agent's next hello after this means it's back. */
+	sentAt: string | null;
 }
 
 export interface AgentUpdate {

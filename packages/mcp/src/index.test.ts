@@ -116,12 +116,13 @@ describe('Tramline MCP server', () => {
 			'list_variables',
 			'redeploy',
 			'remove_domain',
+			'restart_node',
 			'save_environment_as_template',
 			'set_variables',
 			'update_service_config',
 			'verify_domain'
 		]);
-		for (const name of ['delete_service', 'redeploy', 'remove_domain']) {
+		for (const name of ['delete_service', 'redeploy', 'remove_domain', 'restart_node']) {
 			expect(byName[name]!.annotations).toMatchObject({ destructiveHint: true });
 		}
 		for (const name of ['get_service_config', 'list_variables', 'list_domains']) {
@@ -137,6 +138,7 @@ describe('Tramline MCP server', () => {
 	it.each([
 		['list_projects', {}, 'GET', '/projects', undefined],
 		['list_nodes', {}, 'GET', '/nodes', undefined],
+		['restart_node', { nodeId: 'node_1' }, 'POST', '/nodes/node_1/restart', {}],
 		['list_templates', {}, 'GET', '/templates', undefined],
 		[
 			'add_template',

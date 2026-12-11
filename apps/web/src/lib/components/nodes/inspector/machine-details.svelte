@@ -15,6 +15,7 @@
 	import type { Alert, NodeSummary, PublicAccess, UpdateNode } from '@tramline/contracts';
 	import type { Snippet } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import MachineRestart, { restartMachine, restarting } from '../machine-restart.svelte';
 	import SshFailures from '../ssh-failures.svelte';
 
 	let {
@@ -191,6 +192,9 @@
 	<div class="min-h-0 flex-1 overflow-y-auto">
 		<Tabs.Content value="overview" class="space-y-4 p-4 text-sm">
 			<div class="flex flex-wrap items-center gap-1.5">
+				{#if restarting(node)}
+					<Badge variant="secondary" data-testid="node-restarting">Restarting</Badge>
+				{/if}
 				{#if node.reclaimedAt}
 					<Badge variant="secondary" data-testid="node-reclaimed">Taken back</Badge>
 				{:else if node.draining}
@@ -234,6 +238,8 @@
 					{node.error}
 				</p>
 			{/if}
+
+			<MachineRestart {node} {canManage} {onupdated} />
 
 			{#if alerts.length}
 				<ul class="space-y-2">
@@ -394,6 +400,16 @@
 					{#if node.agent.version && node.status !== 'offline' && (node.agent.canUpdate || node.name !== 'local')}
 						<Button size="sm" variant="outline" disabled={updating} onclick={updateAgent}>
 							Update agent
+						</Button>
+					{/if}
+					{#if node.restart === 'managed' && node.status !== 'offline'}
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={restarting(node)}
+							onclick={() => restartMachine(node, onupdated)}
+						>
+							Restart
 						</Button>
 					{/if}
 					{#if node.name !== 'local'}

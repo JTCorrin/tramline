@@ -51,6 +51,8 @@ interface Instance {
 let instances: Instance[];
 let groups: { id: string; region: string; name: string; vpc: string; rules: string[] }[];
 let actions: string[];
+/** Instances rebooted, by ID. */
+let reboots: string[];
 let full: Set<string>;
 let denied: Set<string>;
 let noDefaultVpc: boolean;
@@ -74,6 +76,7 @@ function reset() {
 	];
 	groups = [];
 	actions = [];
+	reboots = [];
 	full = new Set();
 	denied = new Set();
 	noDefaultVpc = false;
@@ -445,6 +448,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				.filter(([k]) => /^GroupId\.\d+$/.test(k))
 				.sort(([a], [b]) => Number(a.slice(8)) - Number(b.slice(8)))
 				.map(([, v]) => v);
+			return xml(action, '<return>true</return>');
+		}
+		case 'RebootInstances':
+		case 'StartInstances': {
+			const instance = instances.find((i) => i.id === params['InstanceId.1'])!;
+			if (action === 'RebootInstances') reboots.push(instance.id);
+			else instance.state = 'running';
 			return xml(action, '<return>true</return>');
 		}
 		case 'TerminateInstances': {
@@ -917,6 +927,29 @@ describe('AWS adapter', () => {
 		await expect(adapter.setEdge!(creds(), node.id, true)).rejects.toThrow(
 			/ec2:ModifyInstanceAttribute/
 		);
+	});
+
+	it('reboots instances it created, and starts one that has stopped', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const instance = instances.at(-1)!;
+		instance.state = 'running';
+		await adapter.restart!(creds(), node.id);
+		expect(reboots).toEqual([instance.id]);
+
+		instance.state = 'stopped';
+		await adapter.restart!(creds(), node.id);
+		expect(instance.state).toBe('running');
+		expect(reboots).toHaveLength(1);
+
+		await expect(adapter.restart!(creds(), 'us-east-1/i-0000000000000aaaa')).rejects.toThrow(
+			/left alone/
+		);
+		await expect(adapter.restart!(creds(), 'us-east-1/i-0123456789abcdef0')).rejects.toThrow(
+			/There is no instance/
+		);
+		denied.add('RebootInstances');
+		instance.state = 'running';
+		await expect(adapter.restart!(creds(), node.id)).rejects.toThrow(/ec2:RebootInstances/);
 	});
 
 	it('keeps Name tags printable and short', () => {

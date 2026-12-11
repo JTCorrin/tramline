@@ -187,7 +187,8 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: false
+			edgePorts: false,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -300,6 +301,24 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 				throw new AdapterError(`VM ${id} wasn't created by Tramline, so it was left alone`);
 			}
 			await remove(api, vm);
+		},
+
+		// a reset, like the reset button: a VM out of memory won't answer the ACPI
+		// shutdown a reboot sends. A stopped VM is started instead
+		// https://pve.proxmox.com/pve-docs/api-viewer/#/nodes/{node}/qemu/{vmid}/status/reset
+		async restart(creds, id) {
+			const api = client(creds);
+			const vm = await find(api, id);
+			if (!vm) throw new AdapterError(`There is no VM ${id}`);
+			if (!tagged(vm) || vm.template) {
+				throw new AdapterError(`VM ${id} wasn't created by Tramline, so it was left alone`);
+			}
+			const node = assertNodeName(vm.node);
+			const path = `nodes/${encodeURIComponent(node)}/qemu/${encodeURIComponent(String(vm.vmid))}`;
+			// cluster/resources lags behind; the VM's own status is current
+			const { status } = await api.get<{ status: string }>(`${path}/status/current`);
+			const action = status === 'stopped' ? 'start' : 'reset';
+			await api.wait(node, await api.post<string>(`${path}/status/${action}`));
 		}
 	});
 	return adapter;

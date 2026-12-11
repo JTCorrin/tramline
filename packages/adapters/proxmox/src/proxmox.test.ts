@@ -29,6 +29,8 @@ interface Vm {
 	type: 'qemu';
 	/** What cluster/resources reports, when it lags behind the VM's own status */
 	listed?: 'running' | 'stopped';
+	/** How many times it was reset */
+	resets?: number;
 }
 
 let vms: Vm[];
@@ -123,6 +125,10 @@ async function handle(method: string, url: URL, form: URLSearchParams) {
 	if (vm && m![3] === '/status/current' && method === 'GET') return { status: vm.status };
 	if (vm && m![3] === '/status/start' && method === 'POST') {
 		vm.status = 'running';
+		return task(vm.node);
+	}
+	if (vm && m![3] === '/status/reset' && method === 'POST') {
+		vm.resets = (vm.resets ?? 0) + 1;
 		return task(vm.node);
 	}
 	if (vm && m![3] === '/status/stop' && method === 'POST') {
@@ -305,6 +311,21 @@ describe('the Proxmox adapter', () => {
 		expect(await adapter.getNode(creds(), '100')).toBeNull();
 		// already gone is fine
 		await adapter.destroyNode(creds(), '555');
+	});
+
+	it('resets a VM it created, and starts one that has stopped', async () => {
+		await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.vmid === 101)!;
+		await adapter.restart!(creds(), '101');
+		expect(vm.resets).toBe(1);
+		vm.status = 'stopped';
+		await adapter.restart!(creds(), '101');
+		expect(vm.status).toBe('running');
+		expect(vm.resets).toBe(1);
+
+		await expect(adapter.restart!(creds(), '100')).rejects.toThrow("wasn't created by Tramline");
+		await expect(adapter.restart!(creds(), '9000')).rejects.toThrow("wasn't created by Tramline");
+		await expect(adapter.restart!(creds(), '555')).rejects.toThrow('There is no VM 555');
 	});
 
 	it('stops a VM before destroying it, even while the cluster still lists it as stopped', async () => {

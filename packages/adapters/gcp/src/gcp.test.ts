@@ -371,6 +371,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		resets.push(m[2]!);
 		return operation(m[1]!);
 	}
+	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/(start|stop)$/);
+	if (m && method === 'POST') {
+		const vm = vms.find((v) => v.name === m![2] && v.zone.endsWith(`/zones/${m![1]}`));
+		if (!vm) return googleError(404, 'not found', 'notFound');
+		vm.status = m[3] === 'start' ? 'RUNNING' : 'TERMINATED';
+		return operation(m[1]!);
+	}
 	m = path.match(/^zones\/([^/]+)\/instances\/([^/]+)\/setTags$/);
 	if (m && method === 'POST') {
 		const vm = vms.find((v) => v.name === m![2] && v.zone.endsWith(`/zones/${m![1]}`));
@@ -805,6 +812,25 @@ describe('GCP adapter', () => {
 		vms.find((v) => v.name === 'gcp-node')!.disks = [];
 		await expect(adapter.resizeDisk!(creds(), node.id, 50)).rejects.toThrow(/no boot disk/);
 		expect(resets).toEqual([]);
+	});
+
+	it('restarts a VM with a reset, or starts it when it has stopped', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.name === 'gcp-node')!;
+		vm.status = 'RUNNING';
+		await adapter.restart!(creds(), node.id);
+		expect(resets).toEqual(['gcp-node']);
+
+		vm.status = 'TERMINATED';
+		await adapter.restart!(creds(), node.id);
+		expect(resets).toEqual(['gcp-node']);
+		expect(vm.status).toBe('RUNNING');
+
+		await expect(adapter.restart!(creds(), 'us-central1-a/someone-elses-vm')).rejects.toThrow(
+			/wasn't created by Tramline/
+		);
+		await expect(adapter.restart!(creds(), 'us-central1-a/gone')).rejects.toThrow(/There is no VM/);
+		expect(resets).toEqual(['gcp-node']);
 	});
 
 	it('names VMs the way GCE allows', () => {

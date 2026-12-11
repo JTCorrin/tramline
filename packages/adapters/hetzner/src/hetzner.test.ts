@@ -65,6 +65,8 @@ let actions: Map<
 	{ polls: number; error?: { code: string; message: string }; done?: () => void }
 >;
 let requests: string[];
+/** Server actions asked for: `<id> <command>`. */
+let serverActions: string[];
 let readOnly: boolean;
 let unavailable: Set<string>;
 let failing: Set<string>;
@@ -169,6 +171,7 @@ function reset() {
 	keys = new Map();
 	actions = new Map();
 	requests = [];
+	serverActions = [];
 	currency = 'EUR';
 	ratesDown = false;
 	readOnly = false;
@@ -389,6 +392,12 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			},
 			201
 		);
+	}
+	if ((m = path.match(/^servers\/(\d+)\/actions\/(reset|poweron)$/)) && method === 'POST') {
+		const server = servers.get(Number(m[1]));
+		if (!server) return apiError(404, 'not_found', 'server not found');
+		serverActions.push(`${server.id} ${m[2]}`);
+		return json({ action: action(m[2]!, () => (server.status = 'running')) }, 201);
 	}
 	if ((m = path.match(/^servers\/(\d+)$/))) {
 		const server = servers.get(Number(m[1]));
@@ -776,6 +785,19 @@ describe('Hetzner adapter', () => {
 		await expect(adapter.createNode(creds(), spec({ name: 'b' }))).rejects.toThrow(
 			/SSH key tramline-no-login wasn't created by Tramline/
 		);
+	});
+
+	it('resets servers it created, and powers on one that is off', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), node.id);
+		servers.get(Number(node.id))!.status = 'off';
+		await adapter.restart!(creds(), node.id);
+		expect(serverActions).toEqual([`${node.id} reset`, `${node.id} poweron`]);
+		expect(servers.get(Number(node.id))!.status).toBe('running');
+
+		await expect(adapter.restart!(creds(), '1')).rejects.toThrow(/left alone/);
+		await expect(adapter.restart!(creds(), '999999')).rejects.toThrow(/There is no server/);
+		expect(serverActions).toHaveLength(2);
 	});
 
 	it('names servers the way Hetzner allows', () => {

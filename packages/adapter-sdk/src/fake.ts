@@ -21,7 +21,8 @@ const credentials = z.object({
  * its state. `onCreate` can play the part of the machine booting and
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
  * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
- * `resizeDisk` call; machines start with 40 GB disks (`disks`). `extraOffers`
+ * `resizeDisk` call; machines start with 40 GB disks (`disks`). `restartCalls`
+ * lists the machines `restart` was asked to restart, in order. `extraOffers`
  * are sizes it offers in fake-1 besides Small and GPU. Its object storage
  * keeps `buckets` (whose `objects` tests can set) and `keys`, each limited to
  * one bucket; `storageCalls` lists every storage call, in order.
@@ -37,6 +38,7 @@ export function fakeAdapter(
 	const edgeCalls: { id: string; open: boolean }[] = [];
 	const diskCalls: { id: string; sizeGb: number }[] = [];
 	const disks = new Map<string, number>();
+	const restartCalls: string[] = [];
 	const buckets = new Map<string, { region: string; objects: number; bytes: number }>();
 	const keys = new Map<string, StorageKey & { bucket: string }>();
 	const storageCalls: string[] = [];
@@ -61,7 +63,8 @@ export function fakeAdapter(
 			gpus: true,
 			inventory: true,
 			edgePorts: true,
-			diskResize: true
+			diskResize: true,
+			restart: true
 		},
 		validate: check,
 		async listRegions(creds) {
@@ -156,6 +159,11 @@ export function fakeAdapter(
 			}
 			disks.set(id, sizeGb);
 		},
+		async restart(creds, id) {
+			await check(creds);
+			if (!machines.has(id)) throw new AdapterError(`There is no machine ${id}`);
+			restartCalls.push(id);
+		},
 		storage: {
 			keyScope: 'service',
 			encryptedAtRest: true,
@@ -211,5 +219,16 @@ export function fakeAdapter(
 			}
 		}
 	});
-	return { adapter, machines, edges, edgeCalls, diskCalls, disks, buckets, keys, storageCalls };
+	return {
+		adapter,
+		machines,
+		edges,
+		edgeCalls,
+		diskCalls,
+		disks,
+		restartCalls,
+		buckets,
+		keys,
+		storageCalls
+	};
 }

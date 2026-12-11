@@ -117,6 +117,12 @@ export interface AdapterCapabilities {
 	 */
 	diskResize?: boolean;
 	/**
+	 * `restart` restarts a machine from Tramline, e.g. one that stopped
+	 * answering because it ran out of memory. Missing means it can't; the
+	 * person then restarts it with their provider.
+	 */
+	restart?: boolean;
+	/**
 	 * How its spot machines hear they're about to be taken back, from their
 	 * metadata service, so the agent can watch for it and the work can move
 	 * before the machine goes. Missing when it makes no spot machines, or they
@@ -221,6 +227,13 @@ export interface ComputeAdapter<Creds = unknown> {
 	 * `capabilities.diskResize` is true.
 	 */
 	resizeDisk?(creds: Creds, id: string, sizeGb: number): Promise<void>;
+	/**
+	 * Restarts the machine, the way pressing its reset button would: it
+	 * doesn't wait for a hung OS to shut down. Resolves once the provider has
+	 * the restart under way, not once the machine is back. Required when
+	 * `capabilities.restart` is true.
+	 */
+	restart?(creds: Creds, id: string): Promise<void>;
 	/** Buckets on the provider's object storage, when it has some and the adapter supports them. */
 	storage?: StorageCapability<Creds>;
 }
