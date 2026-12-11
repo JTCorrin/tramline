@@ -13,6 +13,7 @@ import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
 import { LightsailClient, LightsailError, type ClientOptions } from './client';
 import { egressPerGb, hourlyPrice } from './pricing';
+import { lightsailStorage } from './storage';
 
 /**
  * AWS Lightsail: one instance per node, from the region's active Ubuntu
@@ -290,6 +291,12 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 		return regions ?? [];
 	}
 
+	async function regionList(api: LightsailClient): Promise<Region[]> {
+		return (await regions(api))
+			.map((r) => ({ id: r.name, name: r.displayName ? `${r.name} (${r.displayName})` : r.name }))
+			.sort((a, b) => a.id.localeCompare(b.id));
+	}
+
 	async function find(api: LightsailClient, region: string, name: string) {
 		try {
 			const { instance } = await api.call<{ instance?: Instance }>(region, 'GetInstance', {
@@ -450,6 +457,13 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 			restart: true
 		},
 
+		storage: lightsailStorage({
+			client,
+			regions: regionList,
+			fetch: options.fetch,
+			now: options.now
+		}),
+
 		async validate(creds) {
 			const api = client(creds);
 			await regions(api);
@@ -458,9 +472,7 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 		},
 
 		async listRegions(creds): Promise<Region[]> {
-			return (await regions(client(creds)))
-				.map((r) => ({ id: r.name, name: r.displayName ? `${r.name} (${r.displayName})` : r.name }))
-				.sort((a, b) => a.id.localeCompare(b.id));
+			return regionList(client(creds));
 		},
 
 		async listOffers(creds, region): Promise<Offer[]> {

@@ -827,7 +827,7 @@ curl -fsSL <your Tramline URL>/install.sh | sudo sh -s -- --update
 A **Bucket** (from **⌘K**, or right-click → **Bucket**) is S3-compatible object storage on the canvas, one bucket in each environment. It lives in one of two places, chosen when you add it:
 
 - **Self-hosted:** [Garage](https://garagehq.deuxfleurs.fr), pinned by digest, running on one of your nodes with its data on a volume. This is what everyone gets, and what install admins get when no compute account can make buckets.
-- **On a compute account's object storage,** in a region you pick: install admins see **Where it lives** when they add one. So far: [AWS S3](docs/adapters/aws.md#buckets-optional), [Google Cloud Storage](docs/adapters/gcp.md#buckets-optional) [DigitalOcean Spaces](docs/adapters/digitalocean.md#buckets-optional) and [Linode Object Storage](docs/adapters/linode.md#buckets-optional) (each at least $5 a month once an account has a bucket).
+- **On a compute account's object storage,** in a region you pick: install admins see **Where it lives** when they add one. So far: [AWS S3](docs/adapters/aws.md#buckets-optional), [Google Cloud Storage](docs/adapters/gcp.md#buckets-optional) [DigitalOcean Spaces](docs/adapters/digitalocean.md#buckets-optional) and [Linode Object Storage](docs/adapters/linode.md#buckets-optional) (each at least $5 a month once an account has a bucket), and [Lightsail](docs/adapters/lightsail.md#buckets-optional) (from $1 a month per bucket).
 
 Reference it from a service like a database:
 
@@ -841,8 +841,9 @@ AWS_SECRET_ACCESS_KEY=${{ Bucket.S3_SECRET_ACCESS_KEY }}
 ```
 
 - **Each service gets a key of its own,** made when it deploys (the deployment shows "Getting credentials" until the key is ready), able to read and write that one bucket and nothing else. It's secret: masked in logs and never shown. Once no deployment of the service uses it and its containers have stopped, it's revoked.
+- **Except where the provider can't:** Lightsail allows two keys per bucket, so a bucket's services **share one key** (still limited to that bucket), revoked once none of them uses it. Where this applies, the dialog that places the bucket and its **Bucket** tab say so.
 - **Buckets are private:** there's no public access. A self-hosted bucket's endpoint is only on the environment's private network, addressed by path (`S3_FORCE_PATH_STYLE` is `true`); a provider's is its public S3 endpoint, which only the bucket's keys get into.
-- **Encryption at rest:** AWS (SSE-S3), Google Cloud and DigitalOcean encrypt every object. Linode doesn't say it does, so Tramline shows its buckets as unencrypted. **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
+- **Encryption at rest:** AWS (SSE-S3), Google Cloud, DigitalOcean and Lightsail encrypt every object. Linode doesn't say it does, so Tramline shows its buckets as unencrypted. **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
 - **A new environment gets a new, empty bucket.** Deleting a bucket that holds objects asks you to type its name; its objects go with it.
 - Its panel's **Bucket** tab shows where it lives, its endpoint, roughly what it holds and which services have keys.
 
@@ -893,7 +894,7 @@ Tramline is being built in phases. The [full roadmap](docs/roadmap.md) has the d
 - [ ] **Cloud providers and GPUs**: Hetzner, AWS, GCP and Azure, GPU nodes from neoclouds like Lambda, plus node pools
 - [ ] **Templates**: one-click stacks from a gallery, starting with Supabase, mailcow and an AI sandbox
 - [ ] **Price engine**: compare providers and place each workload where it's cheapest
-- [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅, on AWS ✅, on Google Cloud ✅, on DigitalOcean ✅, on Linode ✅; next, buckets on Lightsail and Hetzner
+- [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅, on AWS ✅, on Google Cloud ✅, on DigitalOcean ✅, on Linode ✅, on Lightsail (one key shared per bucket) ✅; next, buckets on Hetzner
 - [ ] **Production ready**: a `tram` CLI, PR environments, a one-line installer
 
 ## Contributing

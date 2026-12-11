@@ -34,6 +34,13 @@
 		revoking: 'Being revoked',
 		failed: 'Failed'
 	};
+	const KEY_SCOPE: Record<BucketInfo['keyScope'], string> = {
+		service: 'Each service has a key of its own, which reaches this bucket only.',
+		bucket:
+			'Shared: the services below use one key, since the provider allows only a few per bucket. It reaches this bucket only, and is revoked once none of them uses it.',
+		account:
+			"Shared: the services below use the account's one key, which reaches every bucket on the account. The provider can't make keys limited to a bucket."
+	};
 	const references = [...BUCKET_VARIABLES, ...BUCKET_KEY_VARIABLES];
 	const example = $derived(`\${{${serviceName}.S3_BUCKET}}`);
 </script>
@@ -110,6 +117,17 @@
 
 		<section class="space-y-2">
 			<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Keys</h3>
+			<p
+				class={cn(
+					'text-xs',
+					info.keyScope === 'service'
+						? 'text-muted-foreground'
+						: 'text-amber-700 dark:text-amber-400'
+				)}
+				data-testid="bucket-key-scope"
+			>
+				{KEY_SCOPE[info.keyScope]}
+			</p>
 			{#if info.keys.length}
 				<ul class="divide-y rounded-md border">
 					{#each info.keys as key, i (i)}
@@ -128,7 +146,7 @@
 					{/each}
 				</ul>
 				<p class="text-xs text-muted-foreground">
-					Keys are never shown: each service gets its own in its variables.
+					Keys are never shown: each service finds its key in its variables.
 				</p>
 			{:else}
 				<p class="text-muted-foreground">

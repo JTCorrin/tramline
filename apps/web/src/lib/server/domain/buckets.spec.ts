@@ -20,7 +20,7 @@ import { reconcile } from '../nodes/reconciler';
 import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as adapters from './adapters';
-import { bucketInfo, checkStorage, confirmBucketDelete } from './buckets/lifecycle';
+import { bucketInfo, checkStorage, confirmBucketDelete, withBucketKeys } from './buckets/lifecycle';
 import { RETRY_FIRST_MS, runBucketJobs, USAGE_EVERY_MS } from './buckets/jobs';
 import {
 	bucketName,
@@ -558,6 +558,128 @@ describe('a bucket on a compute account', () => {
 			"Compute only can't make buckets"
 		);
 		expect(ctx.db.select().from(adapterAccount).all()).toHaveLength(2);
+	});
+});
+
+// providers that share keys: one per bucket (Lightsail), or the account's one (Hetzner)
+const shared = {
+	bucket: fakeAdapter({ keyScope: 'bucket' }),
+	account: fakeAdapter({ keyScope: 'account' })
+};
+for (const [scope, provider] of Object.entries(shared)) {
+	registerAdapter({
+		...provider.adapter,
+		meta: { ...provider.adapter.meta, id: `fake-${scope}-keys` }
+	} as never);
+}
+
+describe.each(['bucket', 'account'] as const)('a bucket whose keys are shared (%s)', (scope) => {
+	const provider = shared[scope];
+
+	/** Files, on a provider that shares keys, and App and Worker, which both use it. */
+	function sharing() {
+		const ctx = grantInstallAdmin(seedCtx());
+		const account = adapters.createAccount(ctx, {
+			adapter: `fake-${scope}-keys`,
+			name: 'Shared keys',
+			credentials: { apiToken: FAKE_TOKEN, project: 'lab' }
+		});
+		const project = projects.create(ctx, { name: 'Shop' });
+		const [env] = environments.list(ctx, project.id);
+		const files = services.create(ctx, {
+			projectId: project.id,
+			kind: 'bucket',
+			name: 'Files',
+			storage: { accountId: account.id, region: 'fake-1' }
+		});
+		const users = ['App', 'Worker'].map((name) => {
+			const svc = services.create(ctx, {
+				projectId: project.id,
+				kind: 'image',
+				source: { type: 'image', image: 'traefik/whoami' },
+				name
+			});
+			services.stageConfig(ctx, svc.id, env!.id, { build: { scan: 'off' } });
+			variables.stage(ctx, {
+				environmentId: env!.id,
+				serviceId: svc.id,
+				set: { KEY: '${{Files.S3_ACCESS_KEY_ID}}', SECRET: '${{Files.S3_SECRET_ACCESS_KEY}}' },
+				unset: []
+			});
+			return svc;
+		});
+		changes.deploy(ctx, env!.id);
+		return { ctx, env: env!, files, users };
+	}
+	const keyOf = (ctx: ReturnType<typeof sharing>['ctx'], serviceId: string) =>
+		ctx.db.select().from(bucketKey).where(eq(bucketKey.serviceId, serviceId)).get();
+	const calls = (kind: string) => provider.storageCalls.filter((c) => c.startsWith(kind));
+
+	beforeEach(() => {
+		provider.storageCalls.length = 0;
+	});
+
+	it('gives its services one key, issued once, and says so', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const name = bucketName(files.id, env.id);
+		expect(calls('issue')).toEqual([`issue ${name} tramline-${name}`]);
+		const [app, worker] = users.map((u) => keyOf(ctx, u.id)!);
+		expect(app).toMatchObject({ status: 'active', providerKeyId: worker!.providerKeyId });
+		expect(app!.accessKeyId).toBe(worker!.accessKeyId);
+		reconcile(ctx.db, ctx.settings);
+		for (const u of users) {
+			const vars = withBucketKeys(
+				ctx.db,
+				testSecrets,
+				env.id,
+				JSON.parse(testSecrets.decrypt(depOf(ctx, u.id).variables)) as Record<string, string>
+			);
+			expect(vars.KEY).toBe(app!.accessKeyId);
+			expect(vars.SECRET).toBe(testSecrets.decrypt(worker!.secretKey!));
+		}
+		expect(bucketInfo(ctx, files, env).keyScope).toBe(scope);
+	});
+
+	it('revokes the key only once no service uses it', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const [app, worker] = users.map((u) => keyOf(ctx, u.id)!);
+
+		// App stops using it: its row goes, the key stays for Worker
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).where(eq(bucketKey.id, app!.id)).run();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([]);
+		expect(keyOf(ctx, users[0]!.id)).toBeUndefined();
+		expect(keyOf(ctx, users[1]!.id)!.status).toBe('active');
+
+		// so does Worker: revoked at the provider, once
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).where(eq(bucketKey.id, worker!.id)).run();
+		failing.clear();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([
+			`revoke ${bucketName(files.id, env.id)} ${worker!.providerKeyId}`
+		]);
+		expect(ctx.db.select().from(bucketKey).all()).toEqual([]);
+	});
+
+	it('revokes a key both stopped using in one call, and issues another to the next', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const first = keyOf(ctx, users[0]!.id)!.providerKeyId;
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).run();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([`revoke ${bucketName(files.id, env.id)} ${first}`]);
+		expect(ctx.db.select().from(bucketKey).all()).toEqual([]);
+
+		// both deploy again: a key is issued afresh
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('issue')).toHaveLength(2);
+		expect(keyOf(ctx, users[0]!.id)!.accessKeyId).toBe(keyOf(ctx, users[1]!.id)!.accessKeyId);
 	});
 });
 

@@ -269,7 +269,10 @@ export async function storageConformance<Creds>(
 			await storage.issueKey(creds, bucket, 'tramline-conformance-b'),
 			'issueKey'
 		);
-		expect(key.accessKeyId !== second.accessKeyId, 'two services were given the same access key');
+		// an account-wide key is the same one every time; the others are new keys
+		if (storage.keyScope !== 'account') {
+			expect(key.accessKeyId !== second.accessKeyId, 'two calls were given the same access key');
+		}
 		step('issueKey');
 
 		if (options.useKey) {

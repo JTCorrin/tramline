@@ -17,6 +17,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const backoff = (attempts: number) => Math.min(RETRY_FIRST_MS * 2 ** attempts, RETRY_MAX_MS);
 
 type BucketRow = typeof bucket.$inferSelect;
+type KeyRow = typeof bucketKey.$inferSelect;
 
 /**
  * The provider's side of buckets, which can take a while and so runs apart
@@ -84,31 +85,63 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 			}
 		}
 
-		const keys = db.select().from(bucketKey).where(eq(bucketKey.bucketId, row.id)).all();
-		for (const key of keys) {
+		// Where a provider's keys can't be limited to one service (`bucket`: a few per
+		// bucket; `account`: one for everything), the bucket's services share one key:
+		// each keeps its own row, so references and revocation work as for per-service
+		// keys, but the provider makes one key and it's revoked once no row uses it.
+		const shared = storage.keyScope !== 'service';
+		let keys = db.select().from(bucketKey).where(eq(bucketKey.bucketId, row.id)).all();
+		const sharing = (key: KeyRow) =>
+			keys.filter((k) => k.id !== key.id && k.providerKeyId === key.providerKeyId);
+		for (const key of [...keys]) {
+			if (!keys.includes(key)) continue;
 			if (key.retryAt && key.retryAt.getTime() > now) continue;
 			try {
 				if (key.status === 'revoking') {
+					const others = shared && key.providerKeyId ? sharing(key) : [];
+					// another service still uses the shared key: only this service's row goes
+					if (others.some((k) => k.status !== 'revoking')) {
+						db.delete(bucketKey).where(eq(bucketKey.id, key.id)).run();
+						keys = keys.filter((k) => k !== key);
+						continue;
+					}
 					if (key.providerKeyId) await storage.revokeKey(creds, target(row), key.providerKeyId);
-					db.delete(bucketKey).where(eq(bucketKey.id, key.id)).run();
+					for (const gone of [key, ...others]) {
+						db.delete(bucketKey).where(eq(bucketKey.id, gone.id)).run();
+					}
+					keys = keys.filter((k) => k !== key && !others.includes(k));
 				} else if (
 					(key.status === 'pending' || key.status === 'failed') &&
 					row.status === 'ready' &&
 					!key.providerKeyId
 				) {
-					const made = await storage.issueKey(creds, target(row), `tramline-${key.serviceId}`);
+					const existing = shared
+						? keys.find((k) => k.status === 'active' && k.providerKeyId && k.secretKey)
+						: undefined;
+					const made = existing
+						? null
+						: await storage.issueKey(
+								creds,
+								target(row),
+								// a shared key is the bucket's, not one service's
+								shared ? `tramline-${row.name}` : `tramline-${key.serviceId}`
+							);
+					const values = existing
+						? {
+								accessKeyId: existing.accessKeyId,
+								secretKey: existing.secretKey,
+								providerKeyId: existing.providerKeyId
+							}
+						: {
+								accessKeyId: made!.accessKeyId,
+								secretKey: secrets.encrypt(made!.secretAccessKey),
+								providerKeyId: made!.id
+							};
 					db.update(bucketKey)
-						.set({
-							status: 'active',
-							error: null,
-							attempts: 0,
-							retryAt: null,
-							accessKeyId: made.accessKeyId,
-							secretKey: secrets.encrypt(made.secretAccessKey),
-							providerKeyId: made.id
-						})
+						.set({ status: 'active', error: null, attempts: 0, retryAt: null, ...values })
 						.where(eq(bucketKey.id, key.id))
 						.run();
+					Object.assign(key, { status: 'active', ...values });
 					changed = true;
 				}
 			} catch (error) {

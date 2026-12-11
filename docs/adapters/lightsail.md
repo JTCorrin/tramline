@@ -26,7 +26,11 @@ You need three things: an AWS account, an IAM user's access key with the policy 
    				"lightsail:GetBlueprints",
    				"lightsail:GetInstance",
    				"lightsail:GetInstances",
-   				"lightsail:GetKeyPair"
+   				"lightsail:GetKeyPair",
+   				"lightsail:GetBuckets",
+   				"lightsail:GetBucketBundles",
+   				"lightsail:GetBucketAccessKeys",
+   				"lightsail:GetBucketMetricData"
    			],
    			"Resource": "*"
    		},
@@ -41,12 +45,22 @@ You need three things: an AWS account, an IAM user's access key with the policy 
    			}
    		},
    		{
+   			"Sid": "CreateBucketsOnlyTagged",
+   			"Effect": "Allow",
+   			"Action": "lightsail:CreateBucket",
+   			"Resource": "*",
+   			"Condition": {
+   				"StringEquals": { "aws:RequestTag/tramline": "bucket" },
+   				"ForAllValues:StringEquals": { "aws:TagKeys": ["tramline"] }
+   			}
+   		},
+   		{
    			"Sid": "TagOnlyAsTramline",
    			"Effect": "Allow",
    			"Action": "lightsail:TagResource",
    			"Resource": "*",
    			"Condition": {
-   				"StringEquals": { "aws:RequestTag/tramline": ["node", "key"] },
+   				"StringEquals": { "aws:RequestTag/tramline": ["node", "key", "bucket"] },
    				"ForAllValues:StringEquals": { "aws:TagKeys": ["tramline"] }
    			}
    		},
@@ -66,6 +80,18 @@ You need three things: an AWS account, an IAM user's access key with the policy 
    			"Condition": { "StringEquals": { "aws:ResourceTag/tramline": "node" } }
    		},
    		{
+   			"Sid": "ChangeOnlyTaggedBuckets",
+   			"Effect": "Allow",
+   			"Action": [
+   				"lightsail:UpdateBucket",
+   				"lightsail:DeleteBucket",
+   				"lightsail:CreateBucketAccessKey",
+   				"lightsail:DeleteBucketAccessKey"
+   			],
+   			"Resource": "arn:aws:lightsail:*:*:Bucket/*",
+   			"Condition": { "StringEquals": { "aws:ResourceTag/tramline": "bucket" } }
+   		},
+   		{
    			"Sid": "NoLoginKey",
    			"Effect": "Allow",
    			"Action": "lightsail:ImportKeyPair",
@@ -77,6 +103,7 @@ You need three things: an AWS account, an IAM user's access key with the policy 
 
    - `CreateOnlyTagged` means the key can only create instances tagged `tramline=node`, and `ChangeOnlyTagged` that it can only delete, restart, open ports on, or change the metadata settings of instances with that tag. These are exactly the actions Tramline calls; there is no `lightsail:*`.
    - `TagOnlyAsTramline`: Lightsail needs `lightsail:TagResource` to tag an instance as it's created, and to tag the `tramline-no-login` key pair. IAM can't tell tagging a new instance from tagging an existing one, so a leaked key could tag one of your other Lightsail instances `tramline=node` and then delete it. If the account runs Lightsail instances you care about, give Tramline an AWS account of its own (AWS Organizations makes that free and quick).
+   - `CreateBucketsOnlyTagged` and `ChangeOnlyTaggedBuckets` are for buckets (below): Tramline can only make buckets tagged `tramline=bucket`, and only change, delete or make keys for buckets with that tag. Leave them out if you won't put buckets on this account.
    - `NoLoginKey` imports the public half of a key pair once per region (below). Lightsail doesn't support tag conditions on importing keys.
 
 2. Under IAM → Users, create a user, e.g. `tramline-lightsail`, with no console access, and attach the policy.
@@ -102,6 +129,20 @@ Instances enroll over the internet, so Tramline needs an address they can reach.
 - **Disks don't grow:** a Lightsail bundle's disk can't be resized in place; a bigger one means a snapshot and a new instance with a new name and address. So Tramline can't grow a Lightsail node's disk; add a bigger node and move services to it instead.
 - **Safety:** Tramline only lists, deletes and changes instances with its tag, and refuses the rest. A create that fails part-way (a zone out of capacity, a port or metadata call refused, an instance that doesn't start within 5 minutes) deletes the instance it made. Removing a node that's already gone succeeds.
 
+## Buckets (optional)
+
+Install admins can put a canvas **Bucket** on this account's Lightsail object storage, in any Lightsail region. It needs the bucket statements in the policy above and nothing else: no S3 permissions, since Lightsail makes the keys itself.
+
+- **Price:** each bucket is billed by its plan. Tramline picks the region's cheapest active one (from `GetBucketBundles`): $1 a month for 5 GB stored and 25 GB out at the time of writing. Past that, Lightsail charges overage per GB. Change a bucket's plan in the Lightsail console if it grows (once per billing cycle).
+- **Shared key:** Lightsail allows two access keys per bucket and no more, so **every service using a bucket shares one key**. It reaches that bucket only, and is revoked when no deployment uses it any more. The bucket's panel and the dialog where it's placed say so. The other slot is used briefly to empty a bucket before it's deleted.
+- **Private:** buckets are made with objects private and public overrides off (`UpdateBucket` access rules), tagged `tramline=bucket`. Tramline refuses to touch a bucket by the same name without its tag. Lightsail's buckets are S3 buckets, which encrypt what they store.
+- **Endpoint:** `https://s3.<region>.amazonaws.com`; the bucket is addressed by name.
+- **Usage:** from Lightsail's daily `BucketSizeBytes` and `NumberOfObjects` metrics, so it lags by up to a day.
+- **Deleting:** Tramline revokes the key, empties the bucket over S3 with a key made just for that (deleted afterwards), then deletes the bucket.
+- **Names:** bucket names are global across AWS; Tramline's are `tl-` and two random-looking IDs, so a clash is unlikely, and an error says so if one happens.
+
+If a bucket ever has two keys Tramline didn't clean up (a call that failed half-way), new keys fail with a message saying so: delete the unused one under Storage → the bucket → Permissions in the Lightsail console.
+
 ## Conformance against a real account
 
 ```sh
@@ -110,3 +151,5 @@ TRAMLINE_LIGHTSAIL_KEY_ID=AKIA… TRAMLINE_LIGHTSAIL_SECRET=… TRAMLINE_LIGHTSA
 ```
 
 It creates a `nano_3_0` (or `TRAMLINE_LIGHTSAIL_OFFER`), checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The key pair `tramline-no-login` stays, for the next run.
+
+With the bucket statements in place, `TRAMLINE_LIGHTSAIL_BUCKETS=1` also runs the storage suite: it makes a `tl-conformance-…` bucket (billed for the hour or so it exists), issues and revokes two keys, and deletes it again.
