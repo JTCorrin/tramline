@@ -3,7 +3,7 @@ import { mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { selfSignedCertificate, serviceCertificate } from './tls';
+import { derInteger, selfSignedCertificate, serviceCertificate } from './tls';
 
 describe('selfSignedCertificate', () => {
 	it('creates a valid, self-signed certificate for the names given', () => {
@@ -45,5 +45,21 @@ describe('serviceCertificate', () => {
 		expect(() => serviceCertificate(stateDir, '../escape', ['pg.internal'])).toThrow(
 			'Invalid TLS certificate id'
 		);
+	});
+});
+
+describe('derInteger', () => {
+	const hex = (bytes: number[]) => derInteger(Buffer.from(bytes)).toString('hex');
+
+	it('writes the shortest form, as DER requires', () => {
+		// a serial whose random bytes start with a zero
+		expect(hex([0x00, 0x10, 0x20])).toBe('02021020');
+		expect(hex([0x00, 0x00, 0x90])).toBe('02020090');
+		expect(hex([0x00, 0x00])).toBe('020100');
+	});
+
+	it('keeps a high first bit from reading as negative', () => {
+		expect(hex([0x80])).toBe('02020080');
+		expect(hex([0x7f])).toBe('02017f');
 	});
 });
