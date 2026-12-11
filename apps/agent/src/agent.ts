@@ -10,6 +10,7 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Backups } from './backups';
 import { BucketKeeper } from './buckets';
+import { Transfers } from './transfers';
 import { runQuery } from './query';
 import { Builder, type BuilderOptions } from './builder';
 import { registryAuth } from './converge/registry';
@@ -106,6 +107,8 @@ export class Agent {
 	readonly builds = new Map<string, BuildReport>();
 	readonly backups: Backups;
 	readonly buckets: BucketKeeper;
+	/** Volumes being copied to or from other nodes. */
+	readonly transfers: Transfers;
 	/** Backups and restores this agent has started, until the control plane stops asking for them. */
 	readonly jobs = {
 		backup: new Map<string, JobReport>(),
@@ -149,6 +152,19 @@ export class Agent {
 		this.access = sendAccess ? new AccessShipper(options.runtime, sendAccess) : null;
 		this.spot = new SpotNotices(options.runtime);
 		this.buckets = new BucketKeeper(options.runtime, { log: this.#log });
+		this.transfers = new Transfers(options.runtime, {
+			nodeId: () => {
+				if (!this.converger.nodeId) throw new Error('nodeId is not known yet');
+				return this.converger.nodeId;
+			},
+			agentImage: options.mesh?.image ?? null,
+			hold: (names) => names.forEach((name) => this.converger.held.add(name)),
+			release: (names) => {
+				names.forEach((name) => this.converger.held.delete(name));
+				if (names.length && this.desired) void this.converger.run(this.desired);
+			},
+			log: this.#log
+		});
 		this.metrics = new MetricsSampler(options.runtime, {
 			procDir: options.procDir,
 			diskDir: options.stateDir
@@ -196,6 +212,9 @@ export class Agent {
 		await this.builder
 			.reap()
 			.catch((error) => this.#log(`reaping builders: ${errorMessage(error)}`));
+		await this.transfers
+			.reap()
+			.catch((error) => this.#log(`reaping transfers: ${errorMessage(error)}`));
 		// long-polls normally wait server-side; the floor stops a misbehaving server from causing a busy loop
 		void this.#loop('sync', () => this.sync(), 100);
 		void this.#loop('report', () => this.tick(), this.options.reportIntervalMs ?? 2_000);
@@ -525,6 +544,7 @@ export class Agent {
 			this.#startJobs('backup', latest.backups, (job) => this.backups.backup(job));
 			this.#startJobs('restore', latest.restores, (job) => this.backups.restore(job));
 			this.#startJobs('drill', latest.drills, (job) => this.backups.drill(job));
+			this.transfers.sync(latest);
 			volumes = await this.converger.volumes().catch(() => undefined);
 		}
 
@@ -537,6 +557,7 @@ export class Agent {
 			backups: [...this.jobs.backup.values()],
 			restores: [...this.jobs.restore.values()],
 			drills: [...this.jobs.drill.values()],
+			...(this.transfers.reports.length ? { transfers: this.transfers.reports } : {}),
 			buckets: this.buckets.report,
 			agentUpdate: this.options.selfUpdate?.report ?? null,
 			controlPlaneUpdate: this.options.controlPlaneUpdate?.report ?? null,

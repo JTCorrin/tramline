@@ -15,7 +15,8 @@ FROM node:24-alpine
 # tini forwards signals, so the agent shuts down cleanly on `docker stop`; the same
 # image runs each node's mesh container (`mesh`), which needs ip and wg, and its
 # firewall container (`firewall`), which needs iptables in whichever flavour Docker uses
-RUN apk add --no-cache tini iproute2 wireguard-tools-wg iptables iptables-legacy \
+# GNU tar copies volumes between nodes with their owners' numeric IDs (transfer.ts)
+RUN apk add --no-cache tini iproute2 wireguard-tools-wg iptables iptables-legacy tar \
 	&& mkdir -p /etc/tramline
 COPY --from=build /src/apps/agent/dist/agent.mjs /opt/tramline/agent.mjs
 # the commit it was built from, which the Nodes page shows (CI passes it; else 0.1.0)
@@ -25,5 +26,5 @@ ENV NODE_ENV=production \
 	TRAMLINE_AGENT_STATE_DIR=/var/lib/tramline
 VOLUME /var/lib/tramline
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-	CMD sh -c 'tr "\0" " " < /proc/1/cmdline | grep -qE "agent\.mjs (proxy|mesh|firewall|sshwatch|update)" && exit 0; node -e "fetch(\"http://127.0.0.1:\" + (process.env.TRAMLINE_AGENT_HEALTH_PORT || 7171)).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"'
+	CMD sh -c 'tr "\0" " " < /proc/1/cmdline | grep -qE "agent\.mjs (proxy|mesh|firewall|sshwatch|update|transfer-idle)" && exit 0; node -e "fetch(\"http://127.0.0.1:\" + (process.env.TRAMLINE_AGENT_HEALTH_PORT || 7171)).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"'
 ENTRYPOINT ["/sbin/tini", "--", "node", "/opt/tramline/agent.mjs"]
