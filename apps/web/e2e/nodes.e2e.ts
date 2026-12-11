@@ -334,8 +334,9 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
 
 	// a service with data moves to the second node, its volume copied over the mesh
+	// (the service panel is open, with an Add of its own for custom domains)
 	await expect(async () => {
-		await page.getByRole('button', { name: /^Add/ }).click({ timeout: 1_000 });
+		await page.keyboard.press('ControlOrMeta+k');
 		await expect(page.getByRole('option', { name: 'Docker Image' })).toBeVisible({
 			timeout: 1_000
 		});
