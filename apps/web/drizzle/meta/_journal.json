@@ -351,6 +351,13 @@
       "when": 1796935553457,
       "tag": "0049_image_registry",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1796936619237,
+      "tag": "0050_build_machines",
+      "breakpoints": true
     }
   ]
 }

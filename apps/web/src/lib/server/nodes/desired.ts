@@ -156,6 +156,8 @@ export function buildDesiredState(
 	);
 	const containers: DesiredContainer[] = [];
 	const builds: DesiredBuild[] = [];
+	// builds whose image runs on another node: theirs has to reach the registry
+	const placedAfter = new Set<string>();
 	const scans: DesiredScan[] = [];
 	const routes: IngressRoute[] = [];
 	// private addresses: only an agent that lets in nothing but their keys may serve them
@@ -206,6 +208,7 @@ export function buildDesiredState(
 				continue;
 			}
 			if (config.source?.type !== 'repo') continue;
+			if (dep.placeAfterBuild) placedAfter.add(dep.id);
 			builds.push({
 				deploymentId: dep.id,
 				serviceId: dep.serviceId,
@@ -402,7 +405,7 @@ export function buildDesiredState(
 			job.push = {
 				repository: registryRepository(job.serviceId),
 				tag: job.deploymentId,
-				required: false
+				required: placedAfter.has(job.deploymentId)
 			};
 		}
 	}

@@ -24,6 +24,8 @@ export const Deployment = z.object({
 	message: z.string().nullable(),
 	/** The commit built, for source deployments. */
 	commit: z.string().nullable(),
+	/** The node it was built on (or is building on), for source deployments; null when not known. */
+	buildNode: z.string().nullable(),
 	/** For cron services: when the next run starts. */
 	nextRunAt: z.iso.datetime().nullable(),
 	/** Vulnerability scan of the image, when one ran. */

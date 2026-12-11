@@ -7,12 +7,19 @@
 	import * as Field from '#lib/components/ui/field/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { confirmAction } from '#lib/confirm.js';
 	import { reportError } from '#lib/forms.js';
 	import { money, timeAgo } from '#lib/format.js';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
-	import type { Alert, NodeSummary, PublicAccess, UpdateNode } from '@tramline/contracts';
+	import type {
+		Alert,
+		NodeBuilds,
+		NodeSummary,
+		PublicAccess,
+		UpdateNode
+	} from '@tramline/contracts';
 	import type { Snippet } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import SshFailures from '../ssh-failures.svelte';
@@ -43,6 +50,12 @@
 	let manualUpdate = $state(false);
 	let edgeSwitch = $state(0);
 	let registrySwitch = $state(0);
+
+	const BUILDS: Record<NodeBuilds, string> = {
+		any: 'Builds its services',
+		only: 'Build machine: builds only',
+		never: 'Never builds'
+	};
 
 	const percent = (used: number, total: number | null) =>
 		total ? Math.min(100, Math.round((used / total) * 100)) : 0;
@@ -211,6 +224,8 @@
 				{/if}
 				{#if node.edge}<Badge variant="outline">Edge</Badge>{/if}
 				{#if node.registry}<Badge variant="outline">Registry</Badge>{/if}
+				{#if node.builds === 'only'}<Badge variant="outline">Build machine</Badge>{/if}
+				{#if node.builds === 'never'}<Badge variant="outline">No builds</Badge>{/if}
 				{#if node.spot}<Badge variant="outline">Spot</Badge>{/if}
 				{#if node.pool}<Badge variant="outline">Pool {node.pool.name}</Badge>{/if}
 				<span class="ml-auto text-xs text-muted-foreground">
@@ -455,6 +470,34 @@
 						{node.edgePorts === 'managed'
 							? 'Automatically opens TCP 80 and 443 in the provider firewall when enabled.'
 							: 'Requires TCP 80 and 443 forwarded to this node on your router or firewall.'}
+					</Field.Description>
+				</Field.Field>
+
+				<Field.Field>
+					<Field.Label for="inspector-builds-{node.id}">Builds</Field.Label>
+					<Select.Root
+						type="single"
+						value={node.builds}
+						disabled={!!node.pool}
+						onValueChange={(value) => void configure({ builds: value as NodeBuilds })}
+					>
+						<Select.Trigger id="inspector-builds-{node.id}" class="w-full" aria-label="Builds"
+							>{BUILDS[node.builds]}</Select.Trigger
+						>
+						<Select.Content>
+							{#each Object.entries(BUILDS) as [value, label] (value)}
+								<Select.Item {value}>{label}</Select.Item>
+							{/each}
+						</Select.Content>
+					</Select.Root>
+					<Field.Description>
+						{node.pool
+							? `Set on its pool, ${node.pool.name}.`
+							: node.builds === 'only'
+								? 'Builds every service from source and runs nothing else; images reach other nodes through the image registry. Services already here stay until they next deploy.'
+								: node.builds === 'never'
+									? 'Its services are built on another node and pulled from the image registry, so a build never takes its memory.'
+									: 'Builds its own services from source, unless there are build machines.'}
 					</Field.Description>
 				</Field.Field>
 

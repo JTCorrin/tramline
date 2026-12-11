@@ -1,9 +1,12 @@
-import type { AgentHello, Containment, ScanResult } from '@tramline/contracts';
+import type { AgentHello, Containment, NodeBuilds, ScanResult } from '@tramline/contracts';
 import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { user } from './auth';
 import { timestamps } from './projects';
 import { environment } from './services';
+
+/** `NODE_BUILDS` in the contracts. */
+const NODE_BUILDS = ['any', 'only', 'never'] as const satisfies readonly NodeBuilds[];
 
 /**
  * A connection to a compute provider (Proxmox, a cloud) that creates
@@ -66,6 +69,8 @@ export const node = sqliteTable('node', {
 	draining: integer('draining', { mode: 'boolean' }).notNull().default(false),
 	/** Serves every public domain, forwarding to other nodes over the mesh. */
 	edge: integer('edge', { mode: 'boolean' }).notNull().default(false),
+	/** What it does with builds from source; a pool's machines follow their pool's instead. */
+	builds: text('builds', { enum: NODE_BUILDS }).notNull().default('any'),
 	/** Hosts the install's image registry; at most one node does. */
 	registry: integer('registry', { mode: 'boolean' }).notNull().default(false),
 	/** The node's password for the image registry (encrypted), made the first time it's needed. */
@@ -167,6 +172,8 @@ export const nodePool = sqliteTable('node_pool', {
 	gpu: text('gpu', { mode: 'json' }).$type<OfferGpu>(),
 	/** Its machines are spot machines; `hourly` is then the spot price. */
 	spot: integer('spot', { mode: 'boolean' }).notNull().default(false),
+	/** What its machines do with builds from source. */
+	builds: text('builds', { enum: NODE_BUILDS }).notNull().default('any'),
 	hourly: real('hourly'),
 	/**
 	 * Every size it grows with, cheapest first; the columns above are the first

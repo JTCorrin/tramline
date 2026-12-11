@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BackupKind } from './backups';
 import { BUCKET_NAME } from './buckets';
+import { NodeBuilds } from './pools';
 import { ScanMode, ScanResult } from './scan';
 import { PRIVATE_CIDR } from './services';
 
@@ -899,6 +900,8 @@ export const NodeSummary = z.object({
 	edge: z.boolean(),
 	/** Hosts the install's image registry, which other nodes pull built images from. */
 	registry: z.boolean(),
+	/** What it does with builds from source (a pool's machines follow their pool). */
+	builds: NodeBuilds,
 	/**
 	 * Who opens TCP 80 and 443 to it for that: `managed` when its adapter
 	 * does, in the provider's firewall, as the edge switch flips; `manual`
@@ -972,7 +975,12 @@ export const UpdateNode = z
 		 * Host the image registry here instead. Its images aren't copied over:
 		 * a service whose image was only there builds again when it moves.
 		 */
-		registry: z.literal(true)
+		registry: z.literal(true),
+		/**
+		 * What it does with builds: `only` makes it a build machine, `never`
+		 * leaves building to other nodes. Set a pool's on the pool.
+		 */
+		builds: NodeBuilds
 	})
 	.partial()
 	.strict();
