@@ -16,6 +16,7 @@ import {
 	archiveSize,
 	frame,
 	probe,
+	readLine,
 	receive,
 	runTransfer,
 	send,
@@ -54,6 +55,7 @@ function listen(to: string, token: string, io: Partial<TransferIo> = {}) {
 				events.push(event);
 				if (event.state === 'listening') ready(event.port as number);
 			},
+			progressMs: 1,
 			...io
 		}
 	);
@@ -61,7 +63,7 @@ function listen(to: string, token: string, io: Partial<TransferIo> = {}) {
 	return { port, done, events };
 }
 
-const quiet: TransferIo = { emit: () => {}, retryMs: 20, reachMs: 2_000 };
+const quiet: TransferIo = { emit: () => {}, retryMs: 20, reachMs: 2_000, progressMs: 1 };
 
 describe('volume transfers', () => {
 	it('copies a directory across, checked at both ends', async () => {
@@ -162,6 +164,22 @@ describe('volume transfers', () => {
 		await expect(receiver.done).rejects.toThrow(/broken/);
 	});
 
+	it('says why archiving failed on the sending side', async () => {
+		const { from, to } = dirs();
+		const receiver = listen(to, 't');
+		const port = await receiver.port;
+		const failing: TransferIo = {
+			...quiet,
+			spawnTar: () =>
+				spawn('sh', ['-c', 'echo "cannot read pgdata" >&2; exit 2'], {
+					stdio: ['pipe', 'pipe', 'pipe']
+				})
+		};
+		await expect(send({ dir: from, host: '127.0.0.1', port, token: 't' }, failing)).rejects.toThrow(
+			/Archiving failed \(tar exited with 2\): cannot read pgdata/
+		);
+	});
+
 	it('gives up reaching a receiver that never comes', async () => {
 		await expect(
 			probe({ host: '127.0.0.1', port: 9, token: 't' }, { ...quiet, reachMs: 100 })
@@ -195,5 +213,38 @@ describe('volume transfers', () => {
 			{ error: 'No receiver to send to' },
 			{ error: 'Unknown transfer role copy' }
 		]);
+	});
+});
+
+describe('readLine', () => {
+	/** A server that answers each connection with `answer`, and the client's socket to it. */
+	async function connect(answer: (socket: net.Socket) => void) {
+		const server = net.createServer(answer);
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		const { port } = server.address() as net.AddressInfo;
+		const socket = net.connect(port, '127.0.0.1');
+		await new Promise((resolve) => socket.once('connect', resolve));
+		return { socket, close: () => server.close() };
+	}
+
+	it('reads one line', async () => {
+		const { socket, close } = await connect((s) => s.write('ready\nmore'));
+		await expect(readLine(socket, 1_000)).resolves.toBe('ready');
+		socket.destroy();
+		close();
+	});
+
+	it('gives up on a node that says nothing', async () => {
+		const { socket, close } = await connect(() => {});
+		await expect(readLine(socket, 50)).rejects.toThrow('No answer in time');
+		socket.destroy();
+		close();
+	});
+
+	it('fails when the other end hangs up first', async () => {
+		const { socket, close } = await connect((s) => s.end());
+		await expect(readLine(socket, 1_000)).rejects.toThrow('The connection closed');
+		socket.destroy();
+		close();
 	});
 });
