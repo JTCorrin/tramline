@@ -31,7 +31,8 @@ import {
 	type OfferGpu
 } from '../db/schema';
 import { newId } from '../ids';
-import { hashToken } from '../nodes/registry';
+import { notifyNodes } from '../nodes/bus';
+import { hashToken, meshEndpointFor } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { issueJoinToken } from './nodes';
@@ -554,6 +555,132 @@ export async function resizeMachineDisk(
 	if (!machine)
 		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
 	await call(row, () => (adapter as ComputeAdapter).resizeDisk!(creds, machine, sizeGb));
+}
+
+/**
+ * Asks the provider for the public address of the machine behind a node an
+ * adapter created, and when it has changed (a stop and start can give a
+ * machine a new one), records it, so the mesh endpoint follows and the other
+ * nodes get the new address. Called as the agent says hello, which it does
+ * whenever it starts, so after any restart. Best effort: a provider that
+ * can't be asked leaves things as they were.
+ */
+export async function refreshPublicAddress(ctx: Ctx, nodeId: string) {
+	const target = ctx.db.select().from(node).where(eq(node.id, nodeId)).get();
+	if (!target?.adapterAccountId || !target.providerNodeId) return;
+	const row = requireAccount(ctx, target.adapterAccountId);
+	const { adapter, creds } = connect(ctx, row);
+	if (!adapter.capabilities.inventory) return;
+	const machine = await call(row, () => adapter.getNode(creds, target.providerNodeId!));
+	const address = machine?.address;
+	if (!address || !/^\d{1,3}(\.\d{1,3}){3}$/.test(address) || address === target.publicAddress) {
+		return;
+	}
+	const now = ctx.db.select().from(node).where(eq(node.id, nodeId)).get();
+	if (!now) return;
+	const meshEndpoint = meshEndpointFor(
+		{ ...now, publicAddress: address },
+		now.info?.mesh?.endpoint ?? null
+	);
+	ctx.db
+		.update(node)
+		.set({ publicAddress: address, meshEndpoint })
+		.where(eq(node.id, nodeId))
+		.run();
+	if (meshEndpoint !== now.meshEndpoint) {
+		console.log(
+			`[nodes] ${now.name}'s public address is now ${address}; its mesh endpoint is ${meshEndpoint}`
+		);
+		notifyNodes();
+	}
+}
+
+/** An adapter that changes its machines' sizes itself. */
+export const resizesMachines = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.resize && typeof adapter.resize === 'function';
+
+/**
+ * Why a node's machine can't change size through its adapter at all, as
+ * what the person should do instead; null when it can, given a size.
+ */
+export function cantResize(
+	target: typeof node.$inferSelect,
+	account: { name: string } | undefined,
+	adapter: ComputeAdapter | undefined
+) {
+	const replace = `Add a node of the size you want, move ${target.name}'s services to it, then remove ${target.name}.`;
+	if (!target.adapterAccountId || !account) {
+		return `${target.name} was enrolled by hand, so change its size where it runs`;
+	}
+	if (target.poolId) {
+		return `${target.name} is one of a pool's machines, which take the pool's sizes; change those instead`;
+	}
+	if (target.spot) return `${target.name} is a spot machine, whose size stays as it is. ${replace}`;
+	if (target.offerGpu) return `${target.name} has a GPU, so its size stays as it is. ${replace}`;
+	if (!target.region || !target.offer) {
+		return `Tramline doesn't know ${target.name}'s size on ${account.name}. ${replace}`;
+	}
+	if (!resizesMachines(adapter)) {
+		return `Tramline can't change the size of machines on ${account.name}. ${replace}`;
+	}
+	return null;
+}
+
+/**
+ * The machine behind a node an adapter created, ready to resize, with the
+ * sizes of its region: throws what the person should do instead when
+ * Tramline can't.
+ */
+export async function machineToResize(ctx: Ctx, target: typeof node.$inferSelect) {
+	const row = target.adapterAccountId ? requireAccount(ctx, target.adapterAccountId) : undefined;
+	const connected = row && connect(ctx, row);
+	const refused = cantResize(target, row, connected?.adapter);
+	if (refused || !row || !connected) throw new AppError('conflict', refused!);
+	const { adapter, creds } = connected;
+	const machine = await machineOf(ctx, row, target);
+	if (!machine) {
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	}
+	return {
+		account: row,
+		capability: adapter.capabilities.resize!,
+		offers: () => call(row, () => adapter.listOffers(creds, target.region!)),
+		resize: (offer: string) =>
+			call(row, () => (adapter as ComputeAdapter).resize!(creds, machine, offer))
+	};
+}
+
+/** An adapter that restarts machines itself. */
+export const restartsMachines = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.restart && typeof adapter.restart === 'function';
+
+/**
+ * The machine behind a node an adapter created, ready to restart: throws
+ * what the person should do instead when Tramline can't.
+ */
+export async function machineToRestart(ctx: Ctx, target: typeof node.$inferSelect) {
+	if (!target.adapterAccountId) {
+		throw new AppError(
+			'conflict',
+			`${target.name} was enrolled by hand, so restart it where it runs`
+		);
+	}
+	const row = requireAccount(ctx, target.adapterAccountId);
+	const { adapter, creds } = connect(ctx, row);
+	if (!restartsMachines(adapter)) {
+		throw new AppError(
+			'conflict',
+			`Tramline can't restart machines on ${row.name}. Restart ${target.name} with the provider.`
+		);
+	}
+	const machine = await machineOf(ctx, row, target);
+	if (!machine) {
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	}
+	return {
+		account: row,
+		restart: () => call(row, () => (adapter as ComputeAdapter).restart!(creds, machine))
+	};
 }
 
 /** An adapter that opens and closes edge nodes' TCP 80 and 443 itself. */

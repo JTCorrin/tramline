@@ -143,8 +143,8 @@ export class AzureClient {
 		return this.call<T>('GET', path);
 	}
 
-	/** A PUT or DELETE that Azure may finish later: waits for it, and fails with its error. */
-	async run<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+	/** A PUT, DELETE or action (POST) that Azure may finish later: waits for it, and fails with its error. */
+	async run<T>(method: 'PUT' | 'DELETE' | 'POST', path: string, body?: unknown): Promise<T> {
 		const { response, body: result } = await this.#request(method, path, body);
 		const async = response.headers.get('azure-asyncoperation');
 		const location = response.headers.get('location');

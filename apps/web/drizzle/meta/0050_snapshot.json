@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b50451c1-c510-4958-82c9-95e86940de84",
-  "prevId": "f5570e59-213d-48cb-8700-b88c0336adb6",
+  "id": "253c2d17-6cc6-4094-9106-c17902d7268d",
+  "prevId": "114bc858-5244-4998-a830-9ba286519c63",
   "tables": {
     "account": {
       "name": "account",
@@ -1285,21 +1285,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "build_node": {
-          "name": "build_node",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "place_after_build": {
-          "name": "place_after_build",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
         },
         "scan": {
           "name": "scan",
@@ -2900,29 +2885,6 @@
           "autoincrement": false,
           "default": false
         },
-        "builds": {
-          "name": "builds",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'any'"
-        },
-        "registry": {
-          "name": "registry",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "registry_secret": {
-          "name": "registry_secret",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "mesh_public_key": {
           "name": "mesh_public_key",
           "type": "text",
@@ -2944,6 +2906,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "mesh_endpoint_pinned": {
+          "name": "mesh_endpoint_pinned",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "public_address": {
+          "name": "public_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "containment": {
           "name": "containment",
           "type": "text",
@@ -2960,6 +2937,13 @@
         },
         "agent_update": {
           "name": "agent_update",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "machine_action": {
+          "name": "machine_action",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -3110,14 +3094,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
-        },
-        "builds": {
-          "name": "builds",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'any'"
         },
         "hourly": {
           "name": "hourly",

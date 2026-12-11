@@ -27,9 +27,12 @@ export function registerAdapter(adapter: ComputeAdapter) {
 	adapters.set(adapter.meta.id, adapter);
 }
 
-/** The in-memory fake adapter, offered when TRAMLINE_FAKE_ADAPTER=1 (tests only). */
-export function registerFakeAdapter() {
-	if (!adapters.has('fake')) registerAdapter(fakeAdapter().adapter as ComputeAdapter);
+/**
+ * The in-memory fake adapter, offered when TRAMLINE_FAKE_ADAPTER=1 (tests
+ * only). `onCreate` can play the machine booting and enrolling.
+ */
+export function registerFakeAdapter(options: Parameters<typeof fakeAdapter>[0] = {}) {
+	if (!adapters.has('fake')) registerAdapter(fakeAdapter(options).adapter as ComputeAdapter);
 }
 
 export function getAdapter(id: string) {
