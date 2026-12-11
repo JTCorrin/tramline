@@ -1,7 +1,11 @@
 import type {
 	CreateJoinToken,
 	CreatedJoinToken,
+	DrainNode,
 	DrainResult,
+	Move,
+	MovePlan,
+	MoveServices,
 	NodeSizes,
 	NodeSummary,
 	ResizeNode,
@@ -15,12 +19,21 @@ export const nodes = (http: Http) => ({
 	/** A one-time join token; the response holds the only copy. */
 	join: (input: CreateJoinToken) => http.post<CreatedJoinToken>('/nodes', input),
 	update: (id: string, input: UpdateNode) => http.patch<NodeSummary>(`/nodes/${seg(id)}`, input),
-	drain: (id: string) => http.post<DrainResult>(`/nodes/${seg(id)}/drain`),
+	/** Cordons the node and moves its stateless work; with `moveTo`, what's left (data, pins) moves there. */
+	drain: (id: string, input?: DrainNode) =>
+		http.post<DrainResult>(`/nodes/${seg(id)}/drain`, input),
 	/** Asks the node's agent to update itself to the latest image. */
 	updateAgent: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/agent-update`),
 	/** Grows the disk of a machine Tramline created; it restarts to use the room. */
 	resizeDisk: (id: string, input: ResizeNodeDisk) =>
 		http.post<NodeSummary>(`/nodes/${seg(id)}/disk`, input),
+	/**
+	 * Moves services from this node to another (`dryRun`: only says what would
+	 * happen). Those with data are down while it's copied over the mesh.
+	 */
+	move: (id: string, input: MoveServices) => http.post<MovePlan>(`/nodes/${seg(id)}/move`, input),
+	/** Services moving to or from this node, and those that moved lately. */
+	moves: (id: string) => http.get<Move[]>(`/nodes/${seg(id)}/moves`),
 	/** Restarts the machine behind a node, through its provider; it shows as restarting until it's back. */
 	restart: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/restart`),
 	/** The sizes the node's machine could move to, each with why not when it can't. */

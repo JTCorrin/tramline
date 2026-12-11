@@ -65,6 +65,12 @@ export interface MeshExport {
 	tcp: { port: number; allow: string[] } | null;
 }
 
+/** A volume copy's mesh port, on the node receiving it or the one sending it (see domain/moves). */
+export type TransferRoute =
+	{ role: 'receive'; port: number; alias: string } | { role: 'send'; port: number; peer: string };
+/** Where the receiving helper listens in its container (the agent's TRANSFER_PORT). */
+const TRANSFER_HELPER_PORT = 7700;
+
 const FIRST_PORT = 20_000;
 const PORTS = 40_000;
 
@@ -220,7 +226,8 @@ export function planMesh(
 	members: Member[],
 	exports: MeshExport[],
 	self: { id: string; edge: boolean; networks: string[] },
-	registry: string | null = null
+	registry: string | null = null,
+	transfers: TransferRoute[] = []
 ): DesiredMesh | null {
 	const me = members.find((m) => m.id === self.id);
 	if (!me || members.length < 2) return null;
@@ -282,6 +289,23 @@ export function planMesh(
 	} else if (registry && reachable.has(registry)) {
 		const host = members.find((m) => m.id === registry)!;
 		forwards.push({ to: 'remote', port: REGISTRY_PORT, address: host.address });
+	}
+	// volumes being copied between nodes: into the receiving helper, or across to its node
+	for (const t of transfers) {
+		if (t.role === 'receive') {
+			forwards.push({
+				to: 'local',
+				port: t.port,
+				target: `${t.alias}:${TRANSFER_HELPER_PORT}`,
+				network: meshNetworkName(self.id)
+			});
+		} else if (reachable.has(t.peer)) {
+			forwards.push({
+				to: 'remote',
+				port: t.port,
+				address: members.find((m) => m.id === t.peer)!.address
+			});
+		}
 	}
 	forwards.sort((a, b) => a.port - b.port);
 	links.sort((a, b) => a.name.localeCompare(b.name));

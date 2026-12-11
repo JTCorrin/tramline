@@ -1,0 +1,47 @@
+CREATE TABLE `service_move` (
+	`id` text PRIMARY KEY NOT NULL,
+	`service_id` text,
+	`environment_id` text,
+	`service_name` text NOT NULL,
+	`environment_name` text NOT NULL,
+	`from_node_id` text,
+	`to_node_id` text,
+	`from_node_name` text NOT NULL,
+	`to_node_name` text NOT NULL,
+	`kind` text NOT NULL,
+	`volume_id` text,
+	`volume_name` text,
+	`status` text NOT NULL,
+	`previous_pin` text,
+	`port` integer,
+	`token` text,
+	`sent_bytes` integer DEFAULT 0 NOT NULL,
+	`received_bytes` integer DEFAULT 0 NOT NULL,
+	`total_bytes` integer,
+	`sent_sha256` text,
+	`received_sha256` text,
+	`progress_at` integer,
+	`deployment_id` text,
+	`source_deployment_id` text,
+	`old_copy` text,
+	`old_copy_until` integer,
+	`partial_copy` text,
+	`error` text,
+	`created_by` text,
+	`finished_at` integer,
+	`created_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+	`updated_at` integer DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)) NOT NULL,
+	FOREIGN KEY (`service_id`) REFERENCES `service`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`environment_id`) REFERENCES `environment`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`from_node_id`) REFERENCES `node`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`to_node_id`) REFERENCES `node`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`volume_id`) REFERENCES `volume`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`deployment_id`) REFERENCES `deployment`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`source_deployment_id`) REFERENCES `deployment`(`id`) ON UPDATE no action ON DELETE set null,
+	FOREIGN KEY (`created_by`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE set null
+);
+--> statement-breakpoint
+CREATE INDEX `service_move_service_idx` ON `service_move` (`service_id`,`environment_id`);--> statement-breakpoint
+CREATE INDEX `service_move_from_idx` ON `service_move` (`from_node_id`);--> statement-breakpoint
+CREATE INDEX `service_move_to_idx` ON `service_move` (`to_node_id`);--> statement-breakpoint
+CREATE INDEX `service_move_status_idx` ON `service_move` (`status`);

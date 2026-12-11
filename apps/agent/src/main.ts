@@ -34,6 +34,16 @@ if (process.argv[2] === 'registry-gate') {
 	await runRegistryGate();
 }
 
+// volume transfers between nodes run this same program in a helper: idle, then
+// `transfer <probe|send|receive>` run inside it (see transfers.ts)
+if (process.argv[2] === 'transfer-idle') {
+	await new Promise(() => {});
+}
+if (process.argv[2] === 'transfer') {
+	const { runTransfer } = await import('./transfer');
+	process.exit(await runTransfer(process.argv[3]));
+}
+
 // the firewall container runs this same program in firewall mode
 if (process.argv[2] === 'firewall') {
 	const { runFirewallDaemon, FIREWALL_CONFIG_PATH } = await import('./firewall');

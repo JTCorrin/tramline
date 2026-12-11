@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Move } from './moves';
 import { BackupKind } from './backups';
 import { BUCKET_NAME } from './buckets';
 import { NodeBuilds } from './pools';
@@ -376,6 +377,45 @@ export const DesiredRestore = z.object({
 export type DesiredRestore = z.infer<typeof DesiredRestore>;
 
 /**
+ * Copying a volume to another node, straight over the mesh, while the
+ * service is stopped. The receiving node listens (inside a helper on its
+ * mesh network, which its mesh container forwards `port` to); the sending
+ * node checks it's there, stops the containers in `stop`, and streams the
+ * volume as a tar archive. Both ends hash what crossed, and the control
+ * plane only switches the service over when the two agree.
+ */
+export const DesiredTransfer = z.object({
+	id: z.string(),
+	role: z.enum(['send', 'receive']),
+	/** The Docker volume: the same name on both nodes. */
+	volume: z.string(),
+	/** The mesh port the transfer crosses on. */
+	port: z.number().int().min(1).max(65535),
+	/** Proves the sender is the one the control plane sent; never stored by agents. */
+	token: z.string(),
+	/** Sending: containers using the volume, stopped (and kept stopped) from the copy on. */
+	stop: z.array(z.string()).default([])
+});
+export type DesiredTransfer = z.infer<typeof DesiredTransfer>;
+
+/** How a transfer is going on one end. `sha256` is the archive's, once it all crossed. */
+export const TransferReport = z.object({
+	id: z.string(),
+	role: z.enum(['send', 'receive']),
+	state: z.enum(['running', 'succeeded', 'failed']),
+	bytes: z.number().int().nonnegative().default(0),
+	/** The archive's expected size, once the sender has measured the volume. */
+	total: z.number().int().nonnegative().nullable().default(null),
+	sha256: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.nullable()
+		.default(null),
+	error: z.string().max(1000).nullable().default(null)
+});
+export type TransferReport = z.infer<typeof TransferReport>;
+
+/**
  * A restore drill: fetch a backup and prove it can be restored, without
  * touching the service. Postgres dumps are loaded into a throwaway container
  * of `image`; other backups are fully decrypted, decompressed and parsed.
@@ -641,6 +681,8 @@ export const DesiredState = z.object({
 	backups: z.array(DesiredBackup).default([]),
 	restores: z.array(DesiredRestore).default([]),
 	drills: z.array(DesiredDrill).default([]),
+	/** Volumes being copied to or from this node; absent when there are none. */
+	transfers: z.array(DesiredTransfer).optional(),
 	queries: z.array(DesiredQuery).default([]),
 	bucketRequests: z.array(DesiredBucketRequest).default([]),
 	/** null on a single-node install, or before the node has a mesh key. */
@@ -787,6 +829,8 @@ export const AgentReport = z.object({
 	backups: z.array(JobReport).max(500).default([]),
 	restores: z.array(JobReport).max(500).default([]),
 	drills: z.array(JobReport).max(500).default([]),
+	/** Volumes being copied to or from this node. Absent from older agents. */
+	transfers: z.array(TransferReport).max(100).optional(),
 	/** How the latest agent update went; `detail` says what changed. */
 	agentUpdate: JobReport.nullable().optional(),
 	/** How the latest control plane update went (the agent next to the control plane only). */
@@ -1080,9 +1124,16 @@ export const UpdateNode = z
 export type UpdateNode = z.infer<typeof UpdateNode>;
 
 /** What draining did: deployments moved, and those that stay with their volume. */
+/** Draining a node; with `moveTo`, the services it can't simply redeploy elsewhere (data, a pin) move there. */
+export const DrainNode = z.object({ moveTo: z.string().optional() }).strict();
+export type DrainNode = z.infer<typeof DrainNode>;
+
 export const DrainResult = z.object({
 	moved: z.number().int(),
-	kept: z.array(z.object({ deploymentId: z.string(), service: z.string() }))
+	kept: z.array(z.object({ deploymentId: z.string(), service: z.string() })),
+	/** With `moveTo`: the moves started for what was kept, and why any couldn't start. */
+	moves: z.array(Move).optional(),
+	problems: z.array(z.string()).optional()
 });
 export type DrainResult = z.infer<typeof DrainResult>;
 

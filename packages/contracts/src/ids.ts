@@ -28,7 +28,8 @@ export const ID_PREFIXES = {
 	tunnel: 'tun',
 	openKey: 'opk',
 	bucket: 'bkt',
-	bucketKey: 'bky'
+	bucketKey: 'bky',
+	move: 'mov'
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

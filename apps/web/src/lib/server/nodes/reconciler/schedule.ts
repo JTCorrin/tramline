@@ -1,7 +1,7 @@
 import type { GpuRequest } from '@tramline/contracts';
 import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { build, container, deployment, node, service } from '../../db/schema';
+import { build, container, deployment, node, service, serviceMove } from '../../db/schema';
 import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from '../gpus';
 import { mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
 import { ONLINE_WINDOW_MS } from '../registry';
@@ -63,7 +63,7 @@ export interface Cluster {
 export function servesEnvironment(
 	n: Pick<NodeRow, 'poolId'>,
 	environmentId: string,
-	pools: Cluster['pools']
+	pools: Map<string, Pick<PoolInfo, 'forEnvironment' | 'environmentId'>> | undefined
 ) {
 	const pool = n.poolId ? pools?.get(n.poolId) : undefined;
 	return !pool?.forEnvironment || pool.environmentId === environmentId;
@@ -118,6 +118,20 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			message: `Waiting for ${before.join(', ')} to be online, which ${before.length === 1 ? 'it starts' : 'they start'} after`
 		};
 	}
+
+	// its data is on its way to another node: it starts there once it's arrived
+	const moving = db
+		.select({ to: serviceMove.toNodeName })
+		.from(serviceMove)
+		.where(
+			and(
+				eq(serviceMove.serviceId, dep.serviceId),
+				eq(serviceMove.environmentId, dep.environmentId),
+				eq(serviceMove.status, 'copying')
+			)
+		)
+		.get();
+	if (moving) return { message: `Waiting while its data is copied to ${moving.to}` };
 
 	// getting credentials: the bucket keys its variables use
 	const credentials = credentialsWaiting(db, dep);

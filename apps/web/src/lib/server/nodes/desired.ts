@@ -53,6 +53,7 @@ import {
 	RUNNING_STATUSES
 } from './names';
 import { backupJobs, backupNetworks } from '../domain/backups';
+import { movingAway, staleCopies, transferJobs, transferRoutes } from '../domain/moves';
 import { verifiedHostnames } from '../domain/domains';
 import { openGates } from '../domain/open';
 import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain/public-access';
@@ -155,6 +156,7 @@ export function buildDesiredState(
 		),
 		(run) => run.deploymentId
 	);
+	const away = movingAway(db, nodeId);
 	const containers: DesiredContainer[] = [];
 	const builds: DesiredBuild[] = [];
 	// builds whose image runs on another node: theirs has to reach the registry
@@ -237,6 +239,8 @@ export function buildDesiredState(
 		if (!image) continue;
 		// volume services (and GPU ones short of GPUs): the old deployment stops before the new one starts
 		if (recreate.stopped.has(dep.id) || recreate.waiting.has(dep.id)) continue;
+		// its data just moved to another node, where it's starting
+		if (away.has(`${dep.serviceId}:${dep.environmentId}`)) continue;
 		const mountPath = config.volume.mountPath;
 		const vol = mountPath
 			? volumesByInstance.get(`${dep.serviceId}:${dep.environmentId}`)
@@ -398,7 +402,8 @@ export function buildDesiredState(
 		members,
 		exports,
 		{ id: nodeId, edge: relays, networks: [...networks] },
-		self && host && knowsRegistry(self) && knowsRegistry(host) ? host.id : null
+		self && host && knowsRegistry(self) && knowsRegistry(host) ? host.id : null,
+		transferRoutes(db, nodeId)
 	);
 	const registryNode = self ? registryFor(db, self, mesh) : null;
 	const registry = registryNode ? desiredRegistry(db, secrets, self!, registryNode) : null;
@@ -435,13 +440,18 @@ export function buildDesiredState(
 		}
 	}
 
+	const transfers = transferJobs(db, secrets, nodeId);
 	const document = {
 		networks: [...networks].sort(),
 		containers,
 		builds,
 		scans,
-		deletedVolumes: deletedVolumes(db, nodeId),
+		deletedVolumes: [
+			...new Set([...deletedVolumes(db, nodeId), ...staleCopies(db, nodeId)])
+		].sort(),
 		...backupJobs(db, nodeId),
+		// only when there are some, so other installs' desired states don't change
+		...(transfers.length ? { transfers } : {}),
 		queries: pendingQueries(nodeId),
 		bucketRequests: pendingBucketRequests(nodeId),
 		mesh,

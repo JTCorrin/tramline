@@ -122,6 +122,37 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 	);
 
 	server.registerTool(
+		'move_services',
+		{
+			description:
+				"Move services from one node to another (see list_nodes). Without services, everything on the node moves. Services without data move with no downtime; those with a volume (databases) are stopped while their data is copied straight between the nodes over the mesh, then start on the target. Afterwards they're pinned to the target. Call it with dryRun first: it says, per service, what's involved and anything in the way (the target's room, GPUs, the mesh). Moving services is node admin: only an install admin signed in to Tramline can, so API tokens are refused; ask an install admin to use the node's Move services action instead.",
+			inputSchema: {
+				nodeId: EntityId.describe('The node the services run on now'),
+				to: EntityId.describe('The node to move them to'),
+				services: z
+					.array(z.object({ serviceId: EntityId, environmentId: EntityId }))
+					.min(1)
+					.max(200)
+					.optional(),
+				dryRun: z.boolean().optional()
+			},
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
+		},
+		({ nodeId, ...input }) => run(() => client.nodes.move(nodeId, input))
+	);
+
+	server.registerTool(
+		'list_moves',
+		{
+			description:
+				'Services moving to or from a node, and those that moved lately: whether each is copying its data (with bytes so far), switching, done or failed (and why). Install admins only, like move_services.',
+			inputSchema: { nodeId: EntityId },
+			annotations: readOnly
+		},
+		({ nodeId }) => run(() => client.nodes.moves(nodeId))
+	);
+
+	server.registerTool(
 		'restart_node',
 		{
 			description:
