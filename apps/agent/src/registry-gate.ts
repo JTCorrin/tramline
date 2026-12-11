@@ -250,9 +250,9 @@ export function createGate(config: () => GateConfig | null, log = console.error)
 				answer.pipe(response);
 			}
 		);
-		forward.on('error', (error) => {
-			// nothing of the request goes in the log: it's the sender's text
-			log(`[registry-gate] the registry didn't answer: ${error.message}`);
+		forward.on('error', () => {
+			// nothing of the request goes in the log: the error carries the sender's text
+			log("[registry-gate] the registry didn't answer");
 			if (!response.headersSent) send(502, 'UNAVAILABLE', 'the registry is not answering');
 			else response.destroy();
 		});
