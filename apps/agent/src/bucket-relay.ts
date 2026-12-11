@@ -119,27 +119,32 @@ export function relayRequest(
 	});
 }
 
-/** Where the agent puts a request's body in the relay container, named after the request. */
-export const RELAY_BODY_PREFIX = '/tmp/tramline-relay-';
-/** A body file the agent put in the relay container: a plain name directly in /tmp, never another path. */
-const RELAY_BODY_FILE = /^\/tmp\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-function relayBodyFile(file: string) {
-	if (!RELAY_BODY_FILE.test(file)) throw new Error("That body file is not the relay's");
+/** Where the agent puts body files in the relay container. */
+export const RELAY_BODY_DIR = '/tmp';
+const BODY_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** A body file the agent put in the relay's directory, a plain name in it: never another path. */
+export function relayBodyFile(file: string, dir = RELAY_BODY_DIR) {
+	if (path.dirname(file) !== dir || !BODY_NAME.test(path.basename(file))) {
+		throw new Error("That body file is not the relay's");
+	}
 	return file;
 }
 
 /** `agent.mjs relay-request`, inside the relay container: one request, its response on stdout. */
 export async function runRelayRequest(
 	env: NodeJS.ProcessEnv = process.env,
-	out: NodeJS.WritableStream = process.stdout
+	out: NodeJS.WritableStream = process.stdout,
+	bodyDir = RELAY_BODY_DIR
 ) {
 	let result: BucketRelayResult;
 	try {
 		const spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
 		let body: Buffer | null = null;
 		if (spec.bodyFile) {
-			body = readFileSync(relayBodyFile(spec.bodyFile));
-			rmSync(spec.bodyFile, { force: true });
+			const file = relayBodyFile(spec.bodyFile, bodyDir);
+			body = readFileSync(file);
+			rmSync(file, { force: true });
 		}
 		result = await relayRequest(spec, body);
 	} catch (error) {
@@ -156,12 +161,13 @@ export async function runRelayRequest(
 export async function runRelayTransfer(
 	env: NodeJS.ProcessEnv = process.env,
 	out: NodeJS.WritableStream = process.stdout,
-	err: NodeJS.WritableStream = process.stderr
+	err: NodeJS.WritableStream = process.stderr,
+	bodyDir = RELAY_BODY_DIR
 ): Promise<number> {
 	let spec: RelaySpec | null = null;
 	try {
 		spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
-		const bodyFile = spec.bodyFile && relayBodyFile(spec.bodyFile);
+		const bodyFile = spec.bodyFile && relayBodyFile(spec.bodyFile, bodyDir);
 		const size = bodyFile ? statSync(bodyFile).size : null;
 		const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
 			const request = http.request({
@@ -194,8 +200,13 @@ export async function runRelayTransfer(
 		err.write(`Couldn't reach the bucket: ${errorMessage(error)}\n`);
 		return 1;
 	} finally {
-		if (spec?.bodyFile && RELAY_BODY_FILE.test(spec.bodyFile))
-			rmSync(spec.bodyFile, { force: true });
+		if (spec?.bodyFile) {
+			try {
+				rmSync(relayBodyFile(spec.bodyFile, bodyDir), { force: true });
+			} catch {
+				// not the relay's file: leave it
+			}
+		}
 	}
 }
 
@@ -260,7 +271,7 @@ export class BucketRelay {
 
 		const name = relayName(this.options.nodeId());
 		await this.#ensure(name, request.network);
-		const bodyFile = request.body ? `${RELAY_BODY_PREFIX}${request.id}` : null;
+		const bodyFile = request.body ? `${RELAY_BODY_DIR}/tramline-relay-${request.id}` : null;
 		if (bodyFile) {
 			await this.runtime.putFile(name, bodyFile, Buffer.from(request.body!, 'base64'), 0o600);
 		}
@@ -323,10 +334,10 @@ export class BucketRelay {
 			let bodyFile: string | null = null;
 			if (request.method === 'PUT') {
 				// streamed into the relay as an archive, then out of it to the bucket
-				bodyFile = `/tmp/${path.basename(request.file)}`;
+				bodyFile = `${RELAY_BODY_DIR}/${path.basename(request.file)}`;
 				await this.runtime.putArchive(
 					name,
-					'/tmp',
+					RELAY_BODY_DIR,
 					tarOf(path.basename(request.file), request.file)
 				);
 			}

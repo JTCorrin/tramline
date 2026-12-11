@@ -1,5 +1,4 @@
 import type { BucketRelayResult, DesiredBucketRequest } from '@tramline/contracts';
-import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	AGENT_ENTRY,
 	BucketRelay,
-	RELAY_BODY_PREFIX,
 	RELAY_IDLE_MS,
 	relayName,
 	relayRequest,
@@ -128,7 +126,8 @@ describe('one relayed request', () => {
 	});
 
 	it('streams a backup up from a file, or down to stdout, and says why it failed', async () => {
-		const bodyFile = `/tmp/bak_${randomBytes(8).toString('hex')}.enc`;
+		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+		const bodyFile = path.join(dir, 'bak_1.enc');
 		writeFileSync(bodyFile, 'encrypted backup');
 		const collect = () => {
 			const stream = new PassThrough();
@@ -140,7 +139,7 @@ describe('one relayed request', () => {
 		const err = collect();
 		const env = (s: Partial<RelaySpec>) => ({ TRAMLINE_RELAY: JSON.stringify(spec(s)) });
 
-		expect(await runRelayTransfer(env({ bodyFile }), out.stream, err.stream)).toBe(0);
+		expect(await runRelayTransfer(env({ bodyFile }), out.stream, err.stream, dir)).toBe(0);
 		expect(seen.at(-1)).toMatchObject({ method: 'PUT', body: 'encrypted backup' });
 		expect(existsSync(bodyFile)).toBe(false);
 
@@ -158,18 +157,19 @@ describe('one relayed request', () => {
 	});
 
 	it('runs from the relay container: reads the body file once, prints JSON', async () => {
-		const bodyFile = `${RELAY_BODY_PREFIX}brq_${randomBytes(8).toString('hex')}`;
+		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+		const bodyFile = path.join(dir, 'tramline-relay-brq_00000001');
 		writeFileSync(bodyFile, 'from a file');
 		const out = new PassThrough();
 		let printed = '';
 		out.on('data', (chunk: Buffer) => (printed += chunk.toString()));
-		await runRelayRequest({ TRAMLINE_RELAY: JSON.stringify(spec({ bodyFile })) }, out);
+		await runRelayRequest({ TRAMLINE_RELAY: JSON.stringify(spec({ bodyFile })) }, out, dir);
 		expect(seen[0]!.body).toBe('from a file');
 		expect(existsSync(bodyFile)).toBe(false);
 		expect(JSON.parse(printed)).toMatchObject({ ok: true, status: 200 });
 
 		printed = '';
-		await runRelayRequest({}, out);
+		await runRelayRequest({}, out, dir);
 		expect(JSON.parse(printed)).toMatchObject({ ok: false });
 	});
 
