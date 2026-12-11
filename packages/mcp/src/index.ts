@@ -153,6 +153,28 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 	);
 
 	server.registerTool(
+		'restart_node',
+		{
+			description:
+				"Restart the machine behind a node, through the cloud account that created it, as a reset button would: for a node that went offline because it ran out of memory or hung. Its services are down for a minute or two, then come back by themselves; list_nodes shows machineAction until it's back. Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can use Restart on the Nodes page instead.",
+			inputSchema: { nodeId: EntityId },
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
+		},
+		({ nodeId }) => run(() => client.nodes.restart(nodeId))
+	);
+
+	server.registerTool(
+		'resize_node',
+		{
+			description:
+				"Move the machine behind a node to another of its region's sizes (offer: the provider's size ID, e.g. e2-standard-4), through the cloud account that created it: for a node that keeps running out of memory, say. The machine is stopped while its size changes, so its services are down for a few minutes, and on Google Cloud or AWS it may come back with a new public IP. Spot, pool and GPU machines, and providers that can't resize, are refused: add a node of the size wanted instead. Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can use Change size on the Nodes page instead.",
+			inputSchema: { nodeId: EntityId, offer: z.string().min(1).max(128) },
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
+		},
+		({ nodeId, offer }) => run(() => client.nodes.resize(nodeId, { offer }))
+	);
+
+	server.registerTool(
 		'list_environments',
 		{
 			description:

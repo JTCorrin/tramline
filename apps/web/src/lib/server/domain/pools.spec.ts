@@ -455,6 +455,33 @@ describe('spot pools', () => {
 		expect(pools.list(ctx)[0]!.id).toBe(pool.id);
 	});
 
+	it("doesn't take a spot machine that's restarting for one its provider took back", async () => {
+		const { ctx, account, project, env } = setup();
+		await createPool(ctx, account.id, { spot: true, maxNodes: 1 });
+		deploy(ctx, project.id, env.id, { deploy: { memoryMb: 2048, spot: true } });
+		await scale(ctx, later(20));
+		const machine = enroll(ctx, created[0]!);
+		const at = machine.lastSeenAt!.getTime() + pools.RECLAIM_CHECK_MS + 60_000;
+		ctx.db
+			.update(node)
+			.set({
+				machineAction: {
+					kind: 'restart',
+					state: 'waiting',
+					error: null,
+					requestedBy: ctx.userId,
+					requestedAt: new Date(at - 60_000).toISOString(),
+					sentAt: new Date(at - 30_000).toISOString()
+				}
+			})
+			.where(eq(node.id, machine.id))
+			.run();
+		// stopped, as it is while it restarts
+		[...fake.machines.values()][0]!.status = 'stopped';
+		await scale(ctx, at);
+		expect(nodes.list(ctx).find((n) => n.id === machine.id)!.reclaimedAt).toBeNull();
+	});
+
 	it('moves work off a spot machine as soon as its provider gives notice', async () => {
 		const { ctx, account, project, env, local } = setup();
 		await createPool(ctx, account.id, { spot: true, maxNodes: 2 });

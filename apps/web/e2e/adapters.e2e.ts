@@ -227,3 +227,157 @@ test("an install admin puts a bucket on a compute account's storage, in a region
 	});
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
+
+// the e2e server's fake machines named boots-… enroll themselves, as a booted machine would
+test("restart a machine its provider made, and see it restarting until it's back", async ({
+	page
+}) => {
+	await becomeInstallAdmin(page);
+	const origin = { origin: new URL(page.url()).origin };
+	const connected = await page.request.post('/api/v1/adapter-accounts', {
+		headers: origin,
+		data: {
+			adapter: 'fake',
+			name: 'Restart lab',
+			credentials: { apiToken: 'fake-token', project: 'restart' }
+		}
+	});
+	expect(connected.ok(), await connected.text()).toBe(true);
+	const account = (await connected.json()) as { id: string };
+	// cordoned, so other tests' deployments never land on it
+	const made = await page.request.post('/api/v1/nodes/provision', {
+		headers: origin,
+		data: {
+			account: account.id,
+			name: 'boots-restart',
+			region: 'fake-1',
+			offer: 'small',
+			cordoned: true
+		}
+	});
+	expect(made.ok(), await made.text()).toBe(true);
+
+	let nodeId = '';
+	await expect
+		.poll(async () => {
+			const list = (await (await page.request.get('/api/v1/nodes')).json()) as {
+				id: string;
+				name: string;
+				restart: string;
+			}[];
+			const found = list.find((n) => n.name === 'boots-restart');
+			nodeId = found?.id ?? '';
+			return found?.restart;
+		})
+		.toBe('managed');
+
+	try {
+		await page.reload();
+		await page.locator('[data-testid="machine-node"][data-node="boots-restart"]').click();
+		const inspector = page.getByTestId('node-inspector');
+		await inspector.getByRole('button', { name: 'Restart', exact: true }).click();
+		const confirm = page.getByRole('alertdialog');
+		await expect(confirm).toContainText('Its services are down for a minute or two');
+		await confirm.getByRole('button', { name: 'Restart' }).click();
+
+		await expect(inspector.getByTestId('node-restarting')).toBeVisible();
+		await expect(inspector.getByTestId('machine-action')).toContainText(
+			/Asking Restart lab to restart the machine|Restarting: waiting for boots-restart to come back/
+		);
+		await expect(inspector.getByRole('button', { name: 'Restart', exact: true })).toBeDisabled();
+		// one restart at a time
+		const again = await page.request.post(`/api/v1/nodes/${nodeId}/restart`, { headers: origin });
+		expect(again.status()).toBe(409);
+		expect(await again.text()).toContain('boots-restart is already restarting');
+	} finally {
+		const removed = await page.request.delete(`/api/v1/nodes/${nodeId}`, { headers: origin });
+		expect(removed.ok(), await removed.text()).toBe(true);
+		await page.request.delete(`/api/v1/adapter-accounts/${account.id}`, { headers: origin });
+	}
+});
+
+test('change the size of a machine its provider made, with what it costs and what to expect', async ({
+	page
+}) => {
+	await becomeInstallAdmin(page);
+	const origin = { origin: new URL(page.url()).origin };
+	const connected = await page.request.post('/api/v1/adapter-accounts', {
+		headers: origin,
+		data: {
+			adapter: 'fake',
+			name: 'Resize lab',
+			credentials: { apiToken: 'fake-token', project: 'resize' }
+		}
+	});
+	expect(connected.ok(), await connected.text()).toBe(true);
+	const account = (await connected.json()) as { id: string };
+	const made = await page.request.post('/api/v1/nodes/provision', {
+		headers: origin,
+		data: {
+			account: account.id,
+			name: 'boots-resize',
+			region: 'fake-1',
+			offer: 'small',
+			cordoned: true
+		}
+	});
+	expect(made.ok(), await made.text()).toBe(true);
+
+	let nodeId = '';
+	await expect
+		.poll(async () => {
+			const list = (await (await page.request.get('/api/v1/nodes')).json()) as {
+				id: string;
+				name: string;
+				resize: string;
+			}[];
+			const found = list.find((n) => n.name === 'boots-resize');
+			nodeId = found?.id ?? '';
+			return found?.resize;
+		})
+		.toBe('managed');
+
+	try {
+		await page.reload();
+		await page.locator('[data-testid="machine-node"][data-node="boots-resize"]').click();
+		const inspector = page.getByTestId('node-inspector');
+		await inspector.getByRole('button', { name: 'Change size' }).click();
+		const dialog = page.getByTestId('resize-machine-dialog');
+		await expect(dialog.getByTestId('resize-current')).toContainText('Small · 2 vCPU');
+		await dialog.getByRole('combobox', { name: 'New size' }).click();
+		// a GPU size needs a machine of its own
+		const gpu = page.getByRole('option', { name: /GPU · 8 vCPU/ });
+		await expect(gpu).toHaveAttribute('data-disabled', '');
+		await expect(gpu).toContainText('GPU sizes need a machine made for them');
+		await page.getByRole('option', { name: /Medium · 4 vCPU/ }).click();
+		const warnings = dialog.getByTestId('resize-warnings');
+		await expect(warnings).toContainText('stops while its size changes');
+		await expect(warnings).toContainText('may give it a new public IP');
+		await expect(warnings).toContainText('It costs $15/mo instead of $7.30/mo');
+		await dialog.getByRole('button', { name: 'Change size' }).click();
+
+		await expect(dialog).toBeHidden();
+		await expect(inspector.getByTestId('node-restarting')).toHaveText('Changing size');
+		await expect(inspector.getByTestId('machine-action')).toContainText(
+			/to medium|Now medium: waiting for boots-resize to come back/
+		);
+		await expect
+			.poll(async () => {
+				const list = (await (await page.request.get('/api/v1/nodes')).json()) as {
+					id: string;
+					machineAction: { state: string } | null;
+				}[];
+				return list.find((n) => n.id === nodeId)?.machineAction?.state;
+			})
+			.toBe('waiting');
+		const again = await page.request.post(`/api/v1/nodes/${nodeId}/resize`, {
+			headers: origin,
+			data: { offer: 'small' }
+		});
+		expect(again.status()).toBe(409);
+	} finally {
+		const removed = await page.request.delete(`/api/v1/nodes/${nodeId}`, { headers: origin });
+		expect(removed.ok(), await removed.text()).toBe(true);
+		await page.request.delete(`/api/v1/adapter-accounts/${account.id}`, { headers: origin });
+	}
+});

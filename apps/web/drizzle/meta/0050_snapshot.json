@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "7afd89ab-5924-4de2-9746-2511b68e4bbc",
-  "prevId": "f5570e59-213d-48cb-8700-b88c0336adb6",
+  "id": "253c2d17-6cc6-4094-9106-c17902d7268d",
+  "prevId": "114bc858-5244-4998-a830-9ba286519c63",
   "tables": {
     "account": {
       "name": "account",
@@ -2885,21 +2885,6 @@
           "autoincrement": false,
           "default": false
         },
-        "registry": {
-          "name": "registry",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "registry_secret": {
-          "name": "registry_secret",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "mesh_public_key": {
           "name": "mesh_public_key",
           "type": "text",
@@ -2921,6 +2906,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "mesh_endpoint_pinned": {
+          "name": "mesh_endpoint_pinned",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "public_address": {
+          "name": "public_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "containment": {
           "name": "containment",
           "type": "text",
@@ -2937,6 +2937,13 @@
         },
         "agent_update": {
           "name": "agent_update",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "machine_action": {
+          "name": "machine_action",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -6343,379 +6350,6 @@
           "tableTo": "user",
           "columnsFrom": [
             "requested_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "service_move": {
-      "name": "service_move",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "service_id": {
-          "name": "service_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "environment_id": {
-          "name": "environment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "service_name": {
-          "name": "service_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "environment_name": {
-          "name": "environment_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "from_node_id": {
-          "name": "from_node_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "to_node_id": {
-          "name": "to_node_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "from_node_name": {
-          "name": "from_node_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "to_node_name": {
-          "name": "to_node_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "volume_id": {
-          "name": "volume_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "volume_name": {
-          "name": "volume_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "previous_pin": {
-          "name": "previous_pin",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "port": {
-          "name": "port",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "token": {
-          "name": "token",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sent_bytes": {
-          "name": "sent_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "received_bytes": {
-          "name": "received_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "total_bytes": {
-          "name": "total_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "sent_sha256": {
-          "name": "sent_sha256",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "received_sha256": {
-          "name": "received_sha256",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "progress_at": {
-          "name": "progress_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "deployment_id": {
-          "name": "deployment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "source_deployment_id": {
-          "name": "source_deployment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "old_copy": {
-          "name": "old_copy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "old_copy_until": {
-          "name": "old_copy_until",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "partial_copy": {
-          "name": "partial_copy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "error": {
-          "name": "error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "finished_at": {
-          "name": "finished_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(cast(unixepoch('subsecond') * 1000 as integer))"
-        }
-      },
-      "indexes": {
-        "service_move_service_idx": {
-          "name": "service_move_service_idx",
-          "columns": [
-            "service_id",
-            "environment_id"
-          ],
-          "isUnique": false
-        },
-        "service_move_from_idx": {
-          "name": "service_move_from_idx",
-          "columns": [
-            "from_node_id"
-          ],
-          "isUnique": false
-        },
-        "service_move_to_idx": {
-          "name": "service_move_to_idx",
-          "columns": [
-            "to_node_id"
-          ],
-          "isUnique": false
-        },
-        "service_move_status_idx": {
-          "name": "service_move_status_idx",
-          "columns": [
-            "status"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "service_move_service_id_service_id_fk": {
-          "name": "service_move_service_id_service_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "service",
-          "columnsFrom": [
-            "service_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_environment_id_environment_id_fk": {
-          "name": "service_move_environment_id_environment_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "environment",
-          "columnsFrom": [
-            "environment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_from_node_id_node_id_fk": {
-          "name": "service_move_from_node_id_node_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "node",
-          "columnsFrom": [
-            "from_node_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_to_node_id_node_id_fk": {
-          "name": "service_move_to_node_id_node_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "node",
-          "columnsFrom": [
-            "to_node_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_volume_id_volume_id_fk": {
-          "name": "service_move_volume_id_volume_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "volume",
-          "columnsFrom": [
-            "volume_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_deployment_id_deployment_id_fk": {
-          "name": "service_move_deployment_id_deployment_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "deployment",
-          "columnsFrom": [
-            "deployment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_source_deployment_id_deployment_id_fk": {
-          "name": "service_move_source_deployment_id_deployment_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "deployment",
-          "columnsFrom": [
-            "source_deployment_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        },
-        "service_move_created_by_user_id_fk": {
-          "name": "service_move_created_by_user_id_fk",
-          "tableFrom": "service_move",
-          "tableTo": "user",
-          "columnsFrom": [
-            "created_by"
           ],
           "columnsTo": [
             "id"

@@ -194,7 +194,12 @@ function splitId(id: string) {
 /** Shortages and gaps worth trying the next availability zone for. */
 const NEXT_ZONE = new Set(['InsufficientInstanceCapacity', 'Unsupported']);
 
-export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {}) {
+/** How long an instance may take to stop before a resize gives up. */
+const STOP_TIMEOUT_MS = 10 * 60_000;
+
+export function awsAdapter(
+	options: ClientOptions & { keyPollMs?: number; stopPollMs?: number } = {}
+) {
 	const client = (creds: AwsCredentials) => new AwsClient(creds, options);
 	const now = () => options.now?.() ?? new Date();
 	const prices = new PriceCache(() => now().getTime());
@@ -353,7 +358,10 @@ export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {})
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true,
+			// the instance stops and starts; without an Elastic IP its public IP changes
+			resize: { shrink: true, growsDisk: false, addressMayChange: true }
 		},
 
 		async validate(creds) {
@@ -524,6 +532,79 @@ export function awsAdapter(options: ClientOptions & { keyPollMs?: number } = {})
 				if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') return;
 				throw error;
 			}
+		},
+
+		async restart(creds, id) {
+			const api = client(creds);
+			const found = await describe(api, id);
+			if (!found) throw new AdapterError(`There is no instance ${id}`);
+			const { region, instanceId, instance } = found;
+			if (tagOf(instance, TAG) !== 'node') {
+				throw new AdapterError(`${instanceId} wasn't created by Tramline, so it was left alone`);
+			}
+			// a reboot falls back to a hard reboot when the OS doesn't shut down within
+			// a few minutes; a stopped instance is started instead
+			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RebootInstances.html
+			const stopped = ['stopped', 'stopping'].includes(
+				text(instance, 'instanceState', 'name') ?? ''
+			);
+			await api.call(region, stopped ? 'StartInstances' : 'RebootInstances', {
+				'InstanceId.1': instanceId
+			});
+		},
+
+		// stop, change the type, start: an EBS-backed instance keeps its volumes
+		// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/change-instance-type-of-ebs-backed-instance.html
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const found = await describe(api, id);
+			if (!found) throw new AdapterError(`There is no instance ${id}`);
+			const { region, instanceId, instance } = found;
+			if (tagOf(instance, TAG) !== 'node') {
+				throw new AdapterError(`${instanceId} wasn't created by Tramline, so it was left alone`);
+			}
+			if (text(instance, 'instanceLifecycle') === 'spot') {
+				throw new AdapterError(`${instanceId} is a spot instance, which can't change type`);
+			}
+			if (!SIZE.test(offer)) throw new AdapterError(`There is no size ${offer} in ${region}`);
+			// checked before anything is stopped
+			const types = await api
+				.all(region, 'DescribeInstanceTypes', 'instanceTypeSet', { 'InstanceType.1': offer })
+				.catch((error: unknown) => {
+					if (error instanceof AwsError && error.code === 'InvalidInstanceType') return [];
+					throw error;
+				});
+			const type = types.find((t) => text(t, 'instanceType') === offer);
+			if (!type) throw new AdapterError(`There is no size ${offer} in ${region}`);
+			const arch = items(type, 'processorInfo', 'supportedArchitectures').map((a) => text(a));
+			if (arch.length && !arch.includes('x86_64')) {
+				throw new AdapterError(
+					`${offer} isn't an x86 size, so ${instanceId}'s disk won't boot on it`
+				);
+			}
+			if (text(instance, 'instanceType') === offer) return;
+			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_StopInstances.html
+			if (text(instance, 'instanceState', 'name') !== 'stopped') {
+				await api.call(region, 'StopInstances', { 'InstanceId.1': instanceId });
+				const deadline = Date.now() + STOP_TIMEOUT_MS;
+				for (;;) {
+					const now = await describe(api, id);
+					if (!now) throw new AdapterError(`${instanceId} went away while it was stopping`);
+					if (text(now.instance, 'instanceState', 'name') === 'stopped') break;
+					if (Date.now() > deadline) {
+						throw new AdapterError(
+							`${instanceId} didn't stop within ${STOP_TIMEOUT_MS / 60_000} minutes, so its type wasn't changed`
+						);
+					}
+					await new Promise((r) => setTimeout(r, options.stopPollMs ?? 5_000));
+				}
+			}
+			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html
+			await api.call(region, 'ModifyInstanceAttribute', {
+				InstanceId: instanceId,
+				'InstanceType.Value': offer
+			});
+			await api.call(region, 'StartInstances', { 'InstanceId.1': instanceId });
 		},
 
 		async setEdge(creds, id, open) {

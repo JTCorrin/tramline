@@ -6,7 +6,9 @@ import type {
 	Move,
 	MovePlan,
 	MoveServices,
+	NodeSizes,
 	NodeSummary,
+	ResizeNode,
 	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
@@ -32,5 +34,11 @@ export const nodes = (http: Http) => ({
 	move: (id: string, input: MoveServices) => http.post<MovePlan>(`/nodes/${seg(id)}/move`, input),
 	/** Services moving to or from this node, and those that moved lately. */
 	moves: (id: string) => http.get<Move[]>(`/nodes/${seg(id)}/moves`),
+	/** Restarts the machine behind a node, through its provider; it shows as restarting until it's back. */
+	restart: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/restart`),
+	/** The sizes the node's machine could move to, each with why not when it can't. */
+	sizes: (id: string) => http.get<NodeSizes>(`/nodes/${seg(id)}/sizes`),
+	resize: (id: string, input: ResizeNode) =>
+		http.post<NodeSummary>(`/nodes/${seg(id)}/resize`, input),
 	remove: (id: string) => http.delete<void>(`/nodes/${seg(id)}`)
 });
