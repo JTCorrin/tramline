@@ -10,6 +10,7 @@ import { enroll, nodeTokenFile } from './enroll';
 import { DEFAULT_MESH_IMAGE } from './mesh';
 import { ControlPlaneUpdater } from './control-plane-update';
 import { ownContainerId, ownImage, SelfUpdater, swapAgent } from './self-update';
+import { idleForever } from './idle';
 
 /** Published images are stamped with their commit. */
 const VERSION = process.env.TRAMLINE_AGENT_VERSION || '0.1.0';
@@ -37,7 +38,7 @@ if (process.argv[2] === 'registry-gate') {
 // volume transfers between nodes run this same program in a helper: idle, then
 // `transfer <probe|send|receive>` run inside it (see transfers.ts)
 if (process.argv[2] === 'transfer-idle') {
-	await new Promise(() => {});
+	await idleForever();
 }
 if (process.argv[2] === 'transfer') {
 	const { runTransfer } = await import('./transfer');
@@ -61,15 +62,13 @@ if (process.argv[2] === 'spotwatch') {
 	const { runSpotWatch } = await import('./spotwatch');
 	await runSpotWatch(process.argv[3]);
 	// only an unknown protocol gets here: it said so, and stays put rather than restart over and over
-	await new Promise(() => {});
+	await idleForever();
 }
 
 // the object browser's relay container runs this same program: idle in relay mode, and once
 // per request in relay-request mode
 if (process.argv[2] === 'relay') {
-	// nothing else keeps the event loop alive, and an unsettled top-level await would exit
-	setInterval(() => {}, 2 ** 30);
-	await new Promise(() => {});
+	await idleForever();
 }
 if (process.argv[2] === 'relay-request') {
 	const { runRelayRequest } = await import('./bucket-relay');

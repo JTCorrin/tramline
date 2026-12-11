@@ -38,8 +38,17 @@ const oid = (dotted: string) => {
 	}
 	return der(0x06, Buffer.from(bytes));
 };
-const integer = (bytes: Buffer) =>
-	der(0x02, bytes[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
+/**
+ * A non-negative DER INTEGER from big-endian bytes, in its shortest form: leading zeros
+ * dropped (a random serial starts with one now and then), one put back if the high bit is set.
+ */
+export const derInteger = (bytes: Buffer) => {
+	let start = 0;
+	while (start < bytes.length - 1 && bytes[start] === 0) start++;
+	const trimmed = bytes.subarray(start);
+	return der(0x02, trimmed[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), trimmed]) : trimmed);
+};
+const integer = derInteger;
 /** UTCTime until 2049, GeneralizedTime after, as RFC 5280 requires. */
 const time = (date: Date) => {
 	const iso = date.toISOString().replace(/[-:T]/g, '').slice(0, 14) + 'Z';
