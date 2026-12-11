@@ -163,6 +163,8 @@ export class Agent {
 			fetcher: options.fetcher,
 			tools: options.tools,
 			memoryMb: options.buildMemoryMb,
+			// MemAvailable: what the node could give a build without swapping or killing anything
+			freeMemoryMb: () => Math.round(os.freemem() / 1024 / 1024),
 			disk: () => readDisk(options.stateDir),
 			log: this.#log
 		});

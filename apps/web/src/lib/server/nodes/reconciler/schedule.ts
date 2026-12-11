@@ -6,6 +6,13 @@ import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from
 import { mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
 import { ONLINE_WINDOW_MS } from '../registry';
 import { volumeFor } from '../volumes';
+import {
+	buildFloorMb,
+	buildMemoryMb,
+	isBuild,
+	reservedByServices,
+	roomToBuild
+} from '../build-memory';
 import { credentialsWaiting } from '../../domain/buckets/lifecycle';
 
 export type DeploymentRow = typeof deployment.$inferSelect;
@@ -177,17 +184,31 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 	}
 
 	const others = placed.filter((d) => d.id !== dep.id);
+	// a build going on a node holds the memory it was given there, on top of what services reserve
+	const buildsOn = (n: NodeRow) => others.filter((d) => isBuild(d) && d.nodeId === n.id);
 	const reserved = new Map(
-		candidates.map((n) => [
-			n.id,
-			others.reduce(
+		candidates.map((n) => {
+			const services = reservedByServices(others, n.id);
+			const builds = buildsOn(n);
+			// what a build's service will need once it's built
+			const pending = builds.reduce(
 				(sum, d) => {
 					const r = reservedOn(d, n.id);
 					return { memoryMb: sum.memoryMb + r.memoryMb, cpus: sum.cpus + r.cpus };
 				},
 				{ memoryMb: 0, cpus: 0 }
-			)
-		])
+			);
+			// the agent builds one at a time, so one build's memory is held at once
+			const building =
+				builds.length && n.info?.memoryMb ? buildMemoryMb(n.info.memoryMb, services.memoryMb) : 0;
+			return [
+				n.id,
+				{
+					memoryMb: services.memoryMb + pending.memoryMb + building,
+					cpus: services.cpus + pending.cpus
+				}
+			];
+		})
 	);
 	const one = replicaRequest(dep.config);
 	const cron = Boolean(dep.config.deploy.cronSchedule);
@@ -225,14 +246,21 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		const gpu = !gpus || free.get(n.id)!.length >= gpus.count * count;
 		return memory && cpu && gpu;
 	};
+	// a built image lives on the node that built it; anywhere else builds it again
+	const builtOn =
+		dep.config.source?.type === 'repo' && dep.image ? builder(db, dep.image) : undefined;
+	const buildsHere = (n: NodeRow) =>
+		dep.config.source?.type === 'repo' && (!dep.image || n.id !== builtOn);
+	// a build needs memory left over on its node, or it could take the node down with it
+	const buildRoom = (n: NodeRow) =>
+		!buildsHere(n) ||
+		!n.info?.memoryMb ||
+		roomToBuild(n.info.memoryMb, reserved.get(n.id)!.memoryMb);
 	// work that needs no GPU keeps off GPU nodes while others have room, so they stay free for it
 	const gpuNode = (n: NodeRow) => Number(!gpus && nodeGpus(n).length > 0);
 	// work that allows spot goes to spot machines first: they cost less, and keep others free
 	const onDemand = (n: NodeRow) => Number(spotOk && !n.spot);
 
-	// a built image lives on the node that built it; anywhere else builds it again
-	const builtOn =
-		dep.config.source?.type === 'repo' && dep.image ? builder(db, dep.image) : undefined;
 	const sameEnvironment = (n: NodeRow) =>
 		others.filter((d) => nodesOf(d).includes(n.id) && d.environmentId === dep.environmentId).length;
 	const load = (n: NodeRow, extra = 0) => {
@@ -272,8 +300,13 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		target = chosen[0]!;
 		replicaNodes = count.size > 1 ? chosen.map((n) => n.id) : null;
 	} else {
-		const fits = candidates.filter((n) => room(n, replicas));
-		if (!fits.length) return { message: waitingFor(one, replicas, gpus) };
+		const roomy = candidates.filter((n) => room(n, replicas));
+		const fits = roomy.filter(buildRoom);
+		if (!fits.length) {
+			return {
+				message: roomy.length ? waitingToBuild(roomy, buildsOn) : waitingFor(one, replicas, gpus)
+			};
+		}
 		target = fits
 			.map((n, order) => ({ n, order }))
 			.sort(
@@ -335,6 +368,16 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		log: `Scheduled on ${where}${replicaGpus ? ` with GPU ${replicaGpus.map((g) => g.join(', ')).join('; ')}` : ''}`,
 		set: gpuSet
 	};
+}
+
+/** Why a build can't be placed yet: the nodes with room for the service have none left to build it. */
+function waitingToBuild(nodes: NodeRow[], buildsOn: (n: NodeRow) => DeploymentRow[]) {
+	const busy = nodes.find((n) => buildsOn(n).length);
+	if (busy) {
+		return `Waiting for the build on ${busy.name} to finish: there isn't memory there for another`;
+	}
+	const need = Math.min(...nodes.map((n) => buildFloorMb(n.info!.memoryMb)));
+	return `Waiting for a node with ${need} MB of memory free to build this service`;
 }
 
 /** Why a deployment can't be placed yet: no node has room for its requests. */

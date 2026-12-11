@@ -398,6 +398,15 @@ export class DockerRuntime implements ContainerRuntime {
 		}
 	}
 
+	async oomKilled(name: string) {
+		try {
+			return Boolean((await this.docker.getContainer(name).inspect()).State?.OOMKilled);
+		} catch (error) {
+			if (statusCode(error) === 404) return false;
+			throw error;
+		}
+	}
+
 	async stats(name: string): Promise<ContainerStats | null> {
 		let raw: DockerStats;
 		try {

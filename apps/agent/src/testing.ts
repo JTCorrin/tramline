@@ -172,6 +172,11 @@ export class FakeRuntime implements ContainerRuntime {
 		this.calls.push(`rmi ${id}`);
 		for (const [tag, image] of this.images) if (image.id === id) this.images.delete(tag);
 	}
+	/** Containers the kernel killed something in for its memory. */
+	oom = new Set<string>();
+	async oomKilled(name: string) {
+		return this.oom.has(name);
+	}
 	/** Counters tests set per container; running containers without any report nothing. */
 	containerStats = new Map<string, ContainerStats>();
 	async stats(name: string) {

@@ -32,6 +32,7 @@ import {
 	planMesh,
 	planTcpProxies
 } from './mesh';
+import { buildMemoryMb, reservedByServices } from './build-memory';
 import { onNode, replicaNode } from './placement';
 import { pendingQueries } from './queries';
 import { deletedVolumes, recreatePlan, volumeName } from './volumes';
@@ -152,12 +153,18 @@ export function buildDesiredState(
 	const routes: IngressRoute[] = [];
 	// private addresses: only an agent that lets in nothing but their keys may serve them
 	const gates = openGates(db, secrets);
-	const gatesHere = !!db
-		.select({ info: node.info })
-		.from(node)
-		.where(eq(node.id, nodeId))
-		.get()
-		?.info?.features?.includes('private-routes');
+	const info = db.select({ info: node.info }).from(node).where(eq(node.id, nodeId)).get()?.info;
+	const gatesHere = !!info?.features?.includes('private-routes');
+	// a build gets what the node has left once its services have their share (the scheduler counts the same)
+	const buildMemory = info?.memoryMb
+		? buildMemoryMb(
+				info.memoryMb,
+				reservedByServices(
+					rows.map((row) => row.deployment),
+					nodeId
+				).memoryMb
+			)
+		: null;
 	const gate = (domainId: string) => ({
 		gate: { keys: gates.get(domainId) ?? [], signIn: settings.publicUrl ?? null }
 	});
@@ -208,7 +215,8 @@ export function buildDesiredState(
 				image: builtImageTag(dep.serviceId, dep.id),
 				// every variable is available to the build, as on Railway, but only as a BuildKit secret
 				secrets: env,
-				scan: config.build.scan
+				scan: config.build.scan,
+				memoryMb: buildMemory
 			});
 			continue;
 		}
