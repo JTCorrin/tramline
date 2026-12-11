@@ -1,4 +1,10 @@
-import type { DesiredBackup, DesiredDrill, DesiredRestore, JobReport } from '@tramline/contracts';
+import type {
+	BackupVia,
+	DesiredBackup,
+	DesiredDrill,
+	DesiredRestore,
+	JobReport
+} from '@tramline/contracts';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -86,6 +92,14 @@ export interface BackupOptions {
 	hold: (names: string[]) => void;
 	release: (names: string[]) => void;
 	fetcher?: typeof fetch;
+	/**
+	 * Moves a backup to or from a self-hosted bucket, which only answers on
+	 * its environment's network (see `BucketRelay.transfer`).
+	 */
+	relay?: (
+		via: BackupVia,
+		request: { method: 'PUT' | 'GET'; url: string; file: string }
+	) => Promise<void>;
 	log?: (message: string) => void;
 	/** How long a drill waits for its scratch Postgres (tests shorten it). */
 	drillStartAttempts?: number;
@@ -153,17 +167,7 @@ export class Backups {
 			}
 
 			const size = statSync(file).size;
-			const response = await (this.options.fetcher ?? fetch)(job.url, {
-				method: 'PUT',
-				redirect: 'error',
-				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-				headers: { 'content-length': String(size), 'content-type': 'application/octet-stream' },
-				body: Readable.toWeb(createReadStream(file)) as ReadableStream,
-				duplex: 'half'
-			} as RequestInit);
-			if (!response.ok) {
-				throw new Error(`Upload failed: HTTP ${response.status} ${await bodyText(response)}`);
-			}
+			await this.#upload(job.url, job.via, file, size);
 			return report('succeeded', { size });
 		} catch (error) {
 			return report('failed', { error: message(error) });
@@ -188,17 +192,7 @@ export class Backups {
 		const helper = `tl-helper-${job.id}`;
 		const held = job.kind === 'volume' ? job.stop : [];
 		try {
-			const response = await (this.options.fetcher ?? fetch)(job.url, {
-				redirect: 'error',
-				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
-			});
-			if (!response.ok || !response.body) {
-				throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
-			}
-			await pipeline(
-				Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
-				createWriteStream(encrypted)
-			);
+			await this.#download(job.url, job.via, encrypted);
 			// nothing is applied unless the whole backup decrypts and authenticates
 			await decryptFile(encrypted, plain, job.key);
 
@@ -248,6 +242,43 @@ export class Backups {
 		}
 	}
 
+	async #upload(url: string, via: BackupVia | null, file: string, size: number) {
+		if (via) return this.#relay(via, { method: 'PUT', url, file });
+		const response = await (this.options.fetcher ?? fetch)(url, {
+			method: 'PUT',
+			redirect: 'error',
+			signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+			headers: { 'content-length': String(size), 'content-type': 'application/octet-stream' },
+			body: Readable.toWeb(createReadStream(file)) as ReadableStream,
+			duplex: 'half'
+		} as RequestInit);
+		if (!response.ok) {
+			throw new Error(`Upload failed: HTTP ${response.status} ${await bodyText(response)}`);
+		}
+	}
+
+	async #download(url: string, via: BackupVia | null, file: string) {
+		if (via) return this.#relay(via, { method: 'GET', url, file });
+		const response = await (this.options.fetcher ?? fetch)(url, {
+			redirect: 'error',
+			signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
+		});
+		if (!response.ok || !response.body) {
+			throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
+		}
+		await pipeline(
+			Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
+			createWriteStream(file)
+		);
+	}
+
+	#relay(via: BackupVia, request: { method: 'PUT' | 'GET'; url: string; file: string }) {
+		if (!this.options.relay) {
+			throw new Error("This agent can't reach a self-hosted bucket: run it from its image");
+		}
+		return this.options.relay(via, request);
+	}
+
 	/**
 	 * Proves a backup can be restored without touching the service: it must
 	 * decrypt and authenticate, decompress, and parse. A Postgres dump is
@@ -267,17 +298,7 @@ export class Backups {
 		const plain = path.join(this.#dir, `${job.id}.out`);
 		const scratch = `tl-drill-${job.id}`;
 		try {
-			const response = await (this.options.fetcher ?? fetch)(job.url, {
-				redirect: 'error',
-				signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
-			});
-			if (!response.ok || !response.body) {
-				throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
-			}
-			await pipeline(
-				Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
-				createWriteStream(encrypted)
-			);
+			await this.#download(job.url, job.via, encrypted);
 			await decryptFile(encrypted, plain, job.key);
 
 			if (job.kind === 'volume') {

@@ -1,5 +1,5 @@
 import type { BucketRelayResult, DesiredBucketRequest } from '@tramline/contracts';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,6 +13,7 @@ import {
 	relayName,
 	relayRequest,
 	runRelayRequest,
+	runRelayTransfer,
 	type RelaySpec
 } from './bucket-relay';
 import { LABELS } from './runtime';
@@ -54,6 +55,11 @@ describe('one relayed request', () => {
 				host: req.headers.host,
 				body: Buffer.concat(chunks).toString()
 			});
+			if (req.url === '/denied') {
+				res.writeHead(403);
+				res.end('<Error><Code>AccessDenied</Code></Error>');
+				return;
+			}
 			if (req.url === '/big') {
 				res.end(Buffer.alloc(64));
 				return;
@@ -117,6 +123,37 @@ describe('one relayed request', () => {
 			ok: false,
 			error: expect.stringContaining("Couldn't reach Garage")
 		});
+	});
+
+	it('streams a backup up from a file, or down to stdout, and says why it failed', async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+		const bodyFile = path.join(dir, 'bak_1.enc');
+		writeFileSync(bodyFile, 'encrypted backup');
+		const collect = () => {
+			const stream = new PassThrough();
+			let text = '';
+			stream.on('data', (chunk: Buffer) => (text += chunk.toString()));
+			return { stream, text: () => text };
+		};
+		const out = collect();
+		const err = collect();
+		const env = (s: Partial<RelaySpec>) => ({ TRAMLINE_RELAY: JSON.stringify(spec(s)) });
+
+		expect(await runRelayTransfer(env({ bodyFile }), out.stream, err.stream, dir)).toBe(0);
+		expect(seen.at(-1)).toMatchObject({ method: 'PUT', body: 'encrypted backup' });
+		expect(existsSync(bodyFile)).toBe(false);
+
+		expect(await runRelayTransfer(env({ method: 'GET', path: '/x' }), out.stream, err.stream)).toBe(
+			0
+		);
+		expect(out.text()).toBe('<ok/>');
+
+		expect(
+			await runRelayTransfer(env({ method: 'GET', path: '/denied' }), out.stream, err.stream)
+		).toBe(1);
+		expect(err.text()).toBe('HTTP 403 AccessDenied\n');
+		expect(await runRelayTransfer(env({ method: 'GET', port: 1 }), out.stream, err.stream)).toBe(1);
+		expect(err.text()).toContain("Couldn't reach the bucket");
 	});
 
 	it('runs from the relay container: reads the body file once, prints JSON', async () => {
@@ -268,6 +305,104 @@ describe('the relay container', () => {
 			return 127;
 		};
 		expect(await relay.send(desired(), request())).toEqual({ ok: false, error: 'node: not found' });
+	});
+
+	describe('moving a backup', () => {
+		const link = 'tl-link-env_2-svc_b';
+		const via = { network: 'tl-env_2', container: link, port: 3900 };
+		const url =
+			'http://files.production.tramline.internal:3900/tl-files/backups/bak_1?X-Amz-Signature=abc';
+		const withLink = () => ({
+			...desiredState([garage]),
+			mesh: {
+				address: '10.90.0.1',
+				cidr: '10.90.0.0/16',
+				listenPort: 51820,
+				relay: false,
+				peers: [],
+				forwards: [],
+				links: [
+					{
+						name: link,
+						network: 'tl-env_2',
+						alias: 'files.production.tramline.internal',
+						port: 3900,
+						meshPort: 20001
+					}
+				]
+			}
+		});
+
+		beforeEach(async () => {
+			await runtime.run({
+				...runtime.containers.get(garage.name)!.spec,
+				name: link,
+				network: 'tl-env_2'
+			});
+		});
+
+		it('sends the file up from the relay, to the link on that network, signed for the private name', async () => {
+			const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+			const file = path.join(dir, 'bak_1.enc');
+			writeFileSync(file, 'sealed');
+			// whatever the bucket answers an upload with is dropped
+			runtime.onExec = (_cmd, options) => {
+				options.stdout!.write('<ok/>');
+				return 0;
+			};
+			await relay.transfer(withLink(), via, { method: 'PUT', url, file });
+			expect(runtime.archives.has(`${relayName('node_1')}:/tmp`)).toBe(true);
+			const [exec] = runtime.execs;
+			expect(exec!.cmd).toEqual(['node', AGENT_ENTRY, 'relay-transfer']);
+			expect(JSON.parse(exec!.env!.TRAMLINE_RELAY!)).toEqual({
+				host: '172.30.0.2',
+				port: 3900,
+				method: 'PUT',
+				path: '/tl-files/backups/bak_1?X-Amz-Signature=abc',
+				headers: {
+					host: 'files.production.tramline.internal:3900',
+					'content-type': 'application/octet-stream'
+				},
+				bodyFile: '/tmp/bak_1.enc'
+			});
+		});
+
+		it('writes a download to the file, and fails with what the bucket said', async () => {
+			const file = path.join(mkdtempSync(path.join(tmpdir(), 'relay-')), 'rst_1.enc');
+			runtime.onExec = (_cmd, options) => {
+				options.stdout!.write('sealed');
+				return 0;
+			};
+			await relay.transfer(withLink(), via, { method: 'GET', url, file });
+			expect(readFileSync(file, 'utf8')).toBe('sealed');
+
+			runtime.onExec = (_cmd, options) => {
+				options.onLine('stderr', 'HTTP 403 AccessDenied');
+				return 1;
+			};
+			await expect(relay.transfer(withLink(), via, { method: 'GET', url, file })).rejects.toThrow(
+				'Download failed: HTTP 403 AccessDenied'
+			);
+		});
+
+		it("only reaches a Garage or link this node runs, and isn't swept mid-transfer", async () => {
+			await expect(
+				relay.transfer(desiredState([garage]), via, { method: 'GET', url, file: '/dev/null' })
+			).rejects.toThrow(`${link} isn't a bucket this node can reach`);
+			let finish = () => {};
+			runtime.onExec = () => new Promise<number>((resolve) => (finish = () => resolve(0)));
+			const moving = relay.transfer(withLink(), via, {
+				method: 'GET',
+				url,
+				file: path.join(mkdtempSync(path.join(tmpdir(), 'relay-')), 'f')
+			});
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			now += RELAY_IDLE_MS * 2;
+			await relay.sweep(await runtime.list());
+			expect(runtime.containers.has(relayName('node_1'))).toBe(true);
+			finish();
+			await moving;
+		});
 	});
 
 	it('is removed once idle', async () => {

@@ -196,6 +196,12 @@ export class Agent {
 				names.forEach((name) => this.converger.held.delete(name));
 				if (names.length && this.desired) void this.converger.run(this.desired);
 			},
+			relay: this.relay
+				? (via, request) => {
+						if (!this.desired) throw new Error('No desired state yet');
+						return this.relay!.transfer(this.desired, via, request);
+					}
+				: undefined,
 			log: this.#log
 		});
 	}

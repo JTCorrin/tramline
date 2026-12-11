@@ -327,6 +327,20 @@ export type DesiredScan = z.infer<typeof DesiredScan>;
  * it with `key`, then uploads it to `url`, a presigned URL that allows only
  * that one upload. `url` and `key` are attached when the state is served.
  */
+/**
+ * How a job reaches a self-hosted bucket: the URL is signed for the bucket's
+ * private name, which only answers on its environment's network, so the
+ * agent sends it from its relay container there, to `container` (the bucket's
+ * Garage on this node, or the mesh link to it on another).
+ */
+export const BackupVia = z.object({
+	network: z.string(),
+	container: z.string(),
+	port: z.number().int()
+});
+
+export type BackupVia = z.infer<typeof BackupVia>;
+
 export const DesiredBackup = z.object({
 	id: z.string(),
 	kind: BackupKind,
@@ -335,7 +349,8 @@ export const DesiredBackup = z.object({
 	volume: z.string(),
 	url: z.string().nullable().default(null),
 	/** base64 AES-256 key. */
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredBackup = z.infer<typeof DesiredBackup>;
@@ -354,7 +369,8 @@ export const DesiredRestore = z.object({
 	stop: z.array(z.string()),
 	volume: z.string(),
 	url: z.string().nullable().default(null),
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredRestore = z.infer<typeof DesiredRestore>;
@@ -370,7 +386,8 @@ export const DesiredDrill = z.object({
 	/** The database's image, for a scratch restore. */
 	image: z.string().nullable(),
 	url: z.string().nullable().default(null),
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredDrill = z.infer<typeof DesiredDrill>;

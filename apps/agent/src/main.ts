@@ -67,6 +67,11 @@ if (process.argv[2] === 'relay-request') {
 	process.exit(0);
 }
 
+if (process.argv[2] === 'relay-transfer') {
+	const { runRelayTransfer } = await import('./bucket-relay');
+	process.exit(await runRelayTransfer());
+}
+
 // the helper that swaps in a newer agent runs this same program in update mode
 if (process.argv[2] === 'update') {
 	try {

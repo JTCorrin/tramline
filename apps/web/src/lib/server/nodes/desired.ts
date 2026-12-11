@@ -52,7 +52,7 @@ import {
 	networkName,
 	RUNNING_STATUSES
 } from './names';
-import { backupJobs } from '../domain/backups';
+import { backupJobs, backupNetworks } from '../domain/backups';
 import { verifiedHostnames } from '../domain/domains';
 import { openGates } from '../domain/open';
 import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain/public-access';
@@ -390,6 +390,8 @@ export function buildDesiredState(
 	const exports = members.length >= 2 || proxied ? meshExports(db) : [];
 	// the connector's node relays tunnel traffic to services elsewhere, as an edge does
 	const relays = (self?.edge ?? false) || servesTunnel;
+	// self-hosted backup storage: reached from this node's relay, on its environment's network
+	for (const network of backupNetworks(db, nodeId)) networks.add(network);
 	// the image registry, when this node's agent and the one hosting it know it
 	const host = registryHost(db);
 	const mesh = planMesh(

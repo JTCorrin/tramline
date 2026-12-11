@@ -379,6 +379,13 @@
       "when": 1796984069648,
       "tag": "0053_bucket_prices",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1796984103169,
+      "tag": "0054_backup_canvas_bucket",
+      "breakpoints": true
     }
   ]
 }

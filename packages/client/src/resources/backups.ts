@@ -2,8 +2,9 @@ import type {
 	Backup,
 	BackupQuery,
 	BackupStorage,
+	CanvasBucket,
 	ControlPlaneBackupStatus,
-	SaveBackupStorage,
+	SaveAnyBackupStorage,
 	UpdateVolume,
 	Volume,
 	VolumeQuery
@@ -15,9 +16,12 @@ export const backups = (http: Http) => ({
 		http.get<{
 			storage: BackupStorage | null;
 			canManage: boolean;
+			/** Bucket services on canvases that backups could go to (for those who can manage). */
+			buckets: CanvasBucket[];
 			controlPlane: ControlPlaneBackupStatus | null;
 		}>('/backup-storage'),
-	saveStorage: (input: SaveBackupStorage) => http.put<BackupStorage>('/backup-storage', input),
+	/** A bucket set up by hand, or `{ canvasBucket: { serviceId, environmentId }, prefix }`. */
+	saveStorage: (input: SaveAnyBackupStorage) => http.put<BackupStorage>('/backup-storage', input),
 	removeStorage: () => http.delete<void>('/backup-storage'),
 	testStorage: () => http.post<{ ok: true }>('/backup-storage/test'),
 	volumes: (query: VolumeQuery) => http.get<Volume[]>('/volumes', query),

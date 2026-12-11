@@ -5,7 +5,7 @@ import { backup, drill, project, restore, service, volume } from '../../db/schem
 import { notifyNodes } from '../../nodes/bus';
 import { announceAll } from './jobs';
 import { createBackup, createDrill, hasActiveJob } from './records';
-import { deleteObject, loadTarget } from './storage';
+import { deleteObject, loadTarget, unreachableFrom } from './storage';
 
 /** Give up on a backup or restore that hasn't finished after this long. */
 export const JOB_TIMEOUT_MS = 6 * 3600_000;
@@ -53,6 +53,8 @@ export async function runBackupSchedules(
 	for (const { volume: vol, service: svc, organizationId } of scheduled) {
 		const target = loadTarget(db, secrets, organizationId);
 		if (!target || hasActiveJob(db, vol.id)) continue;
+		// an older agent can't reach a self-hosted bucket: its backups wait for an update
+		if (unreachableFrom(db, target, vol.nodeId!)) continue;
 		const last = db
 			.select({ createdAt: backup.createdAt })
 			.from(backup)

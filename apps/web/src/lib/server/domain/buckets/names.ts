@@ -68,6 +68,11 @@ export const garageVariables = () => ({ GARAGE_RPC_SECRET: randomBytes(32).toStr
 export const BROWSER_KEY = 'browser';
 /** The object browser's key is revoked once it's gone unused this long. */
 export const BROWSER_KEY_IDLE_MS = 24 * 3600_000;
+/**
+ * The `serviceId` of the key backups use when an organization's backup
+ * storage is a canvas bucket: kept while it's the backup storage.
+ */
+export const BACKUPS_KEY = 'backups';
 
 export function bucketName(serviceId: string, environmentId: string) {
 	const tail = (id: string) => id.replace(/[^a-z0-9]/g, '').slice(-10);
