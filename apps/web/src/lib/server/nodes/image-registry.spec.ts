@@ -1,5 +1,5 @@
 import type { AgentHello } from '@tramline/contracts';
-import { createHash } from 'node:crypto';
+import { scryptSync } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,9 @@ import { ensureLocalNode, join, recordHello, recordReport } from './registry';
 
 const KEY = (n: number) => `${String(n).padStart(43, 'A')}=`;
 const DIGEST = (c: string) => `sha256:${c.repeat(64)}`;
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+// what the gate checks a password against, worked out here the way the gate does
+const scrypt = (password: string, salt: string) =>
+	scryptSync(password, salt, 32, { N: 16_384, r: 8, p: 1 }).toString('hex');
 
 const hello = (n: number, features: string[] = ['registry']): AgentHello => ({
 	protocol: 1,
@@ -156,8 +158,8 @@ describe('image registry', () => {
 		});
 		expect(onLocal.registry!.host!.grants).toEqual(
 			[
-				{ username: local, passwordSha256: sha256(onLocal.registry!.password), push: [] },
-				{ username: remote, passwordSha256: sha256(onRemote.registry!.password), push: [] }
+				{ username: local, passwordScrypt: scrypt(onLocal.registry!.password, local), push: [] },
+				{ username: remote, passwordScrypt: scrypt(onRemote.registry!.password, remote), push: [] }
 			].sort((a, b) => a.username.localeCompare(b.username))
 		);
 		// nothing builds, so it may clean up

@@ -1,6 +1,6 @@
-import type { DesiredMesh, DesiredRegistry } from '@tramline/contracts';
+import { REGISTRY_SCRYPT, type DesiredMesh, type DesiredRegistry } from '@tramline/contracts';
 import { and, desc, eq, inArray, like, ne } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
+import { scryptSync } from 'node:crypto';
 import { randomSecret, type Secrets } from '../crypto';
 import type { DbOrTx } from '../db/client';
 import { deployment, node } from '../db/schema';
@@ -93,7 +93,19 @@ export function moveRegistry(db: DbOrTx, id: string) {
 	db.update(node).set({ registry: true }).where(eq(node.id, id)).run();
 }
 
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+/**
+ * What the registry's gate knows a node's password by: its scrypt, salted
+ * with the node's ID. Made once per password while the control plane runs.
+ */
+const hashes = new Map<string, { sealed: string; hash: string }>();
+export function registryPasswordHash(nodeId: string, password: string, sealed = password) {
+	const known = hashes.get(nodeId);
+	if (known?.sealed === sealed) return known.hash;
+	const { N, r, p, keyLength } = REGISTRY_SCRYPT;
+	const hash = scryptSync(password, nodeId, keyLength, { N, r, p }).toString('hex');
+	hashes.set(nodeId, { sealed, hash });
+	return hash;
+}
 
 /** A node's registry password, made the first time it's asked for. */
 export function registryPassword(db: DbOrTx, secrets: Secrets, nodeId: string) {
@@ -149,7 +161,7 @@ export function desiredRegistry(
 }
 
 /**
- * Every node that knows the registry, by the hash of its password. A node
+ * Every node that knows the registry, by the scrypt of its password. A node
  * may push only the images it's building now, each under its own tag.
  */
 function grants(db: DbOrTx, secrets: Secrets) {
@@ -166,7 +178,11 @@ function grants(db: DbOrTx, secrets: Secrets) {
 		.filter((n) => knowsRegistry(n) && n.registrySecret)
 		.map((n) => ({
 			username: n.id,
-			passwordSha256: sha256(secrets.decrypt(n.registrySecret!)),
+			passwordScrypt: registryPasswordHash(
+				n.id,
+				secrets.decrypt(n.registrySecret!),
+				n.registrySecret!
+			),
 			push: building
 				.filter((d) => d.nodeId === n.id)
 				.map((d) => ({ repository: `tramline/${d.serviceId}`, tag: d.id }))

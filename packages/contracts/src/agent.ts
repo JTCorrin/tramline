@@ -249,6 +249,12 @@ export const DesiredBuild = z.object({
 export type DesiredBuild = z.infer<typeof DesiredBuild>;
 
 /** A repository in the install's registry: `tramline/<service ID>`. */
+/**
+ * How the registry's gate knows a node's password: scrypt with these costs,
+ * salted with the node's ID, so the host never holds a password it could replay.
+ */
+export const REGISTRY_SCRYPT = { N: 16_384, r: 8, p: 1, keyLength: 32 } as const;
+
 export const REGISTRY_REPOSITORY = z.string().regex(/^tramline\/[a-z0-9]+(?:[._-][a-z0-9]+)*$/);
 
 /**
@@ -268,13 +274,14 @@ export const DesiredRegistry = z.object({
 	host: z
 		.object({
 			/**
-			 * Who may come in: each node by the SHA-256 of its password. Every node
-			 * may pull; a node may push only the images it's building, by tag.
+			 * Who may come in: each node by the scrypt of its password
+			 * (`REGISTRY_SCRYPT`, salted with its username). Every node may pull; a
+			 * node may push only the images it's building, by tag.
 			 */
 			grants: z.array(
 				z.object({
 					username: z.string(),
-					passwordSha256: z.string().regex(/^[0-9a-f]{64}$/),
+					passwordScrypt: z.string().regex(/^[0-9a-f]{64}$/),
 					push: z.array(z.object({ repository: REGISTRY_REPOSITORY, tag: z.string() }))
 				})
 			),

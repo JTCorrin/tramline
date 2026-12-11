@@ -44,10 +44,10 @@ const host: DesiredRegistry = {
 	...client,
 	host: {
 		grants: [
-			{ username: 'node_1', passwordSha256: 'c'.repeat(64), push: [] },
+			{ username: 'node_1', passwordScrypt: 'c'.repeat(64), push: [] },
 			{
 				username: 'node_2',
-				passwordSha256: 'd'.repeat(64),
+				passwordScrypt: 'd'.repeat(64),
 				push: [{ repository: 'tramline/svc_1', tag: 'dep_2' }]
 			}
 		],
@@ -158,7 +158,7 @@ describe('the image registry on a node', () => {
 		const calls = runtime.calls.length;
 		const grants = [
 			...host.host!.grants,
-			{ username: 'node_3', passwordSha256: 'e'.repeat(64), push: [] }
+			{ username: 'node_3', passwordScrypt: 'e'.repeat(64), push: [] }
 		];
 		await converger.run(desired({ ...host, host: { ...host.host!, grants } }));
 		expect(gateConfig().grants).toEqual(grants);
