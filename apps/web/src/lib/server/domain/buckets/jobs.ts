@@ -157,6 +157,35 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 			}
 		}
 
+		// The account's one key is the one its owner pasted in, and they may have replaced it
+		// since services were given a copy: they get the new one. Issuing an account-wide
+		// key makes no provider call, so it's checked every time.
+		const copies = keys.filter((k) => k.status === 'active' && k.secretKey);
+		if (storage.keyScope === 'account' && row.status === 'ready' && copies.length) {
+			try {
+				const current = await storage.issueKey(creds, target(row), `tramline-${row.name}`);
+				for (const key of copies) {
+					if (
+						key.accessKeyId === current.accessKeyId &&
+						secrets.decrypt(key.secretKey!) === current.secretAccessKey
+					) {
+						continue;
+					}
+					db.update(bucketKey)
+						.set({
+							accessKeyId: current.accessKeyId,
+							secretKey: secrets.encrypt(current.secretAccessKey),
+							providerKeyId: current.id
+						})
+						.where(eq(bucketKey.id, key.id))
+						.run();
+					changed = true;
+				}
+			} catch {
+				// checked again next time
+			}
+		}
+
 		if (row.status === 'deleting') {
 			// once its keys are revoked
 			const left = db
