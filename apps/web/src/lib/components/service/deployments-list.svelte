@@ -95,6 +95,11 @@
 							</div>
 							<div class="truncate text-xs text-muted-foreground">
 								{timeAgo(deployment.createdAt)} · {deployment.id.slice(4, 12)}
+								{#if deployment.buildNode}
+									<span data-testid="deployment-build-node">
+										· {deployment.status === 'building' ? 'building' : 'built'} on {deployment.buildNode}
+									</span>
+								{/if}
 							</div>
 							{#if deployment.message}
 								<div class="mt-0.5 text-xs text-muted-foreground" data-testid="deployment-message">

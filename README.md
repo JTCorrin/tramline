@@ -107,7 +107,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
   --header "Authorization: Bearer tl_…"
 ```
 
-- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name).
+- **What agents can do:** read projects, environments, the canvas, a service's full config and its variables (sealed values stay hidden), deployments and logs. They stage services, config and variables, review and deploy them, redeploy or roll back, manage custom domains, add templates, add self-hosted buckets and read their status (`get_bucket`), and delete services (a bucket with objects only when told its name). `restart_node` and `resize_node` restart a node's machine or change its size, but like all node changes they need an install admin signed in, so tokens are refused.
 - **What needs which scope:** staging needs `write`. Deploying, redeploying, and deleting a service or a domain need `deploy`. Publishing a domain through the Cloudflare tunnel needs an install admin signed in to Tramline: tokens can only add domains that point at a node directly.
 - **Connecting:** the server is stateless Streamable HTTP. It answers POST, and GET with 405, since it pushes nothing.
 
@@ -748,11 +748,57 @@ npx supabase db push --db-url "$DATABASE_URL" --yes
 - **The deploy goes ahead only if it exits 0.** If it fails, or runs for more than 30 minutes, nothing is deployed and the version before keeps running, even for a service with a volume, which keeps serving until the command has succeeded. Its output is in the deploy's logs.
 - **Once per deploy, one deploy at a time:** however many replicas the service has, and while one deploy's command runs, a newer deploy of the service waits for it, so two versions' migrations never run together.
 
+## Builds and memory
+
+A build runs on the node its service will run on, with the memory that node has left: what's free once the system and the services' memory requests or limits have their share, up to 4 GB (`TRAMLINE_BUILD_MEMORY_MB` on an agent lowers that). While it builds, that memory is held, so other work that needs memory goes elsewhere and a second build waits its turn. A build that runs out says so in its deployment; build on a node with more memory free, or make the build use less (for Node, `NODE_OPTIONS=--max-old-space-size=1024`).
+
+## The image registry
+
+With two or more nodes, Tramline keeps the images it builds in a registry on one of them, so any node can run a service without building it again: draining a node, pinning a service elsewhere or spreading its replicas just pulls the image. It's picked for you (the node next to Tramline, if it's in the mesh) and shown as **Registry** on its node; **Settings → Image registry** on another node moves it there, starting empty, so a service whose image was only in the old one builds once more the next time it moves.
+
+Each node signs in to it with its own password, which Tramline makes and keeps encrypted. Any node can pull the install's images, but a node can only push the images it's building. It isn't backed up, since every image in it can be built again, and once a day it removes images no deployment in each service's last 50 can roll back to.
+
+## Build machines
+
+Each node's **Settings → Builds** says what it does with builds from source:
+
+- **Builds its services** (the default): it builds what runs on it.
+- **Build machine**: it builds every service and runs nothing else. The image goes through the image registry to whichever node runs it, and the deployments list says where it was built.
+- **Never builds**: its services are built on another node and pulled, so a build never competes with them for memory. Good for a small machine. A node that builds but has no memory left for a build gets the same treatment.
+
+A node pool can be made of build machines (**Build machines** when you create it): it adds a machine when builds are waiting and removes it once idle. Build machines need the image registry, so at least two nodes in the mesh.
+
 ## Grow a node's disk
 
 Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.
 
 On a machine Tramline created on GCP, click **Resize** beside the disk, choose a size and confirm: the provider grows the disk, and the machine restarts so Ubuntu can use the room, so its services are down for a minute or two. Disks only grow. Elsewhere, grow the disk with your provider and restart the machine. New cloud machines get 40 GB unless you change **Disk size (GB)** on the compute account; templates say about how much disk their images take.
+
+## Restart a node's machine
+
+A node that runs out of memory or hangs goes **offline**, and its services stop answering. On a machine Tramline created, click the node on **Nodes** to open its inspector: an offline node offers **Restart machine** at the top, and any node has **Restart** beside **Drain**. The provider restarts it the way a reset button would, without waiting for a hung OS to shut down, and a stopped machine is started instead. The node shows **Restarting** until its agent connects again, usually within a minute or two; its services then come back by themselves. If it isn't back within 15 minutes, the inspector says so.
+
+- **Where:** AWS, AWS Lightsail, Azure, DigitalOcean, Google Cloud, Hetzner, Lambda, Linode, Proxmox and Vultr. On a machine you enrolled yourself, restart it where it runs.
+- **Its address:** a machine that was stopped and started may come back with a new public IP (on Google Cloud with an ephemeral IP, on AWS without an Elastic IP). Tramline asks the provider each time a node's agent starts, and the mesh follows the new address. A mesh endpoint you set under the node's **Settings** stays as you set it.
+- **Permissions:** the AWS and Lightsail guides' policies include the restart actions; a key made from an older version of them needs `ec2:RebootInstances` and `ec2:StartInstances` (AWS), or `lightsail:RebootInstance` and `lightsail:StartInstance` (Lightsail), on instances tagged `tramline=node`.
+
+## Change a node's size
+
+A node that keeps running out of memory may need a bigger machine. On a machine Tramline created, click the node on **Nodes** and click **Change size**. The dialog lists the sizes of the machine's region with their monthly prices. Sizes it can't move to are greyed out, with the reason. Pick one and click **Change size**. The provider stops the machine, changes its size and starts it again, so its services are down for a few minutes and then come back by themselves. The node shows **Changing size** until its agent connects again, and from then on its price is the new size's.
+
+| Provider     | What changes                                                       | Smaller sizes                | Public IP                  |
+| ------------ | ------------------------------------------------------------------ | ---------------------------- | -------------------------- |
+| Google Cloud | machine type                                                       | yes                          | may change (ephemeral IP)  |
+| AWS          | instance type                                                      | yes                          | may change (no Elastic IP) |
+| Hetzner      | server type; the disk stays as it is                               | yes, if the disk fits        | stays                      |
+| DigitalOcean | CPU and memory; the disk stays as it is                            | yes, if the disk fits        | stays                      |
+| Linode       | plan; the disks stay, and Linode moves the machine to another host | yes, if the disks fit        | stays                      |
+| Vultr        | plan, disk included                                                | no: Vultr only upgrades      | stays                      |
+| Proxmox      | cores and memory                                                   | yes, up to what its host has | stays                      |
+
+- **Where you can't:** AWS Lightsail, Azure and Lambda machines, spot machines, GPU machines and a pool's machines keep their size. Add a node of the size you want, move the services to it (pin them, or drain the old node), then remove the old node. A pool's sizes are changed on the pool.
+- **Its address:** when the public IP changes, Tramline points the mesh at the new one as the agent reconnects. Update any DNS records that point at the machine yourself.
+- **Permissions:** AWS needs `ec2:StopInstances`, `ec2:StartInstances` and `ec2:ModifyInstanceAttribute` on instances tagged `tramline=node`; the AWS guide's policy has them.
 
 ## Update Tramline
 

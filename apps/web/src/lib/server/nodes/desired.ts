@@ -32,6 +32,7 @@ import {
 	planMesh,
 	planTcpProxies
 } from './mesh';
+import { buildMemoryMb, reservedByServices } from './build-memory';
 import { onNode, replicaNode } from './placement';
 import { pendingQueries } from './queries';
 import { deletedVolumes, recreatePlan, volumeName } from './volumes';
@@ -60,6 +61,13 @@ import { agentUpdateState } from './registry';
 import { spotNoticeFor } from './spot-notice';
 import { pendingUpdate } from '../updates';
 import { desiredBucket, withBucketKeys } from '../domain/buckets/lifecycle';
+import {
+	desiredRegistry,
+	knowsRegistry,
+	registryFor,
+	registryHost,
+	registryRepository
+} from './image-registry';
 
 /** An update the agent should run: asked for, and not finished or timed out. */
 function pendingAgentUpdate(update: AgentUpdate | null) {
@@ -148,16 +156,24 @@ export function buildDesiredState(
 	);
 	const containers: DesiredContainer[] = [];
 	const builds: DesiredBuild[] = [];
+	// builds whose image runs on another node: theirs has to reach the registry
+	const placedAfter = new Set<string>();
 	const scans: DesiredScan[] = [];
 	const routes: IngressRoute[] = [];
 	// private addresses: only an agent that lets in nothing but their keys may serve them
 	const gates = openGates(db, secrets);
-	const gatesHere = !!db
-		.select({ info: node.info })
-		.from(node)
-		.where(eq(node.id, nodeId))
-		.get()
-		?.info?.features?.includes('private-routes');
+	const info = db.select({ info: node.info }).from(node).where(eq(node.id, nodeId)).get()?.info;
+	const gatesHere = !!info?.features?.includes('private-routes');
+	// a build gets what the node has left once its services have their share (the scheduler counts the same)
+	const buildMemory = info?.memoryMb
+		? buildMemoryMb(
+				info.memoryMb,
+				reservedByServices(
+					rows.map((row) => row.deployment),
+					nodeId
+				).memoryMb
+			)
+		: null;
 	const gate = (domainId: string) => ({
 		gate: { keys: gates.get(domainId) ?? [], signIn: settings.publicUrl ?? null }
 	});
@@ -192,6 +208,7 @@ export function buildDesiredState(
 				continue;
 			}
 			if (config.source?.type !== 'repo') continue;
+			if (dep.placeAfterBuild) placedAfter.add(dep.id);
 			builds.push({
 				deploymentId: dep.id,
 				serviceId: dep.serviceId,
@@ -208,7 +225,8 @@ export function buildDesiredState(
 				image: builtImageTag(dep.serviceId, dep.id),
 				// every variable is available to the build, as on Railway, but only as a BuildKit secret
 				secrets: env,
-				scan: config.build.scan
+				scan: config.build.scan,
+				memoryMb: buildMemory
 			});
 			continue;
 		}
@@ -371,11 +389,26 @@ export function buildDesiredState(
 	const exports = members.length >= 2 || proxied ? meshExports(db) : [];
 	// the connector's node relays tunnel traffic to services elsewhere, as an edge does
 	const relays = (self?.edge ?? false) || servesTunnel;
-	const mesh = planMesh(members, exports, {
-		id: nodeId,
-		edge: relays,
-		networks: [...networks]
-	});
+	// the image registry, when this node's agent and the one hosting it know it
+	const host = registryHost(db);
+	const mesh = planMesh(
+		members,
+		exports,
+		{ id: nodeId, edge: relays, networks: [...networks] },
+		self && host && knowsRegistry(self) && knowsRegistry(host) ? host.id : null
+	);
+	const registryNode = self ? registryFor(db, self, mesh) : null;
+	const registry = registryNode ? desiredRegistry(db, secrets, self!, registryNode) : null;
+	// what this node builds goes to the registry, for any node to pull
+	if (registry) {
+		for (const job of builds) {
+			job.push = {
+				repository: registryRepository(job.serviceId),
+				tag: job.deploymentId,
+				required: placedAfter.has(job.deploymentId)
+			};
+		}
+	}
 	if (mesh) {
 		// links, the ingress and the mesh container meet on this network
 		networks.add(meshNetworkName(nodeId));
@@ -410,6 +443,8 @@ export function buildDesiredState(
 		mesh,
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
 		tunnel: desiredTunnel(db, secrets, nodeId),
+		// only when there's one, so other installs' desired states don't change
+		...(registry ? { registry } : {}),
 		agentUpdate: pendingAgentUpdate(self?.agentUpdate ?? null),
 		controlPlaneUpdate: pendingUpdate(db, nodeId),
 		// only on spot machines, so other nodes' desired states don't change

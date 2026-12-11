@@ -316,7 +316,11 @@ Each phase ends with a demoable result. Phases 0–2 are the MVP spine.
   - **Redeploy and rollback reuse the built image** (no clone, no rebuild).
   - Image deployments **pin the digest they first pulled**, so a rollback runs exactly that image.
 - **Housekeeping:** the newest 3 built images per service are kept and older ones removed.
-- **Deferred:** the internal registry moves to Phase 6, since images load directly into the node's Docker until there are several nodes. The job queue turned out to be unnecessary: builds are driven by desired state like everything else.
+- **Builds sized to their node ✅** (unit-tested; not yet watched on a real out-of-memory build): a fixed 4 GB build next to running services took down a small cloud machine. Now:
+  - **The memory a build gets** is what the node has left for work (less a tenth, or at least 256 MB, for the system) once services' memory requests or limits are taken out, between 512 MB and 4 GB. The agent also keeps it within the memory free when the build starts, as services with no limit reserve nothing but still use memory. A build over its limit is killed by itself, not the node.
+  - **The scheduler holds a building node's build memory**, so work that reserves memory goes elsewhere or waits, and a second build waits for the first ("Waiting for the build on … to finish"). A build is placed only where at least 1 GB is left (all of a smaller machine's room): "Waiting for a node with 1024 MB of memory free to build this service".
+  - **A build that ran out of memory says so**, from its output (`exit code: 137`, `Killed`, a JavaScript heap error) or Docker's out-of-memory flag, and suggests a node with more memory free or a build that uses less, in place of "The build failed".
+- **Deferred:** the internal registry, since images load directly into the node's Docker until there are several nodes; it arrived in 7e. The job queue turned out to be unnecessary: builds are driven by desired state like everything else.
 - **Found while verifying on real Docker:**
   - dockerode's `followProgress` ignores `{"error": …}` lines, so failed pulls and loads looked successful. These now fail properly.
   - Ending the image stream early truncated large images under backpressure.
@@ -487,7 +491,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 
 - OAuth for `/mcp`, so agents can sign in without pasting a token.
 - Requiring 2FA for an organization.
-- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8.
+- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8. `list_nodes`, `restart_node` and `resize_node` are there; the last two need an install admin, so tokens can't use them until node admin has a scope of its own.
 - A one-off command in a service's container (`run_command`), for migrations and checks without a deploy. It needs its own design: an exec relayed through the agent, a scope of its own, and output that may hold secrets.
 
 ### Phase 6: Multi-node + adapter SDK + Proxmox adapter
@@ -561,7 +565,7 @@ An outside review found 11 issues (1 critical, 7 high, 3 medium). They are fixed
   - **A builder per job:** every build and registry-image scan runs in a fresh rootless BuildKit container of its own, removed afterwards. BuildKit's process sandbox is on (with `/proc` unmasked, BuildKit's documented way to run rootless with it), so build steps run in containers of their own and can't see the builder, its tools or another job.
   - **Caches:** BuildKit's cache is a volume per organization; registry scans, which run no user code, share one.
   - **Tools:** Railpack, Trivy and Trivy's database sit on that volume, installed once per version and out of reach of build steps.
-  - **Limits:** memory (`TRAMLINE_BUILD_MEMORY_MB`, 4 GB by default) and processes.
+  - **Limits:** memory and processes. Memory was a fixed 4 GB; builds are now sized to their node (below), with `TRAMLINE_BUILD_MEMORY_MB` (4 GB by default) as the ceiling.
   - **Clean-up:** builders left behind by a previous run, and the old shared builder, are removed when the agent starts.
 - **R10, job lifecycle:**
   - **Queues:** builds, scans and data jobs (backups, restores, drills) run through a job queue with explicit states and deadlines: 30 minutes for builds, 20 for scans, 2 hours for data jobs.
@@ -639,7 +643,7 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Public domains:** each node with a replica serves the service's domain itself.
   - **Older agents:** they don't know the list of nodes and use only the first.
 - **Later:**
-  - Spreading built images, which needs the image on more than one node: a registry, or node-to-node copies over the mesh.
+  - Spreading built images, which needs the image on more than one node ✅ (7e: the image registry).
   - Spreading by zone or provider.
   - CPU limits.
 
@@ -713,6 +717,38 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Checking:** twice a day the control plane asks GitHub for `TRAMLINE_UPDATES`'s latest release, and install admins see it on the Control Plane node, with **Update**. Only a release is offered one, and only a newer one.
   - **Doing it:** the agent Docker Compose runs next to the control plane (the control plane has no Docker socket) pulls both images, stops the control plane, copies its database aside with the old image, and starts the new one with the same name, settings, volume, network aliases and health check. Unhealthy within 5 minutes: the copy goes back and the old one starts again. Then the agent replaces itself with the release's, as an agent update does.
   - **Not yet:** other nodes' agents still follow `latest` on their own schedule, rather than the control plane's version.
+- **Restarting a node's machine ✅** (unit-tested against each provider's fake API; not yet run against real accounts): for a node that ran out of memory or hung.
+  - **Adapter SDK:** an optional `restart(creds, id)` with `capabilities.restart`; conformance checks the two agree, and restarts the machine once it has enrolled. A restart is a reset (GCP `instances.reset`, Hetzner `reset`, DigitalOcean `power_cycle`, Proxmox `status/reset`), or a reboot where that's what the provider has (AWS `RebootInstances`, which falls back to a hard reboot; Lightsail, Linode, Vultr, Azure and Lambda); a stopped machine is started instead. Every adapter but manual has it.
+  - **Control plane:** `POST /nodes/:id/restart`, for install admins. The provider is asked in the background; the node records the action (`machineAction`): `working`, then `waiting` until its agent says hello again, which clears it. Past 30 minutes working or 15 waiting, it shows as failed with what to check. While it's under way the node isn't reported offline, and a spot machine stopped for it isn't taken for one its provider took back.
+  - **UI:** **Restart** in the inspector and the node list, with a confirmation; an offline node whose adapter can restart it offers **Restart machine** prominently; a **Restarting** badge on the canvas.
+  - **MCP:** `restart_node`. Nodes are the install's, so it needs an install admin signed in; API tokens are refused, as for other node changes.
+- **Changing a node's size ✅** (unit-tested against each provider's fake API; not yet run against real accounts): for a node that keeps running out of memory.
+  - **Adapter SDK:**
+    - An optional `resize(creds, id, offer)` checks the size before it stops anything, stops the machine if it must, changes the size and starts it again.
+    - `capabilities.resize` says whether it can shrink, whether a bigger size's disk grows the machine's for good, and whether stopping may change the public IP. Conformance checks the method and the flags agree.
+  - **Adapters:**
+    - GCP: stop, `setMachineType`, start.
+    - AWS: `StopInstances`, `ModifyInstanceAttribute` instance type, `StartInstances`.
+    - Hetzner: shutdown (power off after two minutes), `change_type` with `upgrade_disk: false`, power on.
+    - DigitalOcean: shutdown (power off if it fails), `resize` with `disk: false`, power on.
+    - Linode: `resize` with `allow_auto_disk_resize: false`, which migrates the machine.
+    - Vultr: plan upgrade, only to the plans `upgrades` lists.
+    - Proxmox: cores and memory, then a shutdown and start.
+    - Lightsail, Azure, Lambda and manual have none.
+  - **Control plane:**
+    - `GET /nodes/:id/sizes` lists the region's sizes with prices, and why not for each one the machine can't move to: GPU sizes, another architecture, a smaller size where the provider only grows machines, a disk that can't shrink.
+    - `POST /nodes/:id/resize { offer }` refuses spot, pool and GPU machines and providers without resize, and says to add a node of the size instead.
+    - It runs in the background, like a restart (`machineAction` kind `resize`), and allows 45 minutes to come back, since Linode migrates.
+    - The node's `offer`, and so its price, changes once the provider has done it.
+  - **UI:**
+    - **Change size** in the inspector opens a picker with monthly prices and the reason each greyed-out size can't be chosen.
+    - The picker warns that the machine stops, that its IP may change on GCP and AWS, that a bigger disk stays, and how the price changes.
+    - Machines that can't be resized say to add a node of the size instead.
+  - **MCP:** `resize_node`, which needs an install admin, like `restart_node`.
+- **Mesh endpoints follow the machine's address ✅** (unit-tested): a machine stopped and started (on GCP with an ephemeral IP, on AWS without an Elastic IP, on Azure with a dynamic one) comes back with a new public address, while its agent still offers the one cloud-init found when it was set up. Peers kept dialling the old one, so the node's services couldn't be reached through the tunnel or edge on other nodes.
+  - **How:** whenever an agent says hello (it does as it starts, so after any restart), the control plane asks the provider for the machine's address. When it has changed, it's recorded (`publicAddress`), the mesh endpoint takes it in place of the agent's (same port), and peers get the new one with the next desired state.
+  - **Precedence:** an endpoint an admin sets under the node's Settings stays as set (`meshEndpointPinned`); clearing it goes back to the agent's, with the provider's address. An agent configured with a name rather than an address keeps it. Nodes enrolled by hand, and machines behind NAT (no endpoint offered), are left alone.
+  - **Old nodes:** nothing to do on them: it's the control plane that asks the provider, so agents already enrolled are covered once the control plane is updated.
 
 **7d: GPU nodes**
 
@@ -734,6 +770,24 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Later:** per-instance firewall rulesets (attached at launch) could scope the mesh rule to Tramline's nodes and allow edge nodes; Lambda's docs don't yet say how they combine with the account-wide rules.
 - **Spending guardrails ✅** matter more at GPU prices: a confirmation before provisioning, a spend cap per pool and idle shutdown come with every pool (7c), and opt-in spot with Phase 8. Checkpoints for training and batch jobs wait for Phase 8.7's buckets.
 - **Later:** providers that run the container for you (RunPod pods and serverless, Modal, Vast.ai containers) can't run the agent, so they need a different "runtime adapter" contract. That waits until after Phase 8.
+
+**7e: the image registry and build machines**
+
+- **The image registry ✅** (unit-tested, the gate against a stand-in registry over HTTP and the clean-up script against Distribution's layout on disk; not yet run on real Docker): once two nodes are in the mesh, built images go to a registry one node hosts, so any node can run one without building it again.
+  - **Where it runs:** on a node, not in the control plane. Nodes reach each other over the mesh, privately and with no limit on a request's size, while the control plane is often behind a tunnel that caps request bodies (layers can be far bigger), and it has no Docker to run a container with. Tramline picks the node next to the control plane (`local`), else the oldest that isn't a pool's or a spot machine, and keeps it; an install admin can move it (node Settings → **Image registry**). Moving it starts it empty: a service whose image was only in the old one builds again the next time it moves.
+  - **How nodes reach it:** at `127.0.0.1:19500` on every node, so an image's name is the same wherever it runs. On the host the registry's gate listens there; elsewhere a small link (socat, no capabilities, read-only) forwards it over the mesh. Docker allows plain HTTP to a registry on loopback, and the mesh encrypts the rest.
+  - **The registry:** CNCF Distribution (`registry:3.1.4`, pinned by digest) on a network only its gate shares, no capabilities, its storage on a volume on that node. Not backed up: every image in it can be built again from its commit.
+  - **Who may do what:** the gate (the agent's own image in `registry-gate` mode) is the only way in. Each node signs in with a password of its own, made by the control plane, stored encrypted, and sent only to that node; the gate knows only their scrypt hashes, salted with the node's ID, and remembers credentials that signed in so a push's many requests don't each pay for one. Every node may pull the install's images (`tramline/<service>`); a node may push only to the services it's building, and tag only those builds; nothing deletes through it.
+  - **Builds:** the agent pushes what it builds, then reports it by its digest there (`127.0.0.1:19500/tramline/<service>@sha256:…`), so the image that runs is exactly the one built and scanned. A push that fails twice more leaves the image on its node, as before, and says so in the build log.
+  - **Placement:** a deployment whose image is in the registry can run on any node whose agent knows the registry, while its host is online: moving it (a drain, a pin, a node going away) no longer builds it again, and its replicas spread like a registry image's. Nodes with older agents still build again.
+  - **Clean-up:** once a day, while nothing builds, the registry keeps the images of deployments still going and of each service's 50 newest deployments in each environment (what the deployments list offers to roll back to). The agent holds pushes off at the gate, untags the rest on disk, runs Distribution's garbage collection (without `--delete-untagged`, which would take the manifests an index names), and restarts the registry so it forgets the blobs that went. Builders remove every name an old image of theirs goes by, so it really goes.
+  - **Older agents and single nodes:** nothing changes for them. The registry comes with an agent that knows it (`registry` among its features) and a second node in the mesh.
+- **Build machines ✅** (unit-tested; not yet run on real machines): a node, or a pool, says what it does with builds from source (node Settings → **Builds**, or `builds` in the API):
+  - **`any`** (the default): it builds its own services, as before.
+  - **`only`, a build machine:** it takes every build and runs nothing else. A build there is pushed to the registry (it fails if the push does), goes back to the queue, and is placed like any deployment; the deployments list says which node built it. One build at a time on each, with the memory it has (#124). While build machines are online and the registry is up, builds wait for them ("Waiting for a build machine: … is building") rather than building where they'll run. Services already on a node that becomes one stay until they next deploy.
+  - **`never`:** its services are built on another node with room and pulled, so a small machine never runs a build next to them. The same happens to a node that builds but hasn't the memory left for one: the build goes next door instead of waiting. Without the registry, `never` waits for a node that builds.
+  - **Pools of build machines** grow for builds waiting for one (any size fits a build, which is sized to its machine) and shrink once idle, like any pool; other pools don't grow for those. A pool's machines follow its setting, which `PATCH /node-pools/:id` changes. A pool of build machines starts only once the registry is up, so on a one-node install keep its minimum at 1.
+  - **Not yet:** scans of registry images still run where the service will; builds of an image that's only on its node (from before the registry) still rebuild where they run.
 
 **Exit (7):** add a GCP/Azure account → deploy a service with no capacity available → a VM is provisioned, the service runs on it, and removing the pool cleans up the VM. A service asking for one GPU lands on a Lambda (or other GPU) node and sees the GPU with `nvidia-smi`.
 

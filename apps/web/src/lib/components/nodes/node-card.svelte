@@ -14,6 +14,11 @@
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import type { NodeSummary, PublicAccess, UpdateNode } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
+	import MachineRestart, {
+		machineBadge,
+		restartMachine,
+		restarting
+	} from './machine-restart.svelte';
 	import SshFailures from './ssh-failures.svelte';
 
 	let {
@@ -151,6 +156,9 @@
 			<span class={cn('size-2 rounded-full', STATUS_DOT[node.status])}></span>
 			{node.status}
 		</span>
+		{#if restarting(node)}
+			<Badge variant="secondary" data-testid="node-restarting">{machineBadge(node)}</Badge>
+		{/if}
 		{#if node.reclaimedAt}
 			<Badge variant="secondary" data-testid="node-reclaimed">Taken back</Badge>
 		{:else if node.draining}
@@ -184,6 +192,9 @@
 		{#if node.lastSeenAt && node.status !== 'online'}· last seen {timeAgo(node.lastSeenAt)}{/if}
 	</div>
 	{#if node.error}<p class="mt-1 text-xs text-red-400">{node.error}</p>{/if}
+	{#if node.machineAction || (canManage && node.restart === 'managed' && node.status === 'offline')}
+		<div class="mt-2"><MachineRestart {node} {canManage} {onupdated} /></div>
+	{/if}
 	{#if node.reclaimedAt}
 		<p class="mt-1 text-xs text-muted-foreground">
 			{node.account?.name ?? 'Its provider'} took this spot machine back {timeAgo(
@@ -289,6 +300,14 @@
 			{#if node.agent.version && node.status !== 'offline' && (node.agent.canUpdate || node.name !== 'local')}
 				<Button size="sm" variant="outline" disabled={updating} onclick={updateAgent}
 					>Update agent</Button
+				>
+			{/if}
+			{#if node.restart === 'managed' && node.status !== 'offline'}
+				<Button
+					size="sm"
+					variant="outline"
+					disabled={restarting(node)}
+					onclick={() => restartMachine(node, onupdated)}>Restart</Button
 				>
 			{/if}
 			{#if node.name !== 'local'}

@@ -108,6 +108,23 @@ export const AdapterOffer = z.object({
 });
 export type AdapterOffer = z.infer<typeof AdapterOffer>;
 
+/** Moves a node's machine to another of its region's sizes. */
+export const ResizeNode = z.object({ offer: z.string().trim().min(1).max(128) }).strict();
+export type ResizeNode = z.infer<typeof ResizeNode>;
+
+/** The sizes a node's machine could move to, each with why not when it can't. */
+export const NodeSizes = z.object({
+	/** Its size now, when its provider still offers it. */
+	current: AdapterOffer.nullable(),
+	sizes: z.array(AdapterOffer.extend({ refused: z.string().nullable() })),
+	/** The machine is stopped while its size changes, and may come back with a new public IP. */
+	addressMayChange: z.boolean(),
+	/** A bigger disk comes with a bigger size, for good: the machine can't move back down. */
+	growsDisk: z.boolean(),
+	shrink: z.boolean()
+});
+export type NodeSizes = z.infer<typeof NodeSizes>;
+
 export const ProvisionNode = z
 	.object({
 		account: EntityId,

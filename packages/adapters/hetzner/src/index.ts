@@ -96,6 +96,9 @@ interface Server {
 	status: string;
 	labels?: Labels;
 	location?: { name: string };
+	server_type?: { name: string; architecture?: string; disk?: number };
+	/** GB; it stays when the type changes without upgrade_disk. */
+	primary_disk_size?: number;
 	public_net?: {
 		ipv4?: { id?: number; ip: string } | null;
 		firewalls?: { id: number; status?: string }[];
@@ -183,6 +186,9 @@ function serverId(id: string) {
 
 const sameRule = (a: Rule, b: Rule) =>
 	a.direction === b.direction && a.protocol === b.protocol && (a.port ?? null) === (b.port ?? null);
+
+/** How long a server may take to shut down before a resize cuts its power. */
+const SHUTDOWN_MS = 2 * 60_000;
 
 export function hetznerAdapter(options: ClientOptions = {}) {
 	const client = (creds: HetznerCredentials) => new HetznerClient(creds.token, options);
@@ -306,7 +312,11 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true,
+			// the disk stays as it is, so the server can move back to a smaller type;
+			// its primary IP stays with it
+			resize: { shrink: true, growsDisk: false, addressMayChange: false }
 		},
 
 		storage: hetznerStorage<HetznerCredentials>({
@@ -515,6 +525,85 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 				if (error instanceof HetznerError && error.status === 404) return;
 				throw error;
 			}
+		},
+
+		// a reset is a hard one, like the reset button; a server that's off is powered on
+		// https://docs.hetzner.cloud/reference/cloud#server-actions-reset-a-server
+		async restart(creds, id) {
+			const api = client(creds);
+			const server = await find(api, id);
+			if (!server) throw new AdapterError(`There is no server ${id}`);
+			if (!ours(server.labels, 'node')) {
+				throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const command = server.status === 'off' ? 'poweron' : 'reset';
+			const result = await api.call<{ action?: Action }>(
+				'POST',
+				`servers/${server.id}/actions/${command}`
+			);
+			await api.wait(result?.action);
+		},
+
+		// shut down, change the type keeping the disk, power on
+		// https://docs.hetzner.cloud/reference/cloud#server-actions-change-the-type-of-a-server
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const server = await find(api, id);
+			if (!server) throw new AdapterError(`There is no server ${id}`);
+			if (!ours(server.labels, 'node')) {
+				throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const typeNamed = async (name: string) =>
+				(
+					await api.get<{ server_types: ServerType[] }>(`server_types?name=${query(name)}`)
+				).server_types.find((t) => t.name === name);
+			// checked before the server is stopped
+			const type = await typeNamed(offer);
+			const location = server.location?.name;
+			const there = type?.locations?.find((l) => l.name === location);
+			if (!type || (type.locations && (!there || there.deprecation || there.available === false))) {
+				throw new AdapterError(`There is no size ${offer} in ${location}`);
+			}
+			const current = server.server_type?.name;
+			if (current === offer) return;
+			const now = current ? await typeNamed(current) : undefined;
+			if (now && now.architecture !== type.architecture) {
+				throw new AdapterError(
+					`${offer} is ${type.architecture} and ${server.name} is ${now.architecture}, so its disk won't boot on it`
+				);
+			}
+			const disk = server.primary_disk_size ?? now?.disk ?? 0;
+			if (type.disk < disk) {
+				throw new AdapterError(
+					`${offer}'s ${type.disk} GB disk can't hold ${server.name}'s ${disk} GB one`
+				);
+			}
+			const act = async (command: string, body?: unknown) =>
+				api.wait(
+					(
+						await api.call<{ action?: Action }>(
+							'POST',
+							`servers/${server.id}/actions/${command}`,
+							body
+						)
+					)?.action
+				);
+			if (server.status !== 'off') {
+				// the OS is asked to shut down first, so databases stop cleanly; past
+				// two minutes the power is cut
+				// https://docs.hetzner.cloud/reference/cloud#server-actions-shutdown-a-server
+				await act('shutdown');
+				const deadline = Date.now() + SHUTDOWN_MS;
+				while ((await find(api, id))?.status !== 'off') {
+					if (Date.now() > deadline) {
+						await act('poweroff');
+						break;
+					}
+					await new Promise((r) => setTimeout(r, options.pollMs ?? 2_000));
+				}
+			}
+			await act('change_type', { server_type: offer, upgrade_disk: false });
+			await act('poweron');
 		},
 
 		async setEdge(creds, id, open) {

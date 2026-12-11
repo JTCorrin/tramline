@@ -92,6 +92,24 @@ export interface NodeSpec {
 	spot?: boolean;
 }
 
+/** What changing a machine's size does, on this provider. */
+export interface ResizeCapability {
+	/** It can move to a smaller size as well as a bigger one. */
+	shrink: boolean;
+	/**
+	 * A size with a bigger disk grows the machine's disk too, for good: it
+	 * can't move back to a size with a smaller disk afterwards. False when the
+	 * disk stays as it is, whatever the size.
+	 */
+	growsDisk: boolean;
+	/**
+	 * The machine is stopped and started, which may give it a new public
+	 * address (one that isn't reserved, say). Tramline points the mesh at the
+	 * new one when the agent says hello; the person may have DNS to change.
+	 */
+	addressMayChange: boolean;
+}
+
 export interface AdapterCapabilities {
 	/** `createNode` makes spot machines when `spec.spot` is set, and offers carry spot prices. */
 	spot: boolean;
@@ -116,6 +134,18 @@ export interface AdapterCapabilities {
 	 * the person then grows it with their provider.
 	 */
 	diskResize?: boolean;
+	/**
+	 * `restart` restarts a machine from Tramline, e.g. one that stopped
+	 * answering because it ran out of memory. Missing means it can't; the
+	 * person then restarts it with their provider.
+	 */
+	restart?: boolean;
+	/**
+	 * `resize` moves a machine to another of its region's sizes from Tramline.
+	 * Missing means it can't; the person then adds a node of the size they
+	 * want and moves its services there.
+	 */
+	resize?: ResizeCapability;
 	/**
 	 * How its spot machines hear they're about to be taken back, from their
 	 * metadata service, so the agent can watch for it and the work can move
@@ -226,6 +256,23 @@ export interface ComputeAdapter<Creds = unknown> {
 	 * `capabilities.diskResize` is true.
 	 */
 	resizeDisk?(creds: Creds, id: string, sizeGb: number): Promise<void>;
+	/**
+	 * Restarts the machine, the way pressing its reset button would: it
+	 * doesn't wait for a hung OS to shut down. Resolves once the provider has
+	 * the restart under way, not once the machine is back. Required when
+	 * `capabilities.restart` is true.
+	 */
+	restart?(creds: Creds, id: string): Promise<void>;
+	/**
+	 * Moves a machine Tramline created to another size (`offer`, an offer ID
+	 * in its region): stops it when the provider needs that, changes its size
+	 * and starts it again. Its disk and data stay, as does its address unless
+	 * `capabilities.resize.addressMayChange`. Throws, before stopping
+	 * anything, when the size can't be had (unknown, too small for its disk,
+	 * smaller when `shrink` is false). Resolves once the provider is starting
+	 * it at the new size.
+	 */
+	resize?(creds: Creds, id: string, offer: string): Promise<void>;
 	/** Buckets on the provider's object storage, when it has some and the adapter supports them. */
 	storage?: StorageCapability<Creds>;
 }

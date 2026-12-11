@@ -9,6 +9,17 @@ import { EntityId } from './ids';
  * has run nothing for `idleMinutes` is destroyed (down to its minimum).
  */
 
+/**
+ * What a node does with builds from source: `any` builds and runs services;
+ * `only` is a build machine, which builds for every node and runs nothing
+ * else (its images reach the others through the install's image registry);
+ * `never` runs services and leaves building to the others, for a machine too
+ * small to build next to what it runs.
+ */
+export const NODE_BUILDS = ['any', 'only', 'never'] as const;
+export const NodeBuilds = z.enum(NODE_BUILDS);
+export type NodeBuilds = z.infer<typeof NodeBuilds>;
+
 /** Sizes one pool can grow with. */
 export const MAX_POOL_SIZES = 5;
 
@@ -65,6 +76,8 @@ export const NodePool = z.object({
 	 * and one the provider takes back is replaced.
 	 */
 	spot: z.boolean(),
+	/** What its machines do with builds; a pool of build machines (`only`) grows for waiting builds. */
+	builds: NodeBuilds,
 	/** The environment it serves, or null for every environment. */
 	environment: z.object({ id: z.string(), name: z.string(), project: z.string() }).nullable(),
 	/** It was for an environment that has since been deleted; it only shrinks. */
@@ -112,7 +125,8 @@ export const CreateNodePool = z
 		maxNodes: limits.maxNodes.default(3),
 		idleMinutes: limits.idleMinutes.default(15),
 		monthlyCap: limits.monthlyCap.default(null),
-		spot: z.boolean().default(false)
+		spot: z.boolean().default(false),
+		builds: NodeBuilds.default('any')
 	})
 	.strict()
 	.refine((p) => p.minNodes <= p.maxNodes, {
@@ -129,7 +143,9 @@ export const UpdateNodePool = z
 	.object({
 		...limits,
 		/** Replaces the sizes it grows with. Machines it already has keep theirs. */
-		offers: z.array(OFFER_ID).min(1).max(MAX_POOL_SIZES)
+		offers: z.array(OFFER_ID).min(1).max(MAX_POOL_SIZES),
+		/** What its machines do with builds, the ones it has included. */
+		builds: NodeBuilds
 	})
 	.partial()
 	.strict()

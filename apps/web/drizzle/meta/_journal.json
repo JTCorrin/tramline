@@ -344,6 +344,34 @@
       "when": 1796850940101,
       "tag": "0048_buckets",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1796934792921,
+      "tag": "0049_mesh_endpoint_follows_address",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1796935200423,
+      "tag": "0050_machine_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796980942672,
+      "tag": "0051_image_registry",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1796981347603,
+      "tag": "0052_build_machines",
+      "breakpoints": true
     }
   ]
 }

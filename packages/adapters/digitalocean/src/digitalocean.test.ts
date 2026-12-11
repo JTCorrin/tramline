@@ -67,6 +67,8 @@ let keys: Map<number, FakeKey>;
 let tags: Set<string>;
 let actions: Map<number, { polls: number; errored: boolean; done?: () => void }>;
 let requests: string[];
+/** Droplet actions asked for: `<id> <type>`. */
+let dropletActions: string[];
 let readOnly: boolean;
 let failing: Set<string>;
 let unavailable: Set<string>;
@@ -139,6 +141,7 @@ function reset() {
 	tags = new Set(['env:prod']);
 	actions = new Map();
 	requests = [];
+	dropletActions = [];
 	readOnly = false;
 	failing = new Set();
 	unavailable = new Set();
@@ -335,6 +338,25 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				}
 			},
 			202
+		);
+	}
+	if ((m = path.match(/^droplets\/(\d+)\/actions$/)) && method === 'POST') {
+		const droplet = droplets.get(Number(m[1]));
+		if (!droplet)
+			return apiError(404, 'not_found', 'The resource you were accessing could not be found.');
+		if (body.type === 'resize') {
+			if (droplet.status !== 'off') {
+				return apiError(422, 'unprocessable_entity', 'Droplet must be powered off');
+			}
+			expect(body.disk).toBe(false);
+			dropletActions.push(`${droplet.id} resize ${body.size}`);
+			return json({ action: action('resize', () => (droplet.size_slug = body.size)) }, 201);
+		}
+		dropletActions.push(`${droplet.id} ${body.type}`);
+		const off = body.type === 'shutdown' || body.type === 'power_off';
+		return json(
+			{ action: action(body.type, () => (droplet.status = off ? 'off' : 'active')) },
+			201
 		);
 	}
 	if ((m = path.match(/^droplets\/(\d+)$/))) {
@@ -640,6 +662,44 @@ describe('DigitalOcean adapter', () => {
 		await adapter.destroyNode(creds(), first.id);
 		expect(await adapter.getNode(creds(), first.id)).toBeNull();
 		await adapter.destroyNode(creds(), first.id);
+	});
+
+	it('resizes the CPU and memory of a Droplet it tagged, keeping its disk', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const droplet = droplets.get(Number(node.id))!;
+		Object.assign(droplet, { status: 'active', disk: 25 });
+		await adapter.resize!(creds(), node.id, 's-2vcpu-4gb');
+		expect(dropletActions).toEqual([
+			`${node.id} shutdown`,
+			`${node.id} resize s-2vcpu-4gb`,
+			`${node.id} power_on`
+		]);
+		expect(droplet.size_slug).toBe('s-2vcpu-4gb');
+		expect(droplet.status).toBe('active');
+
+		// nothing is stopped for a size that isn't there or can't hold the disk
+		dropletActions = [];
+		await expect(adapter.resize!(creds(), node.id, 's-99')).rejects.toThrow(/no size s-99/);
+		await expect(adapter.resize!(creds(), node.id, 's-1vcpu-512mb-10gb')).rejects.toThrow(
+			/can't hold/
+		);
+		await expect(adapter.resize!(creds(), '1', 's-2vcpu-4gb')).rejects.toThrow(/left alone/);
+		expect(dropletActions).toEqual([]);
+	});
+
+	it('power cycles Droplets it tagged, and powers on one that is off', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), node.id);
+		droplets.get(Number(node.id))!.status = 'off';
+		await adapter.restart!(creds(), node.id);
+		expect(dropletActions).toEqual([`${node.id} power_cycle`, `${node.id} power_on`]);
+		expect(droplets.get(Number(node.id))!.status).toBe('active');
+
+		await expect(adapter.restart!(creds(), '1')).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.restart!(creds(), '999999')).rejects.toThrow(/There is no Droplet/);
+		expect(dropletActions).toHaveLength(2);
 	});
 
 	it('opens TCP 80 and 443 to an edge Droplet only, through its own firewall', async () => {

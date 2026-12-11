@@ -6,7 +6,16 @@ import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from
 import { mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
 import { ONLINE_WINDOW_MS } from '../registry';
 import { volumeFor } from '../volumes';
+import {
+	buildFloorMb,
+	buildMemoryMb,
+	isBuild,
+	reservedByServices,
+	roomToBuild
+} from '../build-memory';
 import { credentialsWaiting } from '../../domain/buckets/lifecycle';
+import { buildsOf, needsBuild, WAITING_FOR_BUILD_MACHINE, type PoolInfo } from '../builders';
+import { knowsRegistry, registryImage } from '../image-registry';
 
 export type DeploymentRow = typeof deployment.$inferSelect;
 export type ContainerRow = typeof container.$inferSelect;
@@ -17,12 +26,24 @@ export type Status = DeploymentRow['status'];
 export interface Transition {
 	status?: Status;
 	message: string | null;
-	nodeId?: string;
+	/** null takes it off its node, back to the queue. */
+	nodeId?: string | null;
 	/** Where each replica runs, when they are spread; null puts them all on `nodeId`. */
 	replicaNodes?: string[] | null;
 	startedAt?: Date;
 	/** Other columns to update, e.g. the built image. */
-	set?: Partial<Pick<DeploymentRow, 'image' | 'resolvedImage' | 'commit' | 'scan' | 'replicaGpus'>>;
+	set?: Partial<
+		Pick<
+			DeploymentRow,
+			| 'image'
+			| 'resolvedImage'
+			| 'commit'
+			| 'scan'
+			| 'replicaGpus'
+			| 'buildNode'
+			| 'placeAfterBuild'
+		>
+	>;
 	/** Written to the deployment's log. */
 	log?: string;
 }
@@ -32,12 +53,18 @@ export interface Cluster {
 	all: NodeRow[];
 	/** Deployments already placed (live, or scheduled earlier in this pass). */
 	placed: DeploymentRow[];
-	/** Node pools, for the environment each one's machines are kept for. */
-	pools?: Map<string, { forEnvironment: boolean; environmentId: string | null }>;
+	/** Node pools, for the environment each one's machines are kept for and what they do with builds. */
+	pools?: Map<string, PoolInfo>;
+	/** The node hosting the image registry, while it's online: images there can be pulled anywhere. */
+	registry?: string | null;
 }
 
 /** A pool's machines take only its environment's work; a pool's whose environment was deleted take none. */
-export function servesEnvironment(n: NodeRow, environmentId: string, pools: Cluster['pools']) {
+export function servesEnvironment(
+	n: Pick<NodeRow, 'poolId'>,
+	environmentId: string,
+	pools: Cluster['pools']
+) {
 	const pool = n.poolId ? pools?.get(n.poolId) : undefined;
 	return !pool?.forEnvironment || pool.environmentId === environmentId;
 }
@@ -52,13 +79,22 @@ export function servesEnvironment(n: NodeRow, environmentId: string, pools: Clus
  * needs room for its CPU and memory requests (a memory limit counts as the
  * request when there is none).
  *
+ * Builds: a fresh build goes to a build machine (`builds: only`) when there
+ * are any, and the image registry is up for its image to reach the node it
+ * runs on; it's placed once built. Otherwise it builds where it will run,
+ * on a node that builds (not `never`) with memory left for a build, or, when
+ * none of the nodes it could run on can, on another node that can, and is
+ * placed afterwards in the same way.
+ *
  * Replicas of a registry image spread over as many nodes as there are,
- * fewest replicas first. Otherwise, preferences: the node that built the
- * image (others don't have it), a node already running the same environment
- * (which saves a hop over the mesh), and the least loaded by its requests.
+ * fewest replicas first, and so do a built image's once it's in the install's
+ * image registry. Otherwise, preferences: the node that built the image
+ * (others don't have it, unless it's in the registry), a node already running
+ * the same environment (which saves a hop over the mesh), and the least
+ * loaded by its requests.
  */
 export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: number): Transition {
-	const { online, all, placed, pools } = cluster;
+	const { online, all, placed, pools, registry } = cluster;
 	const named = (id: string) => all.find((n) => n.id === id)?.name ?? 'the node';
 
 	// a service with a volume runs where its data is
@@ -101,9 +137,31 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			return { message: `Waiting for ${named(pin)}, which this service is pinned to` };
 		}
 	} else {
+		// build machines run nothing but builds
 		candidates = online.filter(
-			(n) => !n.cordoned && servesEnvironment(n, dep.environmentId, pools) && (!n.spot || spotOk)
+			(n) =>
+				!n.cordoned &&
+				servesEnvironment(n, dep.environmentId, pools) &&
+				(!n.spot || spotOk) &&
+				buildsOf(n, pools) !== 'only'
 		);
+	}
+
+	// built on another node to be placed now: only where its image can be pulled from the registry
+	const pullable = !!registry && !!registryImage(dep.image);
+	const canPull = (n: NodeRow) => pullable && knowsRegistry(n);
+	if (dep.placeAfterBuild && dep.image && candidates.length) {
+		if (!pullable) {
+			return { message: 'Waiting for the image registry, which holds the image it built' };
+		}
+		const capable = candidates.filter(canPull);
+		if (!capable.length) {
+			const names = candidates.map((n) => n.name).join(', ');
+			return {
+				message: `Waiting for a node whose agent can pull from the image registry: update the agent on ${names}`
+			};
+		}
+		candidates = capable;
 	}
 
 	// config files: an agent from before them would start the container without its files
@@ -165,30 +223,50 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			(n) => n.error && n.lastSeenAt && now - n.lastSeenAt.getTime() < ONLINE_WINDOW_MS
 		);
 		if (broken) return { message: `Waiting for a node: ${broken.name} reports "${broken.error}"` };
+		const runners = online.filter((n) => buildsOf(n, pools) !== 'only');
 		return {
 			message: !online.length
 				? 'Waiting for a node to come online'
-				: online.some((n) => !n.cordoned && !n.spot)
-					? 'Waiting for a node: the online ones are kept for other environments'
-					: online.some((n) => !n.cordoned)
-						? "Waiting for a node: the online ones are spot machines, which this service doesn't allow (Settings → Deploy)"
-						: 'Waiting for a node: every online node is cordoned'
+				: !runners.length
+					? 'Waiting for a node: the online ones are build machines, which run nothing else'
+					: runners.some((n) => !n.cordoned && !n.spot)
+						? 'Waiting for a node: the online ones are kept for other environments'
+						: runners.some((n) => !n.cordoned)
+							? "Waiting for a node: the online ones are spot machines, which this service doesn't allow (Settings → Deploy)"
+							: 'Waiting for a node: every online node is cordoned'
 		};
 	}
 
 	const others = placed.filter((d) => d.id !== dep.id);
-	const reserved = new Map(
-		candidates.map((n) => [
-			n.id,
-			others.reduce(
+	// a build going on a node holds the memory it was given there, on top of what services reserve
+	const buildsOn = (n: NodeRow) => others.filter((d) => isBuild(d) && d.nodeId === n.id);
+	// what's reserved on a node: any node, as a build may go to one it won't run on
+	const usage = new Map<string, { memoryMb: number; cpus: number }>();
+	const reserved = (n: NodeRow) => {
+		const known = usage.get(n.id);
+		if (known) return known;
+		const services = reservedByServices(others, n.id);
+		const builds = buildsOn(n);
+		// what a build's service will need once it's built, unless it's placed elsewhere then
+		const pending = builds
+			.filter((d) => !d.placeAfterBuild)
+			.reduce(
 				(sum, d) => {
 					const r = reservedOn(d, n.id);
 					return { memoryMb: sum.memoryMb + r.memoryMb, cpus: sum.cpus + r.cpus };
 				},
 				{ memoryMb: 0, cpus: 0 }
-			)
-		])
-	);
+			);
+		// the agent builds one at a time, so one build's memory is held at once
+		const building =
+			builds.length && n.info?.memoryMb ? buildMemoryMb(n.info.memoryMb, services.memoryMb) : 0;
+		const total = {
+			memoryMb: services.memoryMb + pending.memoryMb + building,
+			cpus: services.cpus + pending.cpus
+		};
+		usage.set(n.id, total);
+		return total;
+	};
 	const one = replicaRequest(dep.config);
 	const cron = Boolean(dep.config.deploy.cronSchedule);
 	const replicas = cron ? 1 : dep.config.deploy.replicas;
@@ -218,25 +296,33 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 	);
 	// nodes that haven't reported their size yet are given the benefit of the doubt
 	const room = (n: NodeRow, count: number) => {
-		const used = reserved.get(n.id)!;
+		const used = reserved(n);
 		const memory =
 			!one.memoryMb || !n.info?.memoryMb || n.info.memoryMb - used.memoryMb >= one.memoryMb * count;
 		const cpu = !one.cpus || !n.info?.cpus || n.info.cpus - used.cpus >= one.cpus * count - 1e-9;
 		const gpu = !gpus || free.get(n.id)!.length >= gpus.count * count;
 		return memory && cpu && gpu;
 	};
+	// a built image lives on the node that built it; anywhere else builds it again, unless
+	// it's in the registry, where any node whose agent knows the registry pulls it
+	const builtOn =
+		dep.config.source?.type === 'repo' && dep.image ? builder(db, dep.image) : undefined;
+	const buildsHere = (n: NodeRow) =>
+		dep.config.source?.type === 'repo' && (!dep.image || (n.id !== builtOn && !canPull(n)));
+	// a build needs a node that builds, with memory left over, or it could take the node down with it
+	const buildRoom = (n: NodeRow) =>
+		!buildsHere(n) ||
+		(buildsOf(n, pools) !== 'never' &&
+			(!n.info?.memoryMb || roomToBuild(n.info.memoryMb, reserved(n).memoryMb)));
 	// work that needs no GPU keeps off GPU nodes while others have room, so they stay free for it
 	const gpuNode = (n: NodeRow) => Number(!gpus && nodeGpus(n).length > 0);
 	// work that allows spot goes to spot machines first: they cost less, and keep others free
 	const onDemand = (n: NodeRow) => Number(spotOk && !n.spot);
 
-	// a built image lives on the node that built it; anywhere else builds it again
-	const builtOn =
-		dep.config.source?.type === 'repo' && dep.image ? builder(db, dep.image) : undefined;
 	const sameEnvironment = (n: NodeRow) =>
 		others.filter((d) => nodesOf(d).includes(n.id) && d.environmentId === dep.environmentId).length;
 	const load = (n: NodeRow, extra = 0) => {
-		const used = reserved.get(n.id)!;
+		const used = reserved(n);
 		const memory = n.info?.memoryMb ? (used.memoryMb + one.memoryMb * extra) / n.info.memoryMb : 0;
 		const cpu = n.info?.cpus ? (used.cpus + one.cpus * extra) / n.info.cpus : 0;
 		return n.info?.memoryMb || n.info?.cpus
@@ -244,16 +330,75 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			: others.filter((d) => nodesOf(d).includes(n.id)).length;
 	};
 
-	// Replicas of a registry image spread across nodes, since every node can pull it. A
-	// built image is only on the node that built it, and data or a pin holds a service to one node.
-	const spread = replicas > 1 && !home && !pin && dep.config.source?.type === 'image';
+	// Building away from where it runs: on a node that pushes to the registry, then placed
+	// once the image is there. One build at a time on a node, with memory left for it.
+	const elsewhere = !!registry && needsBuild(dep);
+	const canBuildFor = (n: NodeRow) =>
+		!n.cordoned &&
+		knowsRegistry(n) &&
+		!!n.meshAddress &&
+		servesEnvironment(n, dep.environmentId, pools);
+	const pickBuilder = (nodes: NodeRow[]) =>
+		nodes
+			.filter(
+				(n) =>
+					!buildsOn(n).length &&
+					(!n.info?.memoryMb || roomToBuild(n.info.memoryMb, reserved(n).memoryMb))
+			)
+			.map((n, order) => ({ n, order }))
+			.sort((a, b) => load(a.n) - load(b.n) || a.order - b.order)[0]?.n;
+	const buildOn = (n: NodeRow, what: string): Transition => ({
+		status: 'building',
+		nodeId: n.id,
+		replicaNodes: null,
+		startedAt: new Date(now),
+		message: 'Waiting for the builder',
+		log: `Building on ${what} ${n.name}; it's placed once its image is in the registry`,
+		set: { buildNode: n.name, placeAfterBuild: true }
+	});
+	// build machines take every build while there are any, or a pool of them can add one
+	const machines = elsewhere
+		? online.filter((n) => buildsOf(n, pools) === 'only' && canBuildFor(n))
+		: [];
+	const machinePools = elsewhere
+		? [...(pools?.entries() ?? [])].filter(
+				([id, p]) =>
+					p.builds === 'only' &&
+					!p.removing &&
+					p.maxNodes > 0 &&
+					servesEnvironment({ poolId: id }, dep.environmentId, pools)
+			)
+		: [];
+	if (machines.length || machinePools.length) {
+		const chosen = pickBuilder(machines);
+		if (chosen) return buildOn(chosen, 'build machine');
+		const busy = machines.find((n) => buildsOn(n).length);
+		return {
+			message: busy
+				? `${WAITING_FOR_BUILD_MACHINE}: ${busy.name} is building`
+				: machines.length
+					? `${WAITING_FOR_BUILD_MACHINE} with memory free`
+					: `${WAITING_FOR_BUILD_MACHINE} from pool ${machinePools.map(([, p]) => p.name).join(', ')}`
+		};
+	}
+
+	// Replicas of a registry image spread across nodes, since every node can pull it, and so
+	// do a built image's once it's in the install's registry. Otherwise a built image is only
+	// on the node that built it, and data or a pin holds a service to one node.
+	const spreadable =
+		dep.config.source?.type === 'image'
+			? candidates
+			: pullable
+				? candidates.filter((n) => canPull(n) || n.id === builtOn)
+				: [];
+	const spread = replicas > 1 && !home && !pin && spreadable.length > 0;
 	let target: NodeRow;
 	let replicaNodes: string[] | null = null;
 	if (spread) {
 		const count = new Map<string, number>();
 		const chosen: NodeRow[] = [];
 		for (let r = 0; r < replicas; r++) {
-			const fits = candidates.filter((n) => room(n, (count.get(n.id) ?? 0) + 1));
+			const fits = spreadable.filter((n) => room(n, (count.get(n.id) ?? 0) + 1));
 			if (!fits.length) return { message: waitingFor(one, replicas, gpus) };
 			const best = fits
 				.map((n, order) => ({ n, order }))
@@ -272,8 +417,22 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		target = chosen[0]!;
 		replicaNodes = count.size > 1 ? chosen.map((n) => n.id) : null;
 	} else {
-		const fits = candidates.filter((n) => room(n, replicas));
-		if (!fits.length) return { message: waitingFor(one, replicas, gpus) };
+		const roomy = candidates.filter((n) => room(n, replicas));
+		const fits = roomy.filter(buildRoom);
+		if (!fits.length) {
+			// none of the nodes it could run on can build it: another node that can, if it can run after
+			if (elsewhere && roomy.some(knowsRegistry)) {
+				const chosen = pickBuilder(
+					online.filter((n) => buildsOf(n, pools) === 'any' && canBuildFor(n))
+				);
+				if (chosen) return buildOn(chosen, 'node');
+			}
+			return {
+				message: roomy.length
+					? waitingToBuild(roomy, buildsOn, pools)
+					: waitingFor(one, replicas, gpus)
+			};
+		}
 		target = fits
 			.map((n, order) => ({ n, order }))
 			.sort(
@@ -299,7 +458,7 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		}
 	}
 	const gpuSet = gpus ? { replicaGpus } : {};
-	const rebuild = Boolean(builtOn !== undefined && target.id !== builtOn);
+	const rebuild = Boolean(builtOn !== undefined && target.id !== builtOn && !canPull(target));
 	const image = rebuild ? null : dep.image;
 
 	if (dep.config.source?.type === 'image' && !image && scanMode(dep) !== 'off') {
@@ -323,7 +482,7 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			log: rebuild
 				? `Building on node ${target.name} (the image is on another node)`
 				: `Building on node ${target.name}`,
-			set: { ...gpuSet, ...(rebuild ? { image: null } : {}) }
+			set: { ...gpuSet, buildNode: target.name, ...(rebuild ? { image: null } : {}) }
 		};
 	}
 	return {
@@ -335,6 +494,27 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		log: `Scheduled on ${where}${replicaGpus ? ` with GPU ${replicaGpus.map((g) => g.join(', ')).join('; ')}` : ''}`,
 		set: gpuSet
 	};
+}
+
+/** Why a build can't be placed yet: the nodes with room for the service have none left to build it. */
+function waitingToBuild(
+	all: NodeRow[],
+	buildsOn: (n: NodeRow) => DeploymentRow[],
+	pools: Cluster['pools']
+) {
+	const nodes = all.filter((n) => buildsOf(n, pools) !== 'never');
+	if (!nodes.length) {
+		const names = all.map((n) => n.name).join(', ');
+		return `Waiting for a node that builds: ${names} ${all.length === 1 ? 'leaves' : 'leave'} building to other nodes (Settings → Builds)`;
+	}
+	const busy = nodes.find((n) => buildsOn(n).length);
+	if (busy) {
+		return `Waiting for the build on ${busy.name} to finish: there isn't memory there for another`;
+	}
+	const need = Math.min(
+		...nodes.map((n) => (n.info?.memoryMb ? buildFloorMb(n.info.memoryMb) : Infinity))
+	);
+	return `Waiting for a node with ${need} MB of memory free to build this service`;
 }
 
 /** Why a deployment can't be placed yet: no node has room for its requests. */

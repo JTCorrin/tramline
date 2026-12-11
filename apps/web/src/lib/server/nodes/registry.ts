@@ -156,23 +156,50 @@ export function authenticate(db: DbOrTx, token: string | null) {
 export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 	const row = db.select().from(node).where(eq(node.id, nodeId)).get();
 	const mesh = hello.mesh;
+	// the agent connecting again after its provider restarted the machine means it's back
+	const action = row?.machineAction;
+	const back =
+		action?.state === 'waiting' && action.sentAt && Date.parse(action.sentAt) <= Date.now();
 	db.update(node)
 		.set({
 			info: hello,
 			error: hello.docker ? null : (hello.dockerError ?? 'Docker is unavailable'),
 			lastSeenAt: new Date(),
+			...(back ? { machineAction: null } : {}),
 			...(mesh
 				? {
 						meshPublicKey: mesh.publicKey,
 						meshAddress: row?.meshAddress ?? nextMeshAddress(db),
-						// an address the agent was configured with wins; otherwise keep what an admin set
-						meshEndpoint: mesh.endpoint ?? row?.meshEndpoint ?? null
+						meshEndpoint: meshEndpointFor(row, mesh.endpoint ?? null)
 					}
 				: {})
 		})
 		.where(eq(node.id, nodeId))
 		.run();
 	notifyNodes();
+}
+
+const IPV4_ENDPOINT = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/;
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * Where other nodes reach this one, given the endpoint its agent was
+ * configured with. One an admin set wins. Then the agent's, except that on
+ * a machine an adapter created, its address is the one the provider reports
+ * now: the agent's was found when the machine was set up, and a machine
+ * stopped and started can come back with another. Without either, what was
+ * there stays.
+ */
+export function meshEndpointFor(
+	row: Pick<NodeRow, 'meshEndpoint' | 'meshEndpointPinned' | 'publicAddress'> | undefined,
+	configured: string | null
+) {
+	if (row?.meshEndpointPinned) return row.meshEndpoint;
+	if (!configured) return row?.meshEndpoint ?? null;
+	const ip = configured.match(IPV4_ENDPOINT);
+	return ip && row?.publicAddress && IPV4.test(row.publicAddress)
+		? `${row.publicAddress}:${ip[2]}`
+		: configured;
 }
 
 /** The mesh's private range. Docker's default pools and the CGNAT range Tailscale uses are avoided. */

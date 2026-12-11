@@ -58,6 +58,8 @@ interface FakeFirewall {
 let linodes: Map<number, FakeLinode>;
 let firewalls: Map<number, FakeFirewall>;
 let requests: string[];
+/** Boots and reboots asked for: `<id> <action>`. */
+let powerCalls: string[];
 let readOnly: boolean;
 /** What the next create does wrong. */
 let createFault: null | 'server-error-after-create' | 'no-firewall' | 'no-ipv4' | 'linode-only';
@@ -163,6 +165,7 @@ function reset() {
 	linodes = new Map();
 	firewalls = new Map();
 	requests = [];
+	powerCalls = [];
 	readOnly = false;
 	createFault = null;
 	transferDown = false;
@@ -332,6 +335,28 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			url,
 			linode.firewalls.map((id) => firewallView(firewalls.get(id)!))
 		);
+	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/disks$/)) && method === 'GET') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		// one disk filling the type it was created as
+		const size = TYPES.find((t) => t.id === (linode.body?.type ?? linode.type))?.disk ?? 0;
+		return page(url, [{ id: 1, label: 'boot', size }]);
+	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/resize$/)) && method === 'POST') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		expect(body.allow_auto_disk_resize).toBe(false);
+		powerCalls.push(`${linode.id} resize ${body.type}`);
+		Object.assign(linode, { type: body.type, status: 'resizing' });
+		return json({});
+	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/(reboot|boot)$/)) && method === 'POST') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		powerCalls.push(`${linode.id} ${m[2]}`);
+		linode.status = 'rebooting';
+		return json({});
 	}
 	if ((m = path.match(/^linode\/instances\/(\d+)$/))) {
 		const linode = linodes.get(Number(m[1]));
@@ -614,6 +639,33 @@ describe('Linode adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		await adapter.destroyNode(creds(), node.id);
 		expect(await adapter.getNode(creds(), node.id)).toBeNull();
+	});
+
+	it('resizes Linodes it created, keeping their disks, to a type they fit', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.resize!(creds(), node.id, 'g6-standard-2');
+		expect(powerCalls).toEqual([`${node.id} resize g6-standard-2`]);
+		expect(linodes.get(Number(node.id))!.type).toBe('g6-standard-2');
+
+		powerCalls = [];
+		await expect(adapter.resize!(creds(), node.id, 'g6-huge')).rejects.toThrow(/no size g6-huge/);
+		const big = await adapter.createNode(creds(), spec({ name: 'big', offer: 'g6-standard-2' }));
+		await expect(adapter.resize!(creds(), big.id, 'g6-nanode-1')).rejects.toThrow(/can't hold/);
+		expect(powerCalls).toEqual([]);
+	});
+
+	it('reboots Linodes it created, and boots one that is offline', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const linode = linodes.get(Number(node.id))!;
+		linode.status = 'running';
+		await adapter.restart!(creds(), node.id);
+		linode.status = 'offline';
+		await adapter.restart!(creds(), node.id);
+		expect(powerCalls).toEqual([`${node.id} reboot`, `${node.id} boot`]);
+
+		await expect(adapter.restart!(creds(), '1')).rejects.toThrow(/wasn't created by Tramline/);
+		await expect(adapter.restart!(creds(), '999999')).rejects.toThrow(/There is no Linode/);
+		expect(powerCalls).toHaveLength(2);
 	});
 
 	it('reports a Linode’s status and address', async () => {
