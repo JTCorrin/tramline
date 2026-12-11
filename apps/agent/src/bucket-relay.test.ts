@@ -92,6 +92,25 @@ describe('one relayed request', () => {
 		});
 	});
 
+	it('gives up on a Garage that never answers', async () => {
+		const quiet = createServer(() => {
+			// never answers
+		});
+		await new Promise<void>((resolve) => quiet.listen(0, '127.0.0.1', resolve));
+		try {
+			const result = await relayRequest(
+				spec({ method: 'GET', port: (quiet.address() as AddressInfo).port }),
+				null,
+				undefined,
+				50
+			);
+			expect(result).toEqual({ ok: false, error: 'Garage did not answer in time' });
+		} finally {
+			quiet.closeAllConnections();
+			await new Promise<void>((resolve) => quiet.close(() => resolve()));
+		}
+	});
+
 	it("says when it can't reach Garage", async () => {
 		const closed = await relayRequest(spec({ port: 1 }), null);
 		expect(closed).toMatchObject({
@@ -212,6 +231,19 @@ describe('the relay container', () => {
 			ok: false
 		});
 		expect(runtime.execs).toEqual([]);
+	});
+
+	it('answers with the error when sending throws', async () => {
+		runtime.onExec = () => {
+			throw new Error('exec broke');
+		};
+		const answers: [string, BucketRelayResult][] = [];
+		await relay.sync(desired(), async (id, result) => {
+			answers.push([id, result]);
+		});
+		expect(answers).toEqual([
+			['brq_1', { ok: false, error: expect.stringContaining('exec broke') }]
+		]);
 	});
 
 	it('reports a relay that failed', async () => {
