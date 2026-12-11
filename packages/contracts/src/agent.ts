@@ -409,7 +409,8 @@ const RELAY_BASE64_MAX = Math.ceil(BUCKET_RELAY_MAX_BYTES / 3) * 4;
  * `/api/agent/v1/bucket-requests/:id`. It reaches that Garage container only.
  */
 export const DesiredBucketRequest = z.object({
-	id: z.string(),
+	/** `brq_` and hex: it also names the request's body file in the relay container. */
+	id: z.string().regex(/^brq_[0-9a-f]{8,64}$/),
 	/** The Garage container, which this node runs. */
 	container: z.string(),
 	/** Its environment network. */

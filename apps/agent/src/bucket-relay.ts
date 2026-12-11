@@ -113,6 +113,10 @@ export function relayRequest(
 	});
 }
 
+/** Where the agent puts a request's body in the relay container, named after the request. */
+export const RELAY_BODY_PREFIX = '/tmp/tramline-relay-';
+const RELAY_BODY_FILE = /^\/tmp\/tramline-relay-brq_[0-9a-f]{8,64}$/;
+
 /** `agent.mjs relay-request`, inside the relay container: one request, its response on stdout. */
 export async function runRelayRequest(
 	env: NodeJS.ProcessEnv = process.env,
@@ -123,6 +127,9 @@ export async function runRelayRequest(
 		const spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
 		let body: Buffer | null = null;
 		if (spec.bodyFile) {
+			// only the body file the agent put there for this request, never another path
+			if (!RELAY_BODY_FILE.test(spec.bodyFile))
+				throw new Error("That body file is not the relay's");
 			body = readFileSync(spec.bodyFile);
 			rmSync(spec.bodyFile, { force: true });
 		}
@@ -192,7 +199,7 @@ export class BucketRelay {
 
 		const name = relayName(this.options.nodeId());
 		await this.#ensure(name, request.network);
-		const bodyFile = request.body ? `/tmp/tramline-relay-${request.id}` : null;
+		const bodyFile = request.body ? `${RELAY_BODY_PREFIX}${request.id}` : null;
 		if (bodyFile) {
 			await this.runtime.putFile(name, bodyFile, Buffer.from(request.body!, 'base64'), 0o600);
 		}
