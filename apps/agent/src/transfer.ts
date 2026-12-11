@@ -46,6 +46,8 @@ export interface TransferIo {
 	reachMs?: number;
 	retryMs?: number;
 	stallMs?: number;
+	/** How often progress is reported; tests make it short. */
+	progressMs?: number;
 }
 
 const defaultTar = (args: string[]) =>
@@ -235,7 +237,7 @@ export async function receive(
 				if (Date.now() - meter.last > stallMs) {
 					socket.destroy(new Error(`Nothing arrived for ${Math.round(stallMs / 60_000)} minutes`));
 				}
-			}, PROGRESS_MS);
+			}, io.progressMs ?? PROGRESS_MS);
 			try {
 				const exited = new Promise<number>((done) => child.on('close', (code) => done(code ?? 1)));
 				await new Promise<void>((done, fail) => {
@@ -367,7 +369,7 @@ export async function send(
 				new Error(`Nothing could be sent for ${Math.round(stallMs / 60_000)} minutes`)
 			);
 		}
-	}, PROGRESS_MS);
+	}, io.progressMs ?? PROGRESS_MS);
 	try {
 		const exited = new Promise<number>((done) => child.on('close', (code) => done(code ?? 1)));
 		const broken = new Promise<never>((_, fail) => {
