@@ -12,6 +12,7 @@ import { Backups } from './backups';
 import { BucketKeeper } from './buckets';
 import { runQuery } from './query';
 import { Builder, type BuilderOptions } from './builder';
+import { registryAuth } from './converge/registry';
 import { ControlPlaneError, type ControlPlane } from './client';
 import { Converger } from './converge';
 import { detectGpus } from './gpus';
@@ -163,6 +164,8 @@ export class Agent {
 			fetcher: options.fetcher,
 			tools: options.tools,
 			memoryMb: options.buildMemoryMb,
+			// MemAvailable: what the node could give a build without swapping or killing anything
+			freeMemoryMb: () => Math.round(os.freemem() / 1024 / 1024),
 			disk: () => readDisk(options.stateDir),
 			log: this.#log
 		});
@@ -279,6 +282,8 @@ export class Agent {
 					(f !== 'self-update' || !!this.options.selfUpdate?.image) &&
 					// the spot watcher runs the agent's own image
 					(f !== 'spot-notice' || !!this.options.mesh?.image) &&
+					// so does the registry's gate, and the registry is reached over the mesh
+					(f !== 'registry' || !!this.options.mesh?.image) &&
 					(f !== 'control-plane-update' || !!this.options.controlPlaneUpdate)
 			),
 			hostname: os.hostname(),
@@ -327,7 +332,12 @@ export class Agent {
 				id: job.deploymentId,
 				queue: 'build' as const,
 				deadlineMs: BUILD_DEADLINE_MS,
-				run: (signal: AbortSignal) => this.builder.build(job, signal)
+				run: (signal: AbortSignal) =>
+					this.builder.build(
+						job,
+						signal,
+						job.push ? registryAuth(desired.registry, `${job.push.repository}:`) : undefined
+					)
 			})),
 			...desired.scans.map((job) => ({
 				id: job.deploymentId,

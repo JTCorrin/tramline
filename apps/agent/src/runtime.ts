@@ -10,7 +10,13 @@ export interface ContainerRuntime {
 	/** Containers carrying the `tramline.managed` label. */
 	list(): Promise<ManagedContainer[]>;
 	hasImage(image: string): Promise<boolean>;
-	pull(image: string): Promise<void>;
+	/** Pulls an image, signing in to its registry with `auth` when given. */
+	pull(image: string, auth?: RegistryAuth): Promise<void>;
+	/**
+	 * Tags a local image as `repository:tag` and pushes it, signing in with
+	 * `auth`. Returns the digest the registry gave it (`sha256:…`).
+	 */
+	push(image: string, repository: string, tag: string, auth: RegistryAuth): Promise<string>;
 	/** Creates and starts a container. */
 	run(spec: RunSpec): Promise<void>;
 	/** Force-removes a container; missing containers are ignored. */
@@ -51,14 +57,32 @@ export interface ContainerRuntime {
 	imageId(reference: string): Promise<string | null>;
 	/** The names an image is tagged with, e.g. `ghcr.io/acme/agent:latest`; none for an unknown one. */
 	imageTags(id: string): Promise<string[]>;
-	/** Images whose repository is `repository`, newest first. */
-	listImages(repository: string): Promise<{ id: string; tags: string[]; created: number }[]>;
-	/** Removes an image; images in use are left alone. */
+	/**
+	 * Images whose repository is `repository`, newest first, with every name
+	 * they go by: tags, and `repo@sha256:…` digests from registries.
+	 */
+	listImages(
+		repository: string
+	): Promise<{ id: string; tags: string[]; digests: string[]; created: number }[]>;
+	/**
+	 * Removes an image by ID, or one of its names (the image goes with its last
+	 * name); images in use are left alone.
+	 */
 	removeImage(id: string): Promise<void>;
+	/** Whether the kernel killed a process in this container for running out of memory. */
+	oomKilled(name: string): Promise<boolean>;
 	/** A running container's resource counters, or null when it isn't running. */
 	stats(name: string): Promise<ContainerStats | null>;
 	/** Follows a container's logs from `since` (epoch seconds) until it stops. Returns a cancel function. */
 	logs(name: string, since: number, onLine: OnLogLine, onEnd: () => void): () => void;
+}
+
+/** Credentials for one registry, as Docker takes them. */
+export interface RegistryAuth {
+	username: string;
+	password: string;
+	/** e.g. `127.0.0.1:19500`. */
+	serveraddress: string;
 }
 
 /** Counters that only grow while a container runs, except memory, which is current. */

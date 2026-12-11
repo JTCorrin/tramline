@@ -73,6 +73,18 @@ export async function conformance<Creds>(
 		!can.diskResize || typeof adapter.resizeDisk === 'function',
 		'capabilities.diskResize is true, but there is no resizeDisk'
 	);
+	expect(
+		!can.restart || typeof adapter.restart === 'function',
+		'capabilities.restart is true, but there is no restart'
+	);
+	expect(
+		!can.resize || typeof adapter.resize === 'function',
+		'capabilities.resize is set, but there is no resize'
+	);
+	expect(
+		!adapter.resize || !!can.resize,
+		'there is a resize, but capabilities.resize says nothing of what it does'
+	);
 	const creds = parse(adapter.credentials, options.credentials, 'The credentials');
 	step('credentials match the schema');
 
@@ -159,6 +171,11 @@ export async function conformance<Creds>(
 		if (options.enrolled) {
 			await options.enrolled(spec, created);
 			step('the machine enrolled');
+			// restarting asks for a machine that has booted, so only once it has enrolled
+			if (can.restart) {
+				await adapter.restart!(creds, created.id);
+				step('restart');
+			}
 		}
 	} finally {
 		await adapter.destroyNode(creds, created.id);

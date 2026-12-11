@@ -4,7 +4,9 @@ import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listAdapters, registerAdapter } from '../adapters/registry';
 import { adapterAccount, node as nodeTable, nodeMetric } from '../db/schema';
-import { join } from '../nodes/registry';
+import { MACHINE_BACK_MS, MACHINE_WORKING_MS } from '../nodes/machine-action';
+import { join, recordHello } from '../nodes/registry';
+import { evaluateAlerts } from '../metrics/alerts';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as adapters from './adapters';
 import type { Ctx } from './context';
@@ -30,17 +32,53 @@ registerAdapter({
 	...fake.adapter,
 	createNode: (creds: Creds, spec: NodeSpec) => fake.adapter.createNode(creds, spec),
 	destroyNode: (creds: Creds, id: string) => fake.adapter.destroyNode(creds, id),
+	getNode: (creds: Creds, id: string) => fake.adapter.getNode(creds, id),
 	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
 	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
-		fake.adapter.resizeDisk!(creds, id, sizeGb)
+		fake.adapter.resizeDisk!(creds, id, sizeGb),
+	restart: (creds: Creds, id: string) => fake.adapter.restart!(creds, id),
+	listOffers: (creds: Creds, region: string) => fake.adapter.listOffers(creds, region),
+	resize: (creds: Creds, id: string, offer: string) => fake.adapter.resize!(creds, id, offer)
 } as never);
 // a provider whose firewall Tramline leaves to the person
 registerAdapter({
 	...fakeAdapter({ onCreate: (spec) => created.push(spec) }).adapter,
 	meta: { ...fake.adapter.meta, id: 'fake-open' },
-	capabilities: { ...fake.adapter.capabilities, edgePorts: false, diskResize: false },
+	capabilities: {
+		...fake.adapter.capabilities,
+		edgePorts: false,
+		diskResize: false,
+		restart: false,
+		resize: undefined
+	},
 	setEdge: undefined,
-	resizeDisk: undefined
+	resizeDisk: undefined,
+	restart: undefined,
+	resize: undefined
+} as never);
+
+/** A size bigger than the fake's Small, for resizing to. */
+const MEDIUM = {
+	id: 'medium',
+	name: 'Medium',
+	vcpus: 4,
+	memoryMb: 8192,
+	diskGb: 80,
+	arch: 'amd64' as const,
+	gpu: null,
+	hourly: 0.02,
+	spotHourly: 0.008,
+	egressPerGb: 0.01
+};
+
+// a provider that only moves machines to bigger sizes, and grows their disks with them
+registerAdapter({
+	...fakeAdapter({ onCreate: (spec) => created.push(spec), extraOffers: [MEDIUM] }).adapter,
+	meta: { ...fake.adapter.meta, id: 'fake-grow' },
+	capabilities: {
+		...fake.adapter.capabilities,
+		resize: { shrink: false, growsDisk: true, addressMayChange: false }
+	}
 } as never);
 
 // a provider that only makes on-demand machines
@@ -486,5 +524,359 @@ describe('disks of machines an adapter created', () => {
 			code: 'forbidden'
 		});
 		expect(fake.diskCalls).toEqual([]);
+	});
+});
+
+describe('public addresses of machines an adapter created', () => {
+	const KEY = `${'A'.repeat(42)}=`;
+	/** The hello of an agent enrolled with the address cloud-init found then. */
+	const meshHello = (endpoint: string | null): AgentHello => ({
+		...hello,
+		mesh: { publicKey: KEY, endpoint }
+	});
+	const row = (ctx: Ctx, id: string) =>
+		ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+
+	async function enrolled(ctx: Ctx, account: string) {
+		await provision(ctx, account, 'web-1');
+		const machine = [...fake.machines.values()].at(-1)!;
+		const { nodeId } = join(
+			ctx.db,
+			created.at(-1)!.install.token,
+			meshHello(`${machine.address}:51820`)
+		);
+		return { nodeId, machine };
+	}
+
+	it('follows a new address after a stop and start, though the agent still has the old one', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		const first = `${machine.address}:51820`;
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId)).toMatchObject({ publicAddress: machine.address, meshEndpoint: first });
+
+		// stopped and started: the provider gave it another address
+		machine.address = '203.0.113.77';
+		recordHello(ctx.db, nodeId, meshHello(first));
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId)).toMatchObject({
+			publicAddress: '203.0.113.77',
+			meshEndpoint: '203.0.113.77:51820'
+		});
+		// its agent's next hello still carries the old address, which doesn't win
+		recordHello(ctx.db, nodeId, meshHello(first));
+		expect(row(ctx, nodeId).meshEndpoint).toBe('203.0.113.77:51820');
+	});
+
+	it('keeps an endpoint an admin set, until they clear it', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		await nodes.update(ctx, nodeId, { meshEndpoint: 'web-1.example.test:51820' });
+		machine.address = '203.0.113.78';
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		recordHello(ctx.db, nodeId, meshHello('198.51.100.1:51820'));
+		expect(row(ctx, nodeId).meshEndpoint).toBe('web-1.example.test:51820');
+
+		await nodes.update(ctx, nodeId, { meshEndpoint: null });
+		expect(row(ctx, nodeId)).toMatchObject({
+			meshEndpointPinned: false,
+			meshEndpoint: '203.0.113.78:51820'
+		});
+	});
+
+	it('leaves alone a node behind NAT, one enrolled by hand, and a machine that has gone', async () => {
+		const { ctx, account } = setup();
+		await provision(ctx, account.id, 'nat-1');
+		const natMachine = [...fake.machines.values()].at(-1)!;
+		const nat = join(ctx.db, created.at(-1)!.install.token, meshHello(null)).nodeId;
+		await adapters.refreshPublicAddress(ctx, nat);
+		// the mesh port may be closed: no endpoint is made up for it
+		expect(row(ctx, nat)).toMatchObject({
+			publicAddress: natMachine.address,
+			meshEndpoint: null
+		});
+
+		const byHand = nodes.createJoinToken(ctx, { name: 'home' }, 'http://t.test');
+		const home = join(ctx.db, byHand.token, meshHello('192.0.2.10:51820')).nodeId;
+		await adapters.refreshPublicAddress(ctx, home);
+		expect(row(ctx, home)).toMatchObject({
+			publicAddress: null,
+			meshEndpoint: '192.0.2.10:51820'
+		});
+
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		fake.machines.delete(machine.id);
+		await adapters.refreshPublicAddress(ctx, nodeId);
+		expect(row(ctx, nodeId).meshEndpoint).toBe(`${machine.address}:51820`);
+	});
+});
+
+describe('changing the size of machines an adapter created', () => {
+	async function enrolled(ctx: Ctx, account: string, offer = 'small', name = 'app-1') {
+		await adapters.provision(ctx, { account, name, region: 'fake-1', offer }, 'http://t.test');
+		const { nodeId } = join(ctx.db, created.at(-1)!.install.token, { ...hello, gpus: [] });
+		return nodeId;
+	}
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+	const row = (ctx: Ctx, id: string) =>
+		ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+	beforeEach(() => {
+		fake = fakeAdapter({ onCreate: (spec) => created.push(spec), extraOffers: [MEDIUM] });
+	});
+
+	it('offers the sizes it can move to, then moves it and records its new size', async () => {
+		const { ctx, account } = setup();
+		const nodeId = await enrolled(ctx, account.id);
+		expect(summary(ctx, nodeId)).toMatchObject({ resize: 'managed', machineAction: null });
+
+		const options = await nodes.sizes(ctx, nodeId);
+		expect(options).toMatchObject({ addressMayChange: true, shrink: true, growsDisk: false });
+		expect(options.current?.id).toBe('small');
+		const refused = Object.fromEntries(options.sizes.map((o) => [o.id, o.refused]));
+		expect(refused.medium).toBeNull();
+		expect(refused.small).toContain('is this size now');
+		expect(refused.gpu).toContain('GPU sizes');
+
+		const asked = await nodes.resize(ctx, nodeId, { offer: 'medium' });
+		expect(asked.machineAction).toMatchObject({
+			kind: 'resize',
+			state: 'working',
+			offer: 'medium'
+		});
+		await expect(nodes.resize(ctx, nodeId, { offer: 'medium' })).rejects.toThrow(
+			'app-1 is already changing size'
+		);
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow('already changing size');
+		await nodes.machineActionsSettled();
+		expect(fake.resizeCalls).toEqual([{ id: [...fake.machines.keys()].at(-1), offer: 'medium' }]);
+		expect(row(ctx, nodeId).offer).toBe('medium');
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({ state: 'waiting', offer: 'medium' });
+
+		recordHello(ctx.db, nodeId, { ...hello, gpus: [] });
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+		// and back down again: this provider can shrink
+		await nodes.resize(ctx, nodeId, { offer: 'small' });
+		await nodes.machineActionsSettled();
+		expect(row(ctx, nodeId).offer).toBe('small');
+	});
+
+	it("refuses sizes it can't move to, before the provider is asked", async () => {
+		const { ctx, account } = setup();
+		const nodeId = await enrolled(ctx, account.id);
+		await expect(nodes.resize(ctx, nodeId, { offer: 'huge' })).rejects.toMatchObject({
+			code: 'validation_failed',
+			message: expect.stringContaining('There is no size huge')
+		});
+		await expect(nodes.resize(ctx, nodeId, { offer: 'gpu' })).rejects.toThrow('GPU sizes');
+		await expect(nodes.resize(ctx, nodeId, { offer: 'small' })).rejects.toThrow('this size now');
+		await expect(
+			nodes.resize({ ...ctx, token: { id: 't' } } as never, nodeId, { offer: 'medium' })
+		).rejects.toMatchObject({ code: 'forbidden' });
+		expect(fake.resizeCalls).toEqual([]);
+	});
+
+	it('only grows a machine where its provider only grows them', async () => {
+		const ctx = grantInstallAdmin(seedCtx());
+		const account = adapters.createAccount(ctx, {
+			adapter: 'fake-grow',
+			name: 'Grow lab',
+			credentials: good
+		});
+		const nodeId = await enrolled(ctx, account.id, 'medium');
+		const options = await nodes.sizes(ctx, nodeId);
+		expect(options.sizes.find((o) => o.id === 'small')!.refused).toBe(
+			'Grow lab only moves machines to bigger sizes'
+		);
+		await expect(nodes.resize(ctx, nodeId, { offer: 'small' })).rejects.toThrow(
+			'only moves machines to bigger sizes'
+		);
+	});
+
+	it("says what to do instead where Tramline can't resize", async () => {
+		const ctx = grantInstallAdmin(seedCtx());
+		const open = adapters.createAccount(ctx, {
+			adapter: 'fake-open',
+			name: 'Open lab',
+			credentials: good
+		});
+		const plain = await enrolled(ctx, open.id, 'small', 'plain-1');
+		expect(summary(ctx, plain).resize).toBe('replace');
+		await expect(nodes.resize(ctx, plain, { offer: 'medium' })).rejects.toThrow(
+			"Tramline can't change the size of machines on Open lab. Add a node of the size you want"
+		);
+
+		const account = adapters.createAccount(ctx, {
+			adapter: 'fake',
+			name: 'Fake lab',
+			credentials: good
+		});
+		const gpu = await enrolled(ctx, account.id, 'gpu', 'gpu-9');
+		expect(summary(ctx, gpu).resize).toBe('replace');
+		await expect(nodes.sizes(ctx, gpu)).rejects.toThrow('gpu-9 has a GPU');
+
+		const spot = await enrolled(ctx, account.id, 'small', 'spot-1');
+		ctx.db.update(nodeTable).set({ spot: true }).where(eq(nodeTable.id, spot)).run();
+		await expect(nodes.resize(ctx, spot, { offer: 'medium' })).rejects.toThrow(
+			'spot-1 is a spot machine'
+		);
+		expect(fake.resizeCalls).toEqual([]);
+	});
+
+	it('says when the provider fails, and leaves the size as it was', async () => {
+		const { ctx, account } = setup();
+		const again = await enrolled(ctx, account.id, 'small', 'app-2');
+		const real = fake.adapter.resize!;
+		fake.adapter.resize = async () => {
+			throw new AdapterError('The size is sold out');
+		};
+		try {
+			await nodes.resize(ctx, again, { offer: 'medium' });
+			await nodes.machineActionsSettled();
+		} finally {
+			fake.adapter.resize = real;
+		}
+		expect(summary(ctx, again).machineAction).toMatchObject({
+			kind: 'resize',
+			state: 'failed',
+			error: expect.stringContaining('The size is sold out')
+		});
+		expect(row(ctx, again).offer).toBe('small');
+	});
+});
+
+describe('restarting machines an adapter created', () => {
+	async function enrolled(ctx: Ctx, account: string, name = 'gpu-1') {
+		await provision(ctx, account, name);
+		const { nodeId } = join(ctx.db, created.at(-1)!.install.token, hello);
+		const machine = [...fake.machines.keys()].at(-1)!;
+		return { nodeId, machine };
+	}
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+	const quiet = (ctx: Ctx, id: string, ms: number) =>
+		ctx.db
+			.update(nodeTable)
+			.set({ lastSeenAt: new Date(Date.now() - ms) })
+			.where(eq(nodeTable.id, id))
+			.run();
+	const shift = (ctx: Ctx, id: string, ms: number) => {
+		const row = ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+		const back = (iso: string | null) => iso && new Date(Date.parse(iso) - ms).toISOString();
+		ctx.db
+			.update(nodeTable)
+			.set({
+				machineAction: {
+					...row.machineAction!,
+					requestedAt: back(row.machineAction!.requestedAt)!,
+					sentAt: back(row.machineAction!.sentAt)
+				}
+			})
+			.where(eq(nodeTable.id, id))
+			.run();
+	};
+
+	it('restarts through the provider, and shows it restarting until the agent is back', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		expect(summary(ctx, nodeId)).toMatchObject({ restart: 'managed', machineAction: null });
+
+		const asked = await nodes.restart(ctx, nodeId);
+		expect(asked.machineAction).toMatchObject({ kind: 'restart', state: 'working' });
+		await nodes.machineActionsSettled();
+		expect(fake.restartCalls).toEqual([machine]);
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({ state: 'waiting', error: null });
+
+		// one at a time
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow('gpu-1 is already restarting');
+
+		// quiet while it reboots: no offline alert, which a node that doesn't come back still gets
+		quiet(ctx, nodeId, 5 * 60_000);
+		expect(evaluateAlerts(ctx.db).opened.filter((a) => a.kind === 'node_offline')).toEqual([]);
+
+		recordHello(ctx.db, nodeId, hello);
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+		expect(fake.restartCalls).toHaveLength(1);
+	});
+
+	it('says when the provider refuses, and lets it be asked again', async () => {
+		const { ctx, account } = setup();
+		const { nodeId, machine } = await enrolled(ctx, account.id);
+		fake.machines.delete(machine);
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error: `Fake lab: There is no machine ${machine}`
+		});
+	});
+
+	it("gives up on a machine that doesn't come back, or a restart Tramline lost track of", async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		shift(ctx, nodeId, MACHINE_BACK_MS + 60_000);
+		quiet(ctx, nodeId, MACHINE_BACK_MS + 60_000);
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error:
+				"gpu-1 hasn't come back 16 minutes after its restart. Check the machine with its provider."
+		});
+		expect(evaluateAlerts(ctx.db).opened.some((a) => a.kind === 'node_offline')).toBe(true);
+		// and it can be restarted again
+		await nodes.restart(ctx, nodeId);
+		await nodes.machineActionsSettled();
+		expect(fake.restartCalls).toHaveLength(2);
+
+		ctx.db
+			.update(nodeTable)
+			.set({
+				machineAction: {
+					kind: 'restart',
+					state: 'working',
+					error: null,
+					requestedBy: ctx.userId,
+					requestedAt: new Date(Date.now() - MACHINE_WORKING_MS).toISOString(),
+					sentAt: null
+				}
+			})
+			.where(eq(nodeTable.id, nodeId))
+			.run();
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({
+			state: 'failed',
+			error: "Tramline lost track of gpu-1's restart. Check the machine with its provider."
+		});
+	});
+
+	it('leaves the restart to the person on nodes enrolled by hand, or whose provider can’t', async () => {
+		const { ctx } = setup();
+		const byHand = nodes.createJoinToken(ctx, { name: 'home' }, 'http://t.test');
+		const home = join(ctx.db, byHand.token, hello).nodeId;
+		expect(summary(ctx, home).restart).toBe('manual');
+		await expect(nodes.restart(ctx, home)).rejects.toThrow(
+			'home was enrolled by hand, so restart it where it runs'
+		);
+
+		const open = adapters.createAccount(ctx, {
+			adapter: 'fake-open',
+			name: 'Open lab',
+			credentials: good
+		});
+		const { nodeId } = await enrolled(ctx, open.id, 'open-1');
+		expect(summary(ctx, nodeId).restart).toBe('manual');
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow(
+			"Tramline can't restart machines on Open lab. Restart open-1 with the provider."
+		);
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+	});
+
+	it('is for install admins only', async () => {
+		const { ctx, account } = setup();
+		const { nodeId } = await enrolled(ctx, account.id);
+		const other = { ...ctx, userId: 'user_not_an_admin' };
+		await expect(nodes.restart(other, nodeId)).rejects.toMatchObject({ code: 'forbidden' });
+		await expect(
+			nodes.restart({ ...ctx, token: { id: 't' } } as never, nodeId)
+		).rejects.toMatchObject({ code: 'forbidden' });
+		expect(fake.restartCalls).toEqual([]);
 	});
 });

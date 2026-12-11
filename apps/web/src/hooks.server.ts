@@ -8,7 +8,8 @@ import { reconcile } from '#lib/server/nodes/reconciler.js';
 import { autoUpdateAgents } from '#lib/server/nodes/auto-update.js';
 import { syncPrices } from '#lib/server/prices/catalog.js';
 import { accrueSpend, SPEND_INTERVAL_MS } from '#lib/server/prices/costs.js';
-import { ensureLocalNode } from '#lib/server/nodes/registry.js';
+import { ensureLocalNode, join } from '#lib/server/nodes/registry.js';
+import type { NodeSpec } from '@tramline/adapter-sdk';
 import { ensureSetupToken } from '#lib/server/domain/admins.js';
 import { securityHeaders } from '#lib/server/security.js';
 import { settings } from '#lib/server/settings.server.js';
@@ -92,9 +93,53 @@ async function runAll(tasks: [string, () => unknown | Promise<unknown>][]) {
 	}
 }
 
+/**
+ * End-to-end tests: a fake machine named `boots-…` enrolls itself a moment
+ * after it's created, as a real one would once it has booted. Others wait to
+ * enroll forever, as tests of provisioning expect.
+ */
+function enrollFakeMachine(spec: NodeSpec) {
+	if (!spec.name.startsWith('boots-')) return;
+	setTimeout(() => {
+		try {
+			join(db, spec.install.token, {
+				protocol: 1,
+				agentVersion: 'e2e',
+				hostname: spec.name,
+				os: 'linux',
+				arch: 'x64',
+				cpus: 2,
+				memoryMb: 4096,
+				docker: { version: '27.0.0' }
+			});
+		} catch (error) {
+			console.error(`[fake] ${spec.name} couldn't enroll:`, error);
+		}
+	}, 500);
+}
+
 export const init: ServerInit = () => {
 	if (building) return;
-	if (TRAMLINE_FAKE_ADAPTER) registerFakeAdapter();
+	if (TRAMLINE_FAKE_ADAPTER) {
+		registerFakeAdapter({
+			onCreate: enrollFakeMachine,
+			// a bigger size than Small, for changing a machine's size to
+			extraOffers: [
+				{
+					id: 'medium',
+					name: 'Medium',
+					vcpus: 4,
+					memoryMb: 8192,
+					diskGb: 80,
+					arch: 'amd64',
+					gpu: null,
+					hourly: 0.02,
+					spotHourly: null,
+					egressPerGb: 0.01
+				}
+			]
+		});
+	}
 	ensureLocalNode(db, settings.dataDir);
 	const setup = ensureSetupToken(db, settings.dataDir);
 	if (setup) {

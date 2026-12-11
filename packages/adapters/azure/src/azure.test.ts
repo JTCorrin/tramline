@@ -45,12 +45,16 @@ interface Stored {
 	sku?: unknown;
 	properties: Record<string, unknown>;
 	managedBy?: string;
+	/** A VM's power state; running when unset. */
+	power?: string;
 }
 
 let resources: Map<string, Stored>;
 let groups: Set<string>;
 let operations: Map<string, { polls: number; error?: { code: string; message: string } }>;
 let requests: string[];
+/** VM restarts and starts asked for: `<vm> <action>`. */
+let powerCalls: string[];
 let tokenRequests: number;
 let registered: Set<string>;
 let unavailable: Set<string>;
@@ -69,6 +73,7 @@ function reset() {
 	groups = new Set();
 	operations = new Map();
 	requests = [];
+	powerCalls = [];
 	tokenRequests = 0;
 	registered = new Set(['microsoft.compute', 'microsoft.network']);
 	unavailable = new Set();
@@ -209,7 +214,7 @@ const instanceView = (vm: Stored) => ({
 		instanceView: {
 			statuses: [
 				{ code: `ProvisioningState/${String(vm.properties.provisioningState).toLowerCase()}` },
-				{ code: 'PowerState/running' }
+				{ code: `PowerState/${vm.power ?? 'running'}` }
 			]
 		}
 	}
@@ -345,6 +350,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	const name = segments.at(-1)!;
 	const type = segments[1];
 
+	if (method === 'POST' && type === 'virtualmachines' && ['restart', 'start'].includes(name)) {
+		const vm = resources.get(key.split('/').slice(0, -1).join('/'));
+		if (!vm) return armError(404, 'ResourceNotFound', 'The Resource was not found.');
+		powerCalls.push(`${vm.name} ${name}`);
+		vm.power = 'running';
+		return json(null, 202, { 'azure-asyncoperation': asyncOperation() });
+	}
 	if (method === 'GET') {
 		if (!found) return armError(404, 'ResourceNotFound', `The Resource '${name}' was not found.`);
 		return json(url.searchParams.get('$expand') === 'instanceView' ? instanceView(found) : found);
@@ -815,6 +827,17 @@ describe('Azure adapter', () => {
 		await expect(adapter.destroyNode(creds(), 'theirs')).rejects.toThrow(/left alone/);
 		expect(resource('microsoft.compute', 'virtualmachines/theirs')).toBeDefined();
 		expect(await adapter.listNodes(creds({ resourceGroup: 'empty' }))).toEqual([]);
+	});
+
+	it('restarts VMs it created, and starts one that is deallocated', async () => {
+		await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), 'azure-node');
+		resource('microsoft.compute', 'virtualmachines/azure-node')!.power = 'deallocated';
+		await adapter.restart!(creds(), 'azure-node');
+		expect(powerCalls).toEqual(['azure-node restart', 'azure-node start']);
+		await expect(adapter.restart!(creds(), 'theirs')).rejects.toThrow(/left alone/);
+		await expect(adapter.restart!(creds(), 'gone')).rejects.toThrow(/There is no VM gone/);
+		expect(powerCalls).toHaveLength(2);
 	});
 
 	it('says which role is missing when it can’t create things', async () => {

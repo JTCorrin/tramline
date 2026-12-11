@@ -2,7 +2,9 @@ import type {
 	CreateJoinToken,
 	CreatedJoinToken,
 	DrainResult,
+	NodeSizes,
 	NodeSummary,
+	ResizeNode,
 	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
@@ -19,5 +21,11 @@ export const nodes = (http: Http) => ({
 	/** Grows the disk of a machine Tramline created; it restarts to use the room. */
 	resizeDisk: (id: string, input: ResizeNodeDisk) =>
 		http.post<NodeSummary>(`/nodes/${seg(id)}/disk`, input),
+	/** Restarts the machine behind a node, through its provider; it shows as restarting until it's back. */
+	restart: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/restart`),
+	/** The sizes the node's machine could move to, each with why not when it can't. */
+	sizes: (id: string) => http.get<NodeSizes>(`/nodes/${seg(id)}/sizes`),
+	resize: (id: string, input: ResizeNode) =>
+		http.post<NodeSummary>(`/nodes/${seg(id)}/resize`, input),
 	remove: (id: string) => http.delete<void>(`/nodes/${seg(id)}`)
 });

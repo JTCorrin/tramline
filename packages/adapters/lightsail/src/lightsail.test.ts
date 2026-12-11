@@ -504,6 +504,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			found.metadata = params;
 			return json({ operation: operation() });
 		}
+		case 'RebootInstance':
+		case 'StartInstance': {
+			const found = instance(params.instanceName);
+			if (!found) return missing('Instance', params.instanceName);
+			found.state = 'running';
+			return json({ operations: [operation()] });
+		}
 		case 'DeleteInstance': {
 			const found = instance(params.instanceName);
 			if (!found) return missing('Instance', params.instanceName);
@@ -776,6 +783,26 @@ describe('Lightsail adapter', () => {
 		expect(instances.find((i) => i.name === 'theirs')!.ports).toEqual(DEFAULT_PORTS);
 		await expect(adapter.getNode(creds(), 'not an id')).rejects.toThrow(
 			/isn't a Lightsail instance ID/
+		);
+	});
+
+	it('reboots instances it created, and starts one that has stopped', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const machine = instances.find((i) => `${i.region}/${i.name}` === node.id)!;
+		machine.state = 'running';
+		await adapter.restart!(creds(), node.id);
+		machine.state = 'stopped';
+		await adapter.restart!(creds(), node.id);
+		expect(machine.state).toBe('running');
+		expect(calls.map((c) => c.action).filter((a) => /Reboot|Start/.test(a))).toEqual([
+			'RebootInstance',
+			'StartInstance'
+		]);
+		await expect(adapter.restart!(creds(), 'us-east-1/theirs')).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.restart!(creds(), 'us-east-1/gone')).rejects.toThrow(
+			/There is no Lightsail instance/
 		);
 	});
 
