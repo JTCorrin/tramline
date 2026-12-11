@@ -713,6 +713,10 @@ Phase 7 is split in four: requests and spreading (7a), cloud adapters (7b), node
   - **Checking:** twice a day the control plane asks GitHub for `TRAMLINE_UPDATES`'s latest release, and install admins see it on the Control Plane node, with **Update**. Only a release is offered one, and only a newer one.
   - **Doing it:** the agent Docker Compose runs next to the control plane (the control plane has no Docker socket) pulls both images, stops the control plane, copies its database aside with the old image, and starts the new one with the same name, settings, volume, network aliases and health check. Unhealthy within 5 minutes: the copy goes back and the old one starts again. Then the agent replaces itself with the release's, as an agent update does.
   - **Not yet:** other nodes' agents still follow `latest` on their own schedule, rather than the control plane's version.
+- **Mesh endpoints follow the machine's address ✅** (unit-tested): a machine stopped and started (on GCP with an ephemeral IP, on AWS without an Elastic IP, on Azure with a dynamic one) comes back with a new public address, while its agent still offers the one cloud-init found when it was set up. Peers kept dialling the old one, so the node's services couldn't be reached through the tunnel or edge on other nodes.
+  - **How:** whenever an agent says hello (it does as it starts, so after any restart), the control plane asks the provider for the machine's address. When it has changed, it's recorded (`publicAddress`), the mesh endpoint takes it in place of the agent's (same port), and peers get the new one with the next desired state.
+  - **Precedence:** an endpoint an admin sets under the node's Settings stays as set (`meshEndpointPinned`); clearing it goes back to the agent's, with the provider's address. An agent configured with a name rather than an address keeps it. Nodes enrolled by hand, and machines behind NAT (no endpoint offered), are left alone.
+  - **Old nodes:** nothing to do on them: it's the control plane that asks the provider, so agents already enrolled are covered once the control plane is updated.
 
 **7d: GPU nodes**
 

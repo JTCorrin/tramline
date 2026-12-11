@@ -72,6 +72,18 @@ export const node = sqliteTable('node', {
 	meshAddress: text('mesh_address').unique(),
 	/** `host:port` other nodes reach it on (UDP); null behind NAT. */
 	meshEndpoint: text('mesh_endpoint'),
+	/**
+	 * An admin set `meshEndpoint` under the node's Settings, so it stays as
+	 * they set it: what the agent says and the provider's address don't change it.
+	 */
+	meshEndpointPinned: integer('mesh_endpoint_pinned', { mode: 'boolean' }).notNull().default(false),
+	/**
+	 * For a machine an adapter created: its public address as the provider
+	 * last reported it. A machine stopped and started can come back with a new
+	 * one, while its agent still has the address it was enrolled with, so this
+	 * one wins in the mesh endpoint.
+	 */
+	publicAddress: text('public_address'),
 	/** Whether service containers there are contained, as the agent last reported. */
 	containment: text('containment', { mode: 'json' }).$type<Containment>(),
 	/** Whether failed SSH logins are read from its auth log, as the agent last reported. */

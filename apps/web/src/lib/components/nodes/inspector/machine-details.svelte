@@ -469,6 +469,8 @@
 						</div>
 						<Field.Description>
 							Public <code>host:port</code> (UDP) where other nodes reach this machine's WireGuard mesh.
+							One set here stays as it is; leave it empty to use the address the node reports, or its
+							provider's after a restart.
 						</Field.Description>
 					</Field.Field>
 				</form>

@@ -31,7 +31,8 @@ import {
 	type OfferGpu
 } from '../db/schema';
 import { newId } from '../ids';
-import { hashToken } from '../nodes/registry';
+import { notifyNodes } from '../nodes/bus';
+import { hashToken, meshEndpointFor } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { issueJoinToken } from './nodes';
@@ -554,6 +555,44 @@ export async function resizeMachineDisk(
 	if (!machine)
 		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
 	await call(row, () => (adapter as ComputeAdapter).resizeDisk!(creds, machine, sizeGb));
+}
+
+/**
+ * Asks the provider for the public address of the machine behind a node an
+ * adapter created, and when it has changed (a stop and start can give a
+ * machine a new one), records it, so the mesh endpoint follows and the other
+ * nodes get the new address. Called as the agent says hello, which it does
+ * whenever it starts, so after any restart. Best effort: a provider that
+ * can't be asked leaves things as they were.
+ */
+export async function refreshPublicAddress(ctx: Ctx, nodeId: string) {
+	const target = ctx.db.select().from(node).where(eq(node.id, nodeId)).get();
+	if (!target?.adapterAccountId || !target.providerNodeId) return;
+	const row = requireAccount(ctx, target.adapterAccountId);
+	const { adapter, creds } = connect(ctx, row);
+	if (!adapter.capabilities.inventory) return;
+	const machine = await call(row, () => adapter.getNode(creds, target.providerNodeId!));
+	const address = machine?.address;
+	if (!address || !/^\d{1,3}(\.\d{1,3}){3}$/.test(address) || address === target.publicAddress) {
+		return;
+	}
+	const now = ctx.db.select().from(node).where(eq(node.id, nodeId)).get();
+	if (!now) return;
+	const meshEndpoint = meshEndpointFor(
+		{ ...now, publicAddress: address },
+		now.info?.mesh?.endpoint ?? null
+	);
+	ctx.db
+		.update(node)
+		.set({ publicAddress: address, meshEndpoint })
+		.where(eq(node.id, nodeId))
+		.run();
+	if (meshEndpoint !== now.meshEndpoint) {
+		console.log(
+			`[nodes] ${now.name}'s public address is now ${address}; its mesh endpoint is ${meshEndpoint}`
+		);
+		notifyNodes();
+	}
 }
 
 /** An adapter that opens and closes edge nodes' TCP 80 and 443 itself. */
