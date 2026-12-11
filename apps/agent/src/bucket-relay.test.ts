@@ -1,5 +1,4 @@
 import type { BucketRelayResult, DesiredBucketRequest } from '@tramline/contracts';
-import { randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	AGENT_ENTRY,
 	BucketRelay,
-	RELAY_BODY_PREFIX,
 	RELAY_IDLE_MS,
 	relayName,
 	relayRequest,
@@ -122,18 +120,19 @@ describe('one relayed request', () => {
 	});
 
 	it('runs from the relay container: reads the body file once, prints JSON', async () => {
-		const bodyFile = `${RELAY_BODY_PREFIX}brq_${randomBytes(8).toString('hex')}`;
+		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+		const bodyFile = path.join(dir, 'tramline-relay-brq_00000001');
 		writeFileSync(bodyFile, 'from a file');
 		const out = new PassThrough();
 		let printed = '';
 		out.on('data', (chunk: Buffer) => (printed += chunk.toString()));
-		await runRelayRequest({ TRAMLINE_RELAY: JSON.stringify(spec({ bodyFile })) }, out);
+		await runRelayRequest({ TRAMLINE_RELAY: JSON.stringify(spec({ bodyFile })) }, out, dir);
 		expect(seen[0]!.body).toBe('from a file');
 		expect(existsSync(bodyFile)).toBe(false);
 		expect(JSON.parse(printed)).toMatchObject({ ok: true, status: 200 });
 
 		printed = '';
-		await runRelayRequest({}, out);
+		await runRelayRequest({}, out, dir);
 		expect(JSON.parse(printed)).toMatchObject({ ok: false });
 	});
 
