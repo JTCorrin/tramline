@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f5570e59-213d-48cb-8700-b88c0336adb6",
+  "id": "114bc858-5244-4998-a830-9ba286519c63",
   "prevId": "034142c0-ffcd-4e5c-8ba1-89dfe2201329",
   "tables": {
     "account": {
@@ -2885,21 +2885,6 @@
           "autoincrement": false,
           "default": false
         },
-        "registry": {
-          "name": "registry",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "registry_secret": {
-          "name": "registry_secret",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "mesh_public_key": {
           "name": "mesh_public_key",
           "type": "text",
@@ -2916,6 +2901,21 @@
         },
         "mesh_endpoint": {
           "name": "mesh_endpoint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "mesh_endpoint_pinned": {
+          "name": "mesh_endpoint_pinned",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "public_address": {
+          "name": "public_address",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

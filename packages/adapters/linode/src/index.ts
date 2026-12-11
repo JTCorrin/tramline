@@ -366,7 +366,12 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			autoProvision: true,
 			gpus: false,
 			inventory: true,
-			edgePorts: true
+			edgePorts: true,
+			restart: true,
+			// the disks keep their size (allow_auto_disk_resize: false); a smaller
+			// type needs them to fit. Unverified: that a resize in the same data
+			// center keeps the Linode's IPs, as Akamai's guide says
+			resize: { shrink: true, growsDisk: false, addressMayChange: false }
 		},
 
 		async validate(creds) {
@@ -543,6 +548,49 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			const api = client(creds);
 			const linode = await findOurs(api, id);
 			if (linode) await destroy(api, linode.id);
+		},
+
+		// a reboot shuts the Linode down, forcing it off when it won't go, and boots it;
+		// one that's offline is booted instead
+		// https://techdocs.akamai.com/linode-api/reference/post-reboot-linode-instance
+		async restart(creds, id) {
+			const api = client(creds);
+			const linode = await findOurs(api, id);
+			if (!linode) throw new AdapterError(`There is no Linode ${id}`);
+			const action = linode.status === 'offline' ? 'boot' : 'reboot';
+			await api.call('POST', `linode/instances/${linode.id}/${action}`, {});
+		},
+
+		// Linode resizes by migrating the machine to a host with room, which
+		// powers it off and, unverified, boots it again once it was running
+		// https://techdocs.akamai.com/linode-api/reference/post-resize-linode-instance
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const linode = await findOurs(api, id);
+			if (!linode) throw new AdapterError(`There is no Linode ${id}`);
+			// checked before anything moves
+			const type = (await api.list<LinodeType>('linode/types')).find((t) => t.id === offer);
+			if (!type) throw new AdapterError(`There is no size ${offer} in ${linode.region}`);
+			if (type.gpus || type.accelerated_devices || ['gpu', 'accelerated'].includes(type.class)) {
+				throw new AdapterError(
+					`${offer} needs an image of its own, so add a node of that size instead`
+				);
+			}
+			if (linode.type === offer) return;
+			const used = (await api.list<{ size: number }>(`linode/instances/${linode.id}/disks`)).reduce(
+				(sum, disk) => sum + disk.size,
+				0
+			);
+			if (used > type.disk) {
+				throw new AdapterError(
+					`${offer}'s ${Math.round(type.disk / 1024)} GB disk can't hold ${linode.label}'s ${Math.round(used / 1024)} GB`
+				);
+			}
+			await api.call('POST', `linode/instances/${linode.id}/resize`, {
+				type: offer,
+				allow_auto_disk_resize: false,
+				migration_type: 'cold'
+			});
 		},
 
 		async setEdge(creds, id, open) {
