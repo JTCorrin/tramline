@@ -17,6 +17,12 @@
 	import { toast } from 'svelte-sonner';
 	import MoveServicesDialog from '../dialogs/move-services-dialog.svelte';
 	import NodeMoves from '../node-moves.svelte';
+	import ResizeMachineDialog from '../dialogs/resize-machine-dialog.svelte';
+	import MachineRestart, {
+		machineBadge,
+		restartMachine,
+		restarting
+	} from '../machine-restart.svelte';
 	import SshFailures from '../ssh-failures.svelte';
 
 	let {
@@ -185,6 +191,7 @@
 		const done = accepted && (await configure({ registry: true }));
 		if (!done) registrySwitch++;
 	}
+	let resizeOpen = $state(false);
 </script>
 
 <Tabs.Root bind:value={tab} class="flex min-h-0 flex-1 flex-col gap-0">
@@ -200,6 +207,9 @@
 	<div class="min-h-0 flex-1 overflow-y-auto">
 		<Tabs.Content value="overview" class="space-y-4 p-4 text-sm">
 			<div class="flex flex-wrap items-center gap-1.5">
+				{#if restarting(node)}
+					<Badge variant="secondary" data-testid="node-restarting">{machineBadge(node)}</Badge>
+				{/if}
 				{#if node.reclaimedAt}
 					<Badge variant="secondary" data-testid="node-reclaimed">Taken back</Badge>
 				{:else if node.draining}
@@ -244,6 +254,8 @@
 					{node.error}
 				</p>
 			{/if}
+
+			<MachineRestart {node} {canManage} {onupdated} />
 
 			{#if alerts.length}
 				<ul class="space-y-2">
@@ -409,6 +421,26 @@
 							Update agent
 						</Button>
 					{/if}
+					{#if node.restart === 'managed' && node.status !== 'offline'}
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={restarting(node)}
+							onclick={() => restartMachine(node, onupdated)}
+						>
+							Restart
+						</Button>
+					{/if}
+					{#if node.resize === 'managed'}
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={restarting(node)}
+							onclick={() => (resizeOpen = true)}
+						>
+							Change size
+						</Button>
+					{/if}
 					{#if node.name !== 'local'}
 						<Button size="sm" variant="ghost" onclick={() => act('remove')}>Remove</Button>
 					{/if}
@@ -425,6 +457,15 @@
 						}}
 					/>
 				{/if}
+
+				{#if node.resize === 'replace'}
+					<p class="text-xs text-muted-foreground" data-testid="resize-replace">
+						To change its size, add a node of the size you want, move {node.name}'s services to it,
+						then remove {node.name}: {node.account?.name ?? 'its provider'} can't change the size of
+						{node.spot ? 'a spot machine' : node.pool ? "a pool's machine" : 'this machine'} from here.
+					</p>
+				{/if}
+				<ResizeMachineDialog bind:open={resizeOpen} {node} {onupdated} />
 
 				{#if manualUpdate && !node.agent.canUpdate}
 					<div class="space-y-2 rounded-lg border p-3 text-xs" data-testid="manual-update">
@@ -515,6 +556,8 @@
 						</div>
 						<Field.Description>
 							Public <code>host:port</code> (UDP) where other nodes reach this machine's WireGuard mesh.
+							One set here stays as it is; leave it empty to use the address the node reports, or its
+							provider's after a restart.
 						</Field.Description>
 					</Field.Field>
 				</form>

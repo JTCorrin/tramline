@@ -25,7 +25,7 @@ import {
 } from './mesh';
 import { networkName } from './names';
 import { reconcile } from './reconciler';
-import { ensureLocalNode, join, recordHello } from './registry';
+import { ensureLocalNode, join, meshEndpointFor, recordHello } from './registry';
 
 const KEY = (n: number) => `${String(n).padStart(43, 'A')}=`;
 
@@ -463,5 +463,34 @@ describe('TCP proxy', () => {
 			networking: { port: 80, tcpProxy: true, tcpAllowlist: ['0.0.0.0/0'] }
 		});
 		expect(() => changes.deploy(ctx, env.id)).toThrow('supports Postgres only');
+	});
+});
+
+describe('meshEndpointFor', () => {
+	const row = (over: Partial<Parameters<typeof meshEndpointFor>[0] & object> = {}) => ({
+		meshEndpoint: null,
+		meshEndpointPinned: false,
+		publicAddress: null,
+		...over
+	});
+
+	it('takes the agent’s, with the provider’s address in place of the one it was enrolled with', () => {
+		expect(meshEndpointFor(row(), '198.51.100.1:51820')).toBe('198.51.100.1:51820');
+		expect(meshEndpointFor(row({ publicAddress: '203.0.113.5' }), '198.51.100.1:51820')).toBe(
+			'203.0.113.5:51820'
+		);
+		// a name someone chose isn't an address to swap
+		expect(meshEndpointFor(row({ publicAddress: '203.0.113.5' }), 'vpn.example.test:51820')).toBe(
+			'vpn.example.test:51820'
+		);
+	});
+
+	it('keeps one an admin set, and what was there when the agent has none', () => {
+		const pinned = row({ meshEndpoint: 'a.example.test:51820', meshEndpointPinned: true });
+		expect(meshEndpointFor(pinned, '198.51.100.1:51820')).toBe('a.example.test:51820');
+		expect(meshEndpointFor(row({ meshEndpoint: 'b.example.test:51820' }), null)).toBe(
+			'b.example.test:51820'
+		);
+		expect(meshEndpointFor(undefined, null)).toBeNull();
 	});
 });

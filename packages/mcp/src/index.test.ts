@@ -118,12 +118,20 @@ describe('Tramline MCP server', () => {
 			'move_services',
 			'redeploy',
 			'remove_domain',
+			'resize_node',
+			'restart_node',
 			'save_environment_as_template',
 			'set_variables',
 			'update_service_config',
 			'verify_domain'
 		]);
-		for (const name of ['delete_service', 'redeploy', 'remove_domain']) {
+		for (const name of [
+			'delete_service',
+			'redeploy',
+			'remove_domain',
+			'restart_node',
+			'resize_node'
+		]) {
 			expect(byName[name]!.annotations).toMatchObject({ destructiveHint: true });
 		}
 		for (const name of ['get_service_config', 'list_variables', 'list_domains']) {
@@ -147,6 +155,14 @@ describe('Tramline MCP server', () => {
 			{ to: 'node_2', dryRun: true }
 		],
 		['list_moves', { nodeId: 'node_1' }, 'GET', '/nodes/node_1/moves', undefined],
+		['restart_node', { nodeId: 'node_1' }, 'POST', '/nodes/node_1/restart', {}],
+		[
+			'resize_node',
+			{ nodeId: 'node_1', offer: 'e2-standard-4' },
+			'POST',
+			'/nodes/node_1/resize',
+			{ offer: 'e2-standard-4' }
+		],
 		['list_templates', {}, 'GET', '/templates', undefined],
 		[
 			'add_template',
