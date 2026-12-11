@@ -62,6 +62,7 @@ function setup(
 		prepareExit?: number[];
 		disk?: { usedMb: number; totalMb: number } | null;
 		freeMb?: number;
+		pushRetryMs?: number[];
 	} = {}
 ) {
 	const runtime = new FakeRuntime();
@@ -107,6 +108,7 @@ function setup(
 		nodeId: () => 'node_1',
 		onLine: (_, line) => lines.push(line),
 		readyPollMs: 1,
+		pushRetryMs: options.pushRetryMs ?? [1],
 		...(options.disk !== undefined ? { disk: () => options.disk! } : {}),
 		...(options.freeMb !== undefined ? { freeMemoryMb: () => options.freeMb! } : {})
 	});
@@ -422,6 +424,92 @@ describe('Builder', () => {
 		}
 		await builder.reap();
 		expect([...runtime.containers.keys()].sort()).toEqual(['tl-build-other', 'tl-dep_1-0']);
+	});
+});
+
+describe('Builder and the image registry', () => {
+	const push = { repository: '127.0.0.1:19500/tramline/svc_1', tag: 'dep_1', required: false };
+	const auth = {
+		username: 'node_1',
+		password: 'registry-password',
+		serveraddress: '127.0.0.1:19500'
+	};
+
+	it('pushes what it built and reports it by its digest there, for any node to pull', async () => {
+		const { runtime, builder, lines } = setup();
+		const report = await builder.build(job({ push }), undefined, auth);
+		expect(report.state).toBe('succeeded');
+		expect(report.image).toMatch(/^127\.0\.0\.1:19500\/tramline\/svc_1@sha256:[0-9a-f]{64}$/);
+		expect(runtime.pushed.get('127.0.0.1:19500/tramline/svc_1:dep_1')).toEqual({
+			image: 'sha256:built000000000000',
+			auth
+		});
+		expect(lines).toContain('Pushing to the image registry');
+	});
+
+	it('builds as before without a registry', async () => {
+		const { runtime, builder } = setup();
+		const report = await builder.build(job());
+		expect(report).toMatchObject({ state: 'succeeded', image: 'sha256:built000000000000' });
+		expect(runtime.pushed.size).toBe(0);
+	});
+
+	it('tries the push again, as the way to the registry may not be up yet', async () => {
+		const { runtime, builder, lines } = setup({ pushRetryMs: [1, 1] });
+		const push_ = runtime.push.bind(runtime);
+		let attempts = 0;
+		runtime.push = async (...args) => {
+			if (attempts++ === 0) throw new Error('connection refused');
+			return push_(...args);
+		};
+		const report = await builder.build(job({ push }), undefined, auth);
+		expect(report.image).toContain('@sha256:');
+		expect(
+			lines.some((l) => l.startsWith('Pushing failed (connection refused); trying again'))
+		).toBe(true);
+	});
+
+	it('keeps the image on its node when the push fails, unless another node is to run it', async () => {
+		const { runtime, builder, lines } = setup({ pushRetryMs: [1] });
+		runtime.failPush = 'connection refused';
+		const kept = await builder.build(job({ push }), undefined, auth);
+		expect(kept).toMatchObject({ state: 'succeeded', image: 'sha256:built000000000000' });
+		expect(runtime.calls.filter((c) => c.startsWith('push'))).toHaveLength(2);
+		expect(lines.at(-1)).toContain('it stays on this node');
+
+		const elsewhere = await builder.build(
+			job({ push: { ...push, required: true } }),
+			undefined,
+			auth
+		);
+		expect(elsewhere).toMatchObject({
+			state: 'failed',
+			error: "Couldn't push the image to the install's registry: connection refused"
+		});
+		// without credentials there's nothing to try
+		const unsigned = await builder.build(job({ push: { ...push, required: true } }));
+		expect(unsigned.error).toContain('this node has no credentials for it');
+	});
+
+	it('removes every name an old pushed image goes by, so it really goes', async () => {
+		const { runtime, builder } = setup();
+		for (let i = 0; i < 4; i++) {
+			runtime.images.set(`tramline/svc_1:old${i}`, { id: `sha256:old${i}`, created: i });
+			runtime.images.set(`127.0.0.1:19500/tramline/svc_1:old${i}`, {
+				id: `sha256:old${i}`,
+				created: i
+			});
+			runtime.imageDigests.set(`sha256:old${i}`, [`127.0.0.1:19500/tramline/svc_1@sha256:d${i}`]);
+		}
+		await builder.build(job());
+		expect(runtime.calls.filter((c) => c.startsWith('rmi'))).toEqual([
+			'rmi tramline/svc_1:old1',
+			'rmi 127.0.0.1:19500/tramline/svc_1:old1',
+			'rmi 127.0.0.1:19500/tramline/svc_1@sha256:d1',
+			'rmi tramline/svc_1:old0',
+			'rmi 127.0.0.1:19500/tramline/svc_1:old0',
+			'rmi 127.0.0.1:19500/tramline/svc_1@sha256:d0'
+		]);
 	});
 });
 

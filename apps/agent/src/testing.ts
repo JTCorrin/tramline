@@ -1,4 +1,5 @@
 import type { DesiredContainer, DesiredState } from '@tramline/contracts';
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import type {
 	ExecStreamOptions,
 	ManagedContainer,
 	OnLogLine,
+	RegistryAuth,
 	RunSpec
 } from './runtime';
 
@@ -51,12 +53,27 @@ export class FakeRuntime implements ContainerRuntime {
 	async hasImage(image: string) {
 		return this.pulled.has(image);
 	}
-	async pull(image: string) {
+	/** The credentials each pull signed in with. */
+	pullAuth = new Map<string, RegistryAuth | undefined>();
+	async pull(image: string, auth?: RegistryAuth) {
 		this.#guard(`pull ${image}`);
+		this.pullAuth.set(image, auth);
 		const error = this.failPull.get(image);
 		if (error) throw new Error(error);
 		this.pulled.add(image);
 		this.onPull?.(image);
+	}
+	/** Images pushed, as `repository:tag`, with the credentials they were pushed with. */
+	pushed = new Map<string, { image: string; auth: RegistryAuth }>();
+	/** Set to make pushes fail with this message. */
+	failPush: string | null = null;
+	async push(image: string, repository: string, tag: string, auth: RegistryAuth) {
+		this.#guard(`push ${repository}:${tag}`);
+		if (this.failPush) throw new Error(this.failPush);
+		this.pushed.set(`${repository}:${tag}`, { image, auth });
+		const digest = `sha256:${createHash('sha256').update(`${repository}:${tag}:${image}`).digest('hex')}`;
+		this.pulled.add(`${repository}@${digest}`);
+		return digest;
 	}
 	/** What a pull changes, e.g. a tag moving on to a newer image. */
 	onPull?: (image: string) => void;
@@ -162,14 +179,31 @@ export class FakeRuntime implements ContainerRuntime {
 	async imageTags(id: string) {
 		return [...this.images.entries()].filter(([, image]) => image.id === id).map(([tag]) => tag);
 	}
+	/** Registry digests (`repo@sha256:…`) each image goes by, by image ID. */
+	imageDigests = new Map<string, string[]>();
 	async listImages(repository: string) {
-		return [...this.images.entries()]
-			.filter(([tag]) => tag.startsWith(`${repository}:`))
-			.map(([tag, image]) => ({ id: image.id, tags: [tag], created: image.created }))
+		const byId = new Map<
+			string,
+			{ id: string; tags: string[]; digests: string[]; created: number }
+		>();
+		for (const [tag, image] of this.images) {
+			const entry = byId.get(image.id) ?? {
+				id: image.id,
+				tags: [],
+				digests: this.imageDigests.get(image.id) ?? [],
+				created: image.created
+			};
+			entry.tags.push(tag);
+			byId.set(image.id, entry);
+		}
+		return [...byId.values()]
+			.filter((image) => image.tags.some((tag) => tag.startsWith(`${repository}:`)))
 			.sort((a, b) => b.created - a.created);
 	}
 	async removeImage(id: string) {
 		this.calls.push(`rmi ${id}`);
+		// by one of its names: that name goes
+		if (this.images.has(id)) this.images.delete(id);
 		for (const [tag, image] of this.images) if (image.id === id) this.images.delete(tag);
 	}
 	/** Containers the kernel killed something in for its memory. */

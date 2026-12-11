@@ -48,6 +48,7 @@
 	let tab = $state('overview');
 	let manualUpdate = $state(false);
 	let edgeSwitch = $state(0);
+	let registrySwitch = $state(0);
 
 	const percent = (used: number, total: number | null) =>
 		total ? Math.min(100, Math.round((used / total) * 100)) : 0;
@@ -182,6 +183,16 @@
 		const done = accepted && (await configure({ edge }));
 		if (!done) edgeSwitch++;
 	}
+
+	async function hostRegistry() {
+		const accepted = await confirmAction({
+			title: `Host the image registry on ${node.name}?`,
+			description: `The registry starts empty here: images in the old one aren't copied over, so a service whose image was only there builds again the next time it moves to another node. Its images take room on ${node.name}'s disk.`,
+			confirmLabel: 'Move the registry'
+		});
+		const done = accepted && (await configure({ registry: true }));
+		if (!done) registrySwitch++;
+	}
 	let resizeOpen = $state(false);
 </script>
 
@@ -209,6 +220,7 @@
 					<Badge variant="secondary">Cordoned</Badge>
 				{/if}
 				{#if node.edge}<Badge variant="outline">Edge</Badge>{/if}
+				{#if node.registry}<Badge variant="outline">Registry</Badge>{/if}
 				{#if node.spot}<Badge variant="outline">Spot</Badge>{/if}
 				{#if node.pool}<Badge variant="outline">Pool {node.pool.name}</Badge>{/if}
 				<span class="ml-auto text-xs text-muted-foreground">
@@ -486,6 +498,27 @@
 							: 'Requires TCP 80 and 443 forwarded to this node on your router or firewall.'}
 					</Field.Description>
 				</Field.Field>
+
+				{#if node.registry || (node.mesh && node.features.includes('registry'))}
+					<Field.Field>
+						<label class="flex items-center gap-2">
+							{#key registrySwitch}
+								<Switch
+									checked={node.registry}
+									disabled={node.registry}
+									onCheckedChange={(on) => (on ? hostRegistry() : registrySwitch++)}
+									aria-label="Image registry"
+								/>
+							{/key}
+							Image registry: keep the images Tramline builds
+						</label>
+						<Field.Description>
+							{node.registry
+								? 'Every node pulls built images from here. Switch it on for another node to move it.'
+								: 'Moves the registry here, empty. Other nodes reach it over the mesh.'}
+						</Field.Description>
+					</Field.Field>
+				{/if}
 
 				<form
 					class="space-y-2"

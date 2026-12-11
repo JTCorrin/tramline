@@ -14,6 +14,7 @@ import {
 	roomToBuild
 } from '../build-memory';
 import { credentialsWaiting } from '../../domain/buckets/lifecycle';
+import { knowsRegistry, registryImage } from '../image-registry';
 
 export type DeploymentRow = typeof deployment.$inferSelect;
 export type ContainerRow = typeof container.$inferSelect;
@@ -41,6 +42,8 @@ export interface Cluster {
 	placed: DeploymentRow[];
 	/** Node pools, for the environment each one's machines are kept for. */
 	pools?: Map<string, { forEnvironment: boolean; environmentId: string | null }>;
+	/** The node hosting the image registry, while it's online: images there can be pulled anywhere. */
+	registry?: string | null;
 }
 
 /** A pool's machines take only its environment's work; a pool's whose environment was deleted take none. */
@@ -60,12 +63,14 @@ export function servesEnvironment(n: NodeRow, environmentId: string, pools: Clus
  * request when there is none).
  *
  * Replicas of a registry image spread over as many nodes as there are,
- * fewest replicas first. Otherwise, preferences: the node that built the
- * image (others don't have it), a node already running the same environment
- * (which saves a hop over the mesh), and the least loaded by its requests.
+ * fewest replicas first, and so do a built image's once it's in the install's
+ * image registry. Otherwise, preferences: the node that built the image
+ * (others don't have it, unless it's in the registry), a node already running
+ * the same environment (which saves a hop over the mesh), and the least
+ * loaded by its requests.
  */
 export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: number): Transition {
-	const { online, all, placed, pools } = cluster;
+	const { online, all, placed, pools, registry } = cluster;
 	const named = (id: string) => all.find((n) => n.id === id)?.name ?? 'the node';
 
 	// a service with a volume runs where its data is
@@ -246,11 +251,14 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		const gpu = !gpus || free.get(n.id)!.length >= gpus.count * count;
 		return memory && cpu && gpu;
 	};
-	// a built image lives on the node that built it; anywhere else builds it again
+	// a built image lives on the node that built it; anywhere else builds it again, unless
+	// it's in the registry, where any node whose agent knows the registry pulls it
 	const builtOn =
 		dep.config.source?.type === 'repo' && dep.image ? builder(db, dep.image) : undefined;
+	const pullable = !!registry && !!registryImage(dep.image);
+	const canPull = (n: NodeRow) => pullable && knowsRegistry(n);
 	const buildsHere = (n: NodeRow) =>
-		dep.config.source?.type === 'repo' && (!dep.image || n.id !== builtOn);
+		dep.config.source?.type === 'repo' && (!dep.image || (n.id !== builtOn && !canPull(n)));
 	// a build needs memory left over on its node, or it could take the node down with it
 	const buildRoom = (n: NodeRow) =>
 		!buildsHere(n) ||
@@ -272,16 +280,23 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			: others.filter((d) => nodesOf(d).includes(n.id)).length;
 	};
 
-	// Replicas of a registry image spread across nodes, since every node can pull it. A
-	// built image is only on the node that built it, and data or a pin holds a service to one node.
-	const spread = replicas > 1 && !home && !pin && dep.config.source?.type === 'image';
+	// Replicas of a registry image spread across nodes, since every node can pull it, and so
+	// do a built image's once it's in the install's registry. Otherwise a built image is only
+	// on the node that built it, and data or a pin holds a service to one node.
+	const spreadable =
+		dep.config.source?.type === 'image'
+			? candidates
+			: pullable
+				? candidates.filter((n) => canPull(n) || n.id === builtOn)
+				: [];
+	const spread = replicas > 1 && !home && !pin && spreadable.length > 0;
 	let target: NodeRow;
 	let replicaNodes: string[] | null = null;
 	if (spread) {
 		const count = new Map<string, number>();
 		const chosen: NodeRow[] = [];
 		for (let r = 0; r < replicas; r++) {
-			const fits = candidates.filter((n) => room(n, (count.get(n.id) ?? 0) + 1));
+			const fits = spreadable.filter((n) => room(n, (count.get(n.id) ?? 0) + 1));
 			if (!fits.length) return { message: waitingFor(one, replicas, gpus) };
 			const best = fits
 				.map((n, order) => ({ n, order }))
@@ -332,7 +347,7 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		}
 	}
 	const gpuSet = gpus ? { replicaGpus } : {};
-	const rebuild = Boolean(builtOn !== undefined && target.id !== builtOn);
+	const rebuild = Boolean(builtOn !== undefined && target.id !== builtOn && !canPull(target));
 	const image = rebuild ? null : dep.image;
 
 	if (dep.config.source?.type === 'image' && !image && scanMode(dep) !== 'off') {

@@ -28,6 +28,7 @@ import {
 import type { MachineAction, OfferGpu } from '../db/schema';
 import { newId } from '../ids';
 import { notifyNodes } from '../nodes/bus';
+import { knowsRegistry, moveRegistry } from '../nodes/image-registry';
 import { meshMembers, routes } from '../nodes/mesh';
 import { heldOn } from '../nodes/gpus';
 import { nodesOf, onNode, reservedOn } from '../nodes/placement';
@@ -133,6 +134,7 @@ export function list(ctx: Ctx): NodeSummary[] {
 				cordoned: row.cordoned,
 				draining: row.draining,
 				edge: row.edge,
+				registry: row.registry,
 				edgePorts:
 					account && row.providerNodeId && opensEdgePorts(getAdapter(account.adapter))
 						? ('managed' as const)
@@ -275,13 +277,22 @@ function requireNode(ctx: Ctx, id: string) {
  * ends a drain. An edge node serves every public domain: on a machine an
  * adapter created, the adapter opens TCP 80 and 443 to it first (or closes
  * them), and if it can't, nothing changes. The mesh endpoint is where other
- * nodes reach this one.
+ * nodes reach this one. Moving the image registry here starts it empty.
  */
 export async function update(ctx: Ctx, id: string, input: UpdateNode) {
 	requireInstallAdmin(ctx, 'change nodes');
 	const row = requireNode(ctx, id);
 	if (input.edge !== undefined && input.edge !== row.edge) {
 		await setMachineEdge(ctx, row, input.edge);
+	}
+	if (input.registry && !row.registry) {
+		if (!knowsRegistry(row)) {
+			throw new AppError(
+				'conflict',
+				`${row.name}'s agent can't host the image registry: update it first`
+			);
+		}
+		moveRegistry(ctx.db, row.id);
 	}
 	const changes = {
 		...(input.cordoned === true ? { cordoned: true } : {}),

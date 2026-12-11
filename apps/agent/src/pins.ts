@@ -42,3 +42,10 @@ export const TRIVY = {
 /** Forwards one TCP port for a mesh link: a few MB, nothing else in it. */
 export const SOCAT_IMAGE =
 	'alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e';
+
+/**
+ * The install's image registry (CNCF Distribution). Its entrypoint serves the
+ * config file it's given, and runs `registry garbage-collect` for clean-ups.
+ */
+export const REGISTRY_IMAGE =
+	'registry:3.1.4@sha256:638d463b27fba27db23aede408d3460dbf887a5062d5035d05cfeea5505df1e7';
