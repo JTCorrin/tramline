@@ -28,6 +28,12 @@ if (process.argv[2] === 'mesh') {
 	await runMeshDaemon(MESH_CONFIG_PATH);
 }
 
+// the image registry's gate runs this same program in registry-gate mode
+if (process.argv[2] === 'registry-gate') {
+	const { runRegistryGate } = await import('./registry-gate');
+	await runRegistryGate();
+}
+
 // the firewall container runs this same program in firewall mode
 if (process.argv[2] === 'firewall') {
 	const { runFirewallDaemon, FIREWALL_CONFIG_PATH } = await import('./firewall');

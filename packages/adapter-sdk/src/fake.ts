@@ -23,7 +23,10 @@ const credentials = z.object({
  * its state. `onCreate` can play the part of the machine booting and
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
  * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
- * `resizeDisk` call; machines start with 40 GB disks (`disks`). `extraOffers`
+ * `resizeDisk` call; machines start with 40 GB disks (`disks`). `restartCalls`
+ * lists the machines `restart` was asked to restart, in order, and
+ * `resizeCalls` every `resize`, which records the new size on the machine's
+ * `spec.offer`. `extraOffers`
  * are sizes it offers in fake-1 besides Small and GPU. Its object storage
  * keeps `buckets` (whose `objects` tests can set) and `keys`, each limited to
  * one bucket (or, with `keyScope: 'account'`, one key for all); `storageCalls` lists
@@ -46,6 +49,8 @@ export function fakeAdapter(
 	const edgeCalls: { id: string; open: boolean }[] = [];
 	const diskCalls: { id: string; sizeGb: number }[] = [];
 	const disks = new Map<string, number>();
+	const restartCalls: string[] = [];
+	const resizeCalls: { id: string; offer: string }[] = [];
 	const buckets = new Map<string, { region: string; objects: number; bytes: number }>();
 	/** With `keyScope: 'account'`, the key every bucket gets; a test can replace it. */
 	const accountKey: StorageKey = {
@@ -84,7 +89,9 @@ export function fakeAdapter(
 			gpus: true,
 			inventory: true,
 			edgePorts: true,
-			diskResize: true
+			diskResize: true,
+			restart: true,
+			resize: { shrink: true, growsDisk: false, addressMayChange: true }
 		},
 		validate: check,
 		async listRegions(creds) {
@@ -179,6 +186,22 @@ export function fakeAdapter(
 			}
 			disks.set(id, sizeGb);
 		},
+		async restart(creds, id) {
+			await check(creds);
+			if (!machines.has(id)) throw new AdapterError(`There is no machine ${id}`);
+			restartCalls.push(id);
+		},
+		async resize(creds, id, offer) {
+			await check(creds);
+			const machine = machines.get(id);
+			if (!machine) throw new AdapterError(`There is no machine ${id}`);
+			const size = (await adapter.listOffers(creds, machine.region ?? '')).find(
+				(o) => o.id === offer
+			);
+			if (!size) throw new AdapterError(`No size ${offer} in ${machine.region}`);
+			resizeCalls.push({ id, offer });
+			machine.spec = { ...machine.spec, offer };
+		},
 		storage: {
 			keyScope: options.keyScope ?? 'service',
 			encryptedAtRest: true,
@@ -246,6 +269,8 @@ export function fakeAdapter(
 		edgeCalls,
 		diskCalls,
 		disks,
+		restartCalls,
+		resizeCalls,
 		buckets,
 		keys,
 		storageCalls,

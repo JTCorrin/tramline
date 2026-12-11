@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f0049bb6-b892-408e-adf8-c6114fdf4c5f",
+  "id": "114bc858-5244-4998-a830-9ba286519c63",
   "prevId": "034142c0-ffcd-4e5c-8ba1-89dfe2201329",
   "tables": {
     "account": {
@@ -2906,6 +2906,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "mesh_endpoint_pinned": {
+          "name": "mesh_endpoint_pinned",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "public_address": {
+          "name": "public_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "containment": {
           "name": "containment",
           "type": "text",
@@ -4197,20 +4212,6 @@
         },
         "usage_at": {
           "name": "usage_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "prices": {
-          "name": "prices",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "prices_at": {
-          "name": "prices_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

@@ -69,6 +69,8 @@ You need three things: an AWS account, an IAM user's access key with the policy 
    			"Effect": "Allow",
    			"Action": [
    				"lightsail:DeleteInstance",
+   				"lightsail:RebootInstance",
+   				"lightsail:StartInstance",
    				"lightsail:PutInstancePublicPorts",
    				"lightsail:OpenInstancePublicPorts",
    				"lightsail:CloseInstancePublicPorts",
@@ -99,7 +101,7 @@ You need three things: an AWS account, an IAM user's access key with the policy 
    }
    ```
 
-   - `CreateOnlyTagged` means the key can only create instances tagged `tramline=node`, and `ChangeOnlyTagged` that it can only delete, open ports on, or change the metadata settings of instances with that tag. These are exactly the actions Tramline calls; there is no `lightsail:*`.
+   - `CreateOnlyTagged` means the key can only create instances tagged `tramline=node`, and `ChangeOnlyTagged` that it can only delete, restart, open ports on, or change the metadata settings of instances with that tag. These are exactly the actions Tramline calls; there is no `lightsail:*`.
    - `TagOnlyAsTramline`: Lightsail needs `lightsail:TagResource` to tag an instance as it's created, and to tag the `tramline-no-login` key pair. IAM can't tell tagging a new instance from tagging an existing one, so a leaked key could tag one of your other Lightsail instances `tramline=node` and then delete it. If the account runs Lightsail instances you care about, give Tramline an AWS account of its own (AWS Organizations makes that free and quick).
    - `CreateBucketsOnlyTagged` and `ChangeOnlyTaggedBuckets` are for buckets (below): Tramline can only make buckets tagged `tramline=bucket`, and only change, delete or make keys for buckets with that tag. Leave them out if you won't put buckets on this account.
    - `NoLoginKey` imports the public half of a key pair once per region (below). Lightsail doesn't support tag conditions on importing keys.

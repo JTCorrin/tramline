@@ -265,6 +265,71 @@ describe('scheduling', () => {
 	});
 });
 
+describe('builds and memory', () => {
+	function addRepo(ctx: Ctx, projectId: string, envId: string, name: string) {
+		const svc = services.create(ctx, {
+			projectId,
+			kind: 'repo',
+			source: {
+				type: 'repo',
+				repo: `https://github.com/acme/${name}`,
+				branch: 'main',
+				rootDirectory: '/'
+			}
+		});
+		services.stageConfig(ctx, svc.id, envId, { build: { scan: 'off' } });
+		return svc;
+	}
+
+	/** A cordoned local node and a 2 GB one running a service that reserves `reservedMb`. */
+	async function smallNode(reservedMb: number) {
+		const fixture = setup();
+		const { ctx, project, env, local } = fixture;
+		await nodes.update(ctx, local.id, { cordoned: true });
+		const small = enroll(ctx, 'small', { memoryMb: 2048 });
+		const app = addService(ctx, project.id, env.id, { deploy: { memoryMb: reservedMb } });
+		expect(deployAll(ctx, env.id)[app.id]!.nodeId).toBe(small.id);
+		return { ...fixture, small };
+	}
+
+	it('gives a build what the node has left, and holds it there while it builds', async () => {
+		const { ctx, project, env, small } = await smallNode(512);
+		const api = addRepo(ctx, project.id, env.id, 'api');
+		expect(deployAll(ctx, env.id)[api.id]).toMatchObject({ status: 'building', nodeId: small.id });
+		// 2048 MB, less the system's 256 and the service's 512
+		const desired = buildDesiredState(ctx.db, testSecrets, ctx.settings, small.id);
+		expect(desired.builds).toEqual([expect.objectContaining({ memoryMb: 1280 })]);
+
+		// the build's memory is spoken for: nothing that needs memory piles on, nor another build
+		const cache = addService(ctx, project.id, env.id, { deploy: { memoryRequestMb: 300 } });
+		expect(deployAll(ctx, env.id)[cache.id]!.message).toBe(
+			'Waiting for a node with 300 MB of memory free'
+		);
+		const web = addRepo(ctx, project.id, env.id, 'web');
+		expect(deployAll(ctx, env.id)[web.id]).toMatchObject({
+			status: 'queued',
+			message: "Waiting for the build on small to finish: there isn't memory there for another"
+		});
+	});
+
+	it('waits to build where the services leave too little memory', async () => {
+		const { ctx, project, env } = await smallNode(1200);
+		const api = addRepo(ctx, project.id, env.id, 'api');
+		expect(deployAll(ctx, env.id)[api.id]).toMatchObject({
+			status: 'queued',
+			message: 'Waiting for a node with 1024 MB of memory free to build this service'
+		});
+		// a roomier node takes it
+		const big = enroll(ctx, 'big', { memoryMb: 16_384 });
+		reconcile(ctx.db, ctx.settings);
+		const row = ctx.db.select().from(deployment).where(eq(deployment.serviceId, api.id)).get()!;
+		expect(row).toMatchObject({ status: 'building', nodeId: big.id });
+		expect(buildDesiredState(ctx.db, testSecrets, ctx.settings, big.id).builds).toEqual([
+			expect.objectContaining({ memoryMb: 4096 })
+		]);
+	});
+});
+
 describe('requests and spreading', () => {
 	it('packs by CPU and memory requests, with a limit standing in for a missing request', async () => {
 		const { ctx, project, env, local } = setup();

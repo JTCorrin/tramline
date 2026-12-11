@@ -11,6 +11,7 @@ import {
 	securityEvent,
 	service
 } from '../db/schema';
+import { machineBusy } from '../nodes/machine-action';
 import { newId } from '../ids';
 import { trafficConditions } from '../traffic/alerts';
 import { MINUTE, pruneMetrics, rollUp } from './store';
@@ -62,12 +63,18 @@ function conditions(db: DbOrTx, now: number): Condition[] {
 
 	// nodes that reported before and have gone quiet; a node that never reported is still enrolling
 	for (const n of db
-		.select({ id: node.id, name: node.name, lastSeenAt: node.lastSeenAt })
+		.select({
+			id: node.id,
+			name: node.name,
+			lastSeenAt: node.lastSeenAt,
+			machineAction: node.machineAction
+		})
 		.from(node)
 		.where(isNotNull(node.lastSeenAt))
 		.all()) {
 		const silent = now - n.lastSeenAt!.getTime();
-		if (silent >= OFFLINE_AFTER_MS) {
+		// quiet because it's restarting, which the node shows; an alert if it doesn't come back
+		if (silent >= OFFLINE_AFTER_MS && !machineBusy(n.machineAction, now)) {
 			found.push({
 				kind: 'node_offline',
 				nodeId: n.id,

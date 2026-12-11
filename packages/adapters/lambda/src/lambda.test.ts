@@ -32,6 +32,8 @@ interface StoredInstance {
 	name?: string;
 	ip?: string;
 	status: string;
+	/** How many times it was restarted */
+	restarts?: number;
 	ssh_key_names: string[];
 	file_system_names: string[];
 	region: { name: string; description: string };
@@ -250,6 +252,22 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			polls: 0
 		});
 		return json({ data: { instance_ids: [id] } });
+	}
+	if (method === 'POST' && path === 'instance-operations/restart') {
+		const done = [];
+		for (const id of body.instance_ids as string[]) {
+			const found = instances.get(id);
+			if (!found) {
+				return lambdaError(
+					404,
+					'global/object-does-not-exist',
+					'Specified instance does not exist.'
+				);
+			}
+			found.restarts = (found.restarts ?? 0) + 1;
+			done.push(view(found));
+		}
+		return json({ data: { restarted_instances: done } });
 	}
 	if (method === 'POST' && path === 'instance-operations/terminate') {
 		const done = [];
@@ -526,6 +544,19 @@ describe('Lambda adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		expect(requests.filter((r) => r === 'POST instance-operations/terminate')).toHaveLength(1);
 		await adapter.destroyNode(creds(), '0000000000000000000000000000ffff');
+	});
+
+	it('restarts instances it launched, and no others', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.restart!(creds(), node.id);
+		expect(instances.get(node.id)!.restarts).toBe(1);
+		await expect(adapter.restart!(creds(), 'theirs0000000000000000000000000')).rejects.toThrow(
+			/left alone/
+		);
+		expect(instances.get('theirs0000000000000000000000000')!.restarts).toBeUndefined();
+		await expect(adapter.restart!(creds(), '0000000000000000000000000000ffff')).rejects.toThrow(
+			/There is no instance/
+		);
 	});
 
 	it('waits out rate limits, and explains Lambda’s other refusals', async () => {

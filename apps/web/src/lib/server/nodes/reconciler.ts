@@ -27,6 +27,7 @@ import {
 	type DeploymentRow,
 	type Transition
 } from './reconciler/schedule';
+import { ensureRegistryHost, knowsRegistry } from './image-registry';
 import { isOnline } from './registry';
 import { PRE_DEPLOY_RUNNING, preDeploy, preDeployRuns, preparing } from './predeploy';
 import { ensureVolume, recreatePlan } from './volumes';
@@ -64,10 +65,12 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 			([key, value]) => dep[key as keyof DeploymentRow] !== value
 		);
 		const replicaNodes = t.replicaNodes !== undefined ? t.replicaNodes : dep.replicaNodes;
+		// null takes it off its node: a build that's placed afterwards goes back to the queue
+		const nodeId = t.nodeId !== undefined ? t.nodeId : dep.nodeId;
 		if (
 			status === dep.status &&
 			t.message === dep.message &&
-			(t.nodeId ?? dep.nodeId) === dep.nodeId &&
+			nodeId === dep.nodeId &&
 			JSON.stringify(replicaNodes) === JSON.stringify(dep.replicaNodes) &&
 			!extra.length
 		) {
@@ -78,7 +81,7 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 			.set({
 				status,
 				message: t.message,
-				nodeId: t.nodeId ?? dep.nodeId,
+				nodeId,
 				replicaNodes,
 				startedAt: t.startedAt ?? dep.startedAt,
 				...Object.fromEntries(extra)
@@ -90,14 +93,21 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		changed.set(dep.id, row);
 	};
 
+	// a second node in the mesh brings the image registry
+	ensureRegistryHost(db, now);
 	const nodes = db.select().from(node).orderBy(asc(node.createdAt)).all();
 	const online = nodes.filter((n) => isOnline(n, now));
+	const registryHost = online.find((n) => n.registry && knowsRegistry(n))?.id ?? null;
 	const pools = new Map(
 		db
 			.select({
 				id: nodePool.id,
+				name: nodePool.name,
 				forEnvironment: nodePool.forEnvironment,
-				environmentId: nodePool.environmentId
+				environmentId: nodePool.environmentId,
+				builds: nodePool.builds,
+				removing: nodePool.removing,
+				maxNodes: nodePool.maxNodes
 			})
 			.from(nodePool)
 			.all()
@@ -147,11 +157,12 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 	// schedule first, so the recreate plan below sees what was just scheduled
 	const placed = active.filter((d) => d.status !== 'queued' && d.nodeId);
 	for (const dep of active.filter((d) => d.status === 'queued')) {
-		const t = schedule(db, dep, { online, all: nodes, placed, pools }, now);
+		const t = schedule(db, dep, { online, all: nodes, placed, pools, registry: registryHost }, now);
 		apply(dep, t);
 		if (t.nodeId) {
 			placed.push({
 				...dep,
+				status: t.status ?? dep.status,
 				nodeId: t.nodeId,
 				replicaNodes: t.replicaNodes ?? null,
 				replicaGpus: t.set?.replicaGpus ?? null
