@@ -211,9 +211,6 @@ export class GateConfigFile {
 	}
 }
 
-/** A request's own text, for a log line: no line breaks or other control characters. */
-const printable = (value: string) => value.replace(/\p{Cc}/gu, '?').replace(/[\r\n]/g, '?');
-
 /** The gate's HTTP server: authorizes each request, then streams it to the registry and back. */
 export function createGate(config: () => GateConfig | null, log = console.error) {
 	const signIns = new SignIns();
@@ -254,9 +251,8 @@ export function createGate(config: () => GateConfig | null, log = console.error)
 			}
 		);
 		forward.on('error', (error) => {
-			log(
-				`[registry-gate] ${printable(`${request.method} ${verdict.path}`)}: ${printable(error.message)}`
-			);
+			// nothing of the request goes in the log: it's the sender's text
+			log(`[registry-gate] the registry didn't answer: ${error.message}`);
 			if (!response.headersSent) send(502, 'UNAVAILABLE', 'the registry is not answering');
 			else response.destroy();
 		});
