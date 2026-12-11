@@ -9,6 +9,10 @@ import { makeGarageKeys, sweepBuckets } from './lifecycle';
 
 /** How often a provider bucket's size is counted. */
 export const USAGE_EVERY_MS = 10 * 60_000;
+/** How often a provider bucket's prices are asked for again (from its adapter's table). */
+export const PRICES_EVERY_MS = 24 * 3600_000;
+/** When the adapter didn't know them (e.g. no exchange rate), they're asked for again after this. */
+export const PRICES_RETRY_MS = 10 * 60_000;
 /** A failed provider call is tried again after this, doubling up to RETRY_MAX_MS. */
 export const RETRY_FIRST_MS = 30_000;
 export const RETRY_MAX_MS = 30 * 60_000;
@@ -17,12 +21,14 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const backoff = (attempts: number) => Math.min(RETRY_FIRST_MS * 2 ** attempts, RETRY_MAX_MS);
 
 type BucketRow = typeof bucket.$inferSelect;
+type KeyRow = typeof bucketKey.$inferSelect;
 
 /**
  * The provider's side of buckets, which can take a while and so runs apart
  * from deploys: making buckets, issuing keys for the deployments waiting
  * on them, revoking keys nothing uses, deleting buckets whose service or
- * environment is gone, and counting what they hold. Self-hosted buckets are
+ * environment is gone, counting what they hold, and keeping the provider's
+ * prices for them (see `bucketCosts`). Self-hosted buckets are
  * the agent's (see `recordBucketReports`).
  */
 export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) {
@@ -84,31 +90,63 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 			}
 		}
 
-		const keys = db.select().from(bucketKey).where(eq(bucketKey.bucketId, row.id)).all();
-		for (const key of keys) {
+		// Where a provider's keys can't be limited to one service (`bucket`: a few per
+		// bucket; `account`: one for everything), the bucket's services share one key:
+		// each keeps its own row, so references and revocation work as for per-service
+		// keys, but the provider makes one key and it's revoked once no row uses it.
+		const shared = storage.keyScope !== 'service';
+		let keys = db.select().from(bucketKey).where(eq(bucketKey.bucketId, row.id)).all();
+		const sharing = (key: KeyRow) =>
+			keys.filter((k) => k.id !== key.id && k.providerKeyId === key.providerKeyId);
+		for (const key of [...keys]) {
+			if (!keys.includes(key)) continue;
 			if (key.retryAt && key.retryAt.getTime() > now) continue;
 			try {
 				if (key.status === 'revoking') {
+					const others = shared && key.providerKeyId ? sharing(key) : [];
+					// another service still uses the shared key: only this service's row goes
+					if (others.some((k) => k.status !== 'revoking')) {
+						db.delete(bucketKey).where(eq(bucketKey.id, key.id)).run();
+						keys = keys.filter((k) => k !== key);
+						continue;
+					}
 					if (key.providerKeyId) await storage.revokeKey(creds, target(row), key.providerKeyId);
-					db.delete(bucketKey).where(eq(bucketKey.id, key.id)).run();
+					for (const gone of [key, ...others]) {
+						db.delete(bucketKey).where(eq(bucketKey.id, gone.id)).run();
+					}
+					keys = keys.filter((k) => k !== key && !others.includes(k));
 				} else if (
 					(key.status === 'pending' || key.status === 'failed') &&
 					row.status === 'ready' &&
 					!key.providerKeyId
 				) {
-					const made = await storage.issueKey(creds, target(row), `tramline-${key.serviceId}`);
+					const existing = shared
+						? keys.find((k) => k.status === 'active' && k.providerKeyId && k.secretKey)
+						: undefined;
+					const made = existing
+						? null
+						: await storage.issueKey(
+								creds,
+								target(row),
+								// a shared key is the bucket's, not one service's
+								shared ? `tramline-${row.name}` : `tramline-${key.serviceId}`
+							);
+					const values = existing
+						? {
+								accessKeyId: existing.accessKeyId,
+								secretKey: existing.secretKey,
+								providerKeyId: existing.providerKeyId
+							}
+						: {
+								accessKeyId: made!.accessKeyId,
+								secretKey: secrets.encrypt(made!.secretAccessKey),
+								providerKeyId: made!.id
+							};
 					db.update(bucketKey)
-						.set({
-							status: 'active',
-							error: null,
-							attempts: 0,
-							retryAt: null,
-							accessKeyId: made.accessKeyId,
-							secretKey: secrets.encrypt(made.secretAccessKey),
-							providerKeyId: made.id
-						})
+						.set({ status: 'active', error: null, attempts: 0, retryAt: null, ...values })
 						.where(eq(bucketKey.id, key.id))
 						.run();
+					Object.assign(key, { status: 'active', ...values });
 					changed = true;
 				}
 			} catch (error) {
@@ -121,6 +159,35 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 					})
 					.where(eq(bucketKey.id, key.id))
 					.run();
+			}
+		}
+
+		// The account's one key is the one its owner pasted in, and they may have replaced it
+		// since services were given a copy: they get the new one. Issuing an account-wide
+		// key makes no provider call, so it's checked every time.
+		const copies = keys.filter((k) => k.status === 'active' && k.secretKey);
+		if (storage.keyScope === 'account' && row.status === 'ready' && copies.length) {
+			try {
+				const current = await storage.issueKey(creds, target(row), `tramline-${row.name}`);
+				for (const key of copies) {
+					if (
+						key.accessKeyId === current.accessKeyId &&
+						secrets.decrypt(key.secretKey!) === current.secretAccessKey
+					) {
+						continue;
+					}
+					db.update(bucketKey)
+						.set({
+							accessKeyId: current.accessKeyId,
+							secretKey: secrets.encrypt(current.secretAccessKey),
+							providerKeyId: current.id
+						})
+						.where(eq(bucketKey.id, key.id))
+						.run();
+					changed = true;
+				}
+			} catch {
+				// checked again next time
 			}
 		}
 
@@ -155,6 +222,24 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 			} catch {
 				// counted next time
 			}
+		}
+
+		// only once it's made: writing to a failed bucket would put off its retry
+		if (
+			row.status === 'ready' &&
+			storage.prices &&
+			now - (row.pricesAt?.getTime() ?? 0) >= PRICES_EVERY_MS
+		) {
+			const prices = await storage.prices(row.region).catch(() => null);
+			db.update(bucket)
+				.set(
+					prices
+						? { prices, pricesAt: new Date(now) }
+						: // kept as they were, and asked for again soon
+							{ pricesAt: new Date(now - PRICES_EVERY_MS + PRICES_RETRY_MS) }
+				)
+				.where(eq(bucket.id, row.id))
+				.run();
 		}
 	}
 	// deployments waiting on keys can go on

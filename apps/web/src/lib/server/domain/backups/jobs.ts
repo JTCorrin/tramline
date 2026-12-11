@@ -1,20 +1,33 @@
 import type {
+	BackupVia,
 	DesiredBackup,
 	DesiredDrill,
 	DesiredRestore,
 	DesiredState,
 	JobReport
 } from '@tramline/contracts';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { presign } from '../../backups/s3';
 import type { Secrets } from '../../crypto';
 import type { DbOrTx } from '../../db/client';
-import { backup, deployment, drill, restore, service, volume } from '../../db/schema';
+import {
+	backup,
+	backupStorage,
+	bucket,
+	deployment,
+	drill,
+	project,
+	restore,
+	service,
+	volume
+} from '../../db/schema';
 import { publish } from '../../events';
-import { containerName, RUNNING_STATUSES } from '../../nodes/names';
+import { linkName } from '../../nodes/mesh';
+import { containerName, networkName, RUNNING_STATUSES } from '../../nodes/names';
+import { GARAGE_S3_PORT } from '../buckets/names';
 import { volumeName } from '../../nodes/volumes';
 import type { BackupRow, VolumeRow } from './records';
-import { loadTarget } from './storage';
+import { loadTarget, type BackupTarget } from './storage';
 
 /** Presigned URLs live this long; a backup that takes longer is retried by the schedule. */
 export const URL_TTL_SECONDS = 6 * 3600;
@@ -85,7 +98,8 @@ export function backupJobs(db: DbOrTx, nodeId: string) {
 		container: b.kind === 'volume' ? null : running(v),
 		volume: volumeName(v.id),
 		url: null,
-		key: null
+		key: null,
+		via: null
 	}));
 	const desiredRestores: DesiredRestore[] = restores.map(
 		({ restore: r, backup: b, volume: v }) => ({
@@ -100,7 +114,8 @@ export function backupJobs(db: DbOrTx, nodeId: string) {
 					: [],
 			volume: volumeName(v.id),
 			url: null,
-			key: null
+			key: null,
+			via: null
 		})
 	);
 	// a Postgres drill restores into the same image the service runs
@@ -114,16 +129,63 @@ export function backupJobs(db: DbOrTx, nodeId: string) {
 		kind: b.kind,
 		image: b.kind === 'postgres' ? image(v) : null,
 		url: null,
-		key: null
+		key: null,
+		via: null
 	}));
 	return { backups: desiredBackups, restores: desiredRestores, drills: desiredDrills };
 }
 
-/** Adds each job's presigned URL and decrypted key, just before the state is sent. */
+/**
+ * How a node reaches a self-hosted target: from its relay on the bucket's
+ * environment network, to its Garage here or to the mesh link to it.
+ */
+function viaFor(target: BackupTarget, nodeId: string): BackupVia | null {
+	const garage = target.canvas?.garage;
+	if (!garage) return null;
+	const { serviceId, environmentId } = target.canvas!;
+	return {
+		network: networkName(environmentId),
+		container:
+			garage.nodeId === nodeId
+				? containerName(garage.deploymentId, 0)
+				: linkName(environmentId, serviceId),
+		port: GARAGE_S3_PORT
+	};
+}
+
+/**
+ * The environment networks a node joins for self-hosted backup storage: that
+ * of each organization's backup bucket that runs on Garage, when the
+ * organization has volumes here. On it, its relay reaches the bucket (and
+ * the mesh links it there, when Garage runs elsewhere).
+ */
+export function backupNetworks(db: DbOrTx, nodeId: string): string[] {
+	const targets = db
+		.select({ organizationId: backupStorage.organizationId, environmentId: bucket.environmentId })
+		.from(backupStorage)
+		.innerJoin(bucket, eq(bucket.id, backupStorage.bucketId))
+		.where(isNull(bucket.accountId))
+		.all();
+	if (!targets.length) return [];
+	const here = new Set(
+		db
+			.select({ organizationId: project.organizationId })
+			.from(volume)
+			.innerJoin(service, eq(service.id, volume.serviceId))
+			.innerJoin(project, eq(project.id, service.projectId))
+			.where(eq(volume.nodeId, nodeId))
+			.all()
+			.map((r) => r.organizationId)
+	);
+	return targets.filter((t) => here.has(t.organizationId)).map((t) => networkName(t.environmentId));
+}
+
+/** Adds each job's presigned URL and decrypted key, just before the state is sent to `nodeId`. */
 export function attachBackupUrls(
 	db: DbOrTx,
 	secrets: Secrets,
 	desired: DesiredState,
+	nodeId: string,
 	now = new Date()
 ): DesiredState {
 	if (!desired.backups.length && !desired.restores.length && !desired.drills.length) {
@@ -172,7 +234,7 @@ export function attachBackupUrls(
 					.map((row) => [row.id, row])
 			: []
 	);
-	const targets = new Map<string, ReturnType<typeof loadTarget>>();
+	const targets = new Map<string, BackupTarget | null>();
 	const target = (organizationId: string) => {
 		if (!targets.has(organizationId))
 			targets.set(organizationId, loadTarget(db, secrets, organizationId));
@@ -180,10 +242,11 @@ export function attachBackupUrls(
 	};
 	const sign = (row: BackupRow | undefined, method: 'PUT' | 'GET') => {
 		const bucket = row && target(row.organizationId);
-		if (!row || !bucket) return { url: null, key: null };
+		if (!row || !bucket) return { url: null, key: null, via: null };
 		return {
 			url: presign(bucket, method, row.objectKey, { expiresIn: URL_TTL_SECONDS, now }),
-			key: secrets.decrypt(row.wrappedKey)
+			key: secrets.decrypt(row.wrappedKey),
+			via: viaFor(bucket, nodeId)
 		};
 	};
 	return {

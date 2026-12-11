@@ -40,14 +40,16 @@
 		<Popover.Content class="w-80 text-sm" align="end">
 			<p class="mb-2 text-xs text-muted-foreground">
 				Each service's part of the nodes it runs on, by the CPU, memory and GPUs it reserves. What
-				nothing reserves isn't counted.
+				nothing reserves isn't counted. Buckets on a provider cost what they hold.
 			</p>
 			<ul class="space-y-1" data-testid="service-costs">
 				{#each shown.services as s (s.serviceId)}
 					<li class="flex items-baseline gap-2">
 						<span class="truncate">{s.name}</span>
 						<span class="ml-auto shrink-0 text-right text-xs tabular-nums">
-							{#if s.monthly === null}
+							{#if s.monthly === null && s.storage}
+								<span class="text-muted-foreground">price not known yet</span>
+							{:else if s.monthly === null}
 								<span class="text-muted-foreground">on an unpriced node</span>
 							{:else if s.unreserved}
 								<span class="text-muted-foreground">reserves nothing</span>
@@ -65,7 +67,7 @@
 				<span>Spent this month</span>
 				<span class="ml-auto tabular-nums">{money(shown.spent)}</span>
 			</p>
-			{#if !shown.complete}
+			{#if shown.services.some((s) => s.monthly === null && !s.storage)}
 				<p class="mt-2 text-xs text-muted-foreground">
 					Some nodes have no price. An install admin can enter what they cost on the Nodes page.
 				</p>

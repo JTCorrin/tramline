@@ -91,15 +91,19 @@ export interface FakeS3Options {
 	allowed?: (key: string, bucket: string, bucketInfo: FakeBucket | undefined) => boolean;
 	/** The code S3 answers for a name someone else has. */
 	takenCode?: string;
+	/** The bucket and region a request is for; defaults to `<bucket>.<region>.<domain>`. */
+	locate?: (url: URL) => { name: string; region: string };
 }
 
 /** Handles a request to `https://<bucket>.<region>.<domain>/…`. */
 export function fakeS3Request(
 	url: URL,
 	init: RequestInit,
-	{ buckets, secrets, allowed, takenCode = 'BucketAlreadyExists' }: FakeS3Options
+	{ buckets, secrets, allowed, takenCode = 'BucketAlreadyExists', locate }: FakeS3Options
 ) {
-	const [name, region] = url.hostname.split('.');
+	const [name, region] = locate
+		? (({ name, region }) => [name, region])(locate(url))
+		: url.hostname.split('.');
 	const method = init.method ?? 'GET';
 	const body = String(init.body ?? '');
 	const key = verifySigV4(url, init, region!, secrets);

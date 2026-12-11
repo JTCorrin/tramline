@@ -12,6 +12,7 @@ import {
 	type StorageKey
 } from '@tramline/adapter-sdk';
 import { DigitalOceanError, type DigitalOceanClient } from './client';
+import { SPACES_PRICES } from './storage-prices';
 
 /**
  * Spaces buckets, and a key per service: a Spaces access key made through
@@ -196,6 +197,8 @@ export function spacesStorage<Creds>(options: SpacesOptions<Creds>): StorageCapa
 				if (!gone(error)) throw error;
 			}
 		},
+
+		prices: async () => SPACES_PRICES,
 
 		async usage(creds, bucket) {
 			checkName(bucket);

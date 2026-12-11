@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Move } from './moves';
 import { BackupKind } from './backups';
 import { BUCKET_NAME } from './buckets';
+import { NodeBuilds } from './pools';
 import { ScanMode, ScanResult } from './scan';
 import { PRIVATE_CIDR } from './services';
 
@@ -27,6 +28,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
  * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
  * `registry`: it reaches the install's image registry, pushes what it builds there and can host it (`DesiredState.registry`).
+ * `bucket-relay`: it carries the object browser's S3 requests to a Garage it runs (`DesiredState.bucketRequests`).
  */
 export const AGENT_FEATURES = [
 	'tunnel',
@@ -38,7 +40,8 @@ export const AGENT_FEATURES = [
 	'spot-notice',
 	'control-plane-update',
 	'buckets',
-	'registry'
+	'registry',
+	'bucket-relay'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -325,6 +328,20 @@ export type DesiredScan = z.infer<typeof DesiredScan>;
  * it with `key`, then uploads it to `url`, a presigned URL that allows only
  * that one upload. `url` and `key` are attached when the state is served.
  */
+/**
+ * How a job reaches a self-hosted bucket: the URL is signed for the bucket's
+ * private name, which only answers on its environment's network, so the
+ * agent sends it from its relay container there, to `container` (the bucket's
+ * Garage on this node, or the mesh link to it on another).
+ */
+export const BackupVia = z.object({
+	network: z.string(),
+	container: z.string(),
+	port: z.number().int()
+});
+
+export type BackupVia = z.infer<typeof BackupVia>;
+
 export const DesiredBackup = z.object({
 	id: z.string(),
 	kind: BackupKind,
@@ -333,7 +350,8 @@ export const DesiredBackup = z.object({
 	volume: z.string(),
 	url: z.string().nullable().default(null),
 	/** base64 AES-256 key. */
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredBackup = z.infer<typeof DesiredBackup>;
@@ -352,7 +370,8 @@ export const DesiredRestore = z.object({
 	stop: z.array(z.string()),
 	volume: z.string(),
 	url: z.string().nullable().default(null),
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredRestore = z.infer<typeof DesiredRestore>;
@@ -407,7 +426,8 @@ export const DesiredDrill = z.object({
 	/** The database's image, for a scratch restore. */
 	image: z.string().nullable(),
 	url: z.string().nullable().default(null),
-	key: z.string().nullable().default(null)
+	key: z.string().nullable().default(null),
+	via: BackupVia.nullable().default(null)
 });
 
 export type DesiredDrill = z.infer<typeof DesiredDrill>;
@@ -432,6 +452,51 @@ export const QueryResult = z.discriminatedUnion('ok', [
 ]);
 
 export type QueryResult = z.infer<typeof QueryResult>;
+
+/** The most an object browser request or answer carries through the agent, in bytes. */
+export const BUCKET_RELAY_MAX_BYTES = 8 * 1024 * 1024;
+/** base64 of that, with room for the rest of the answer. */
+const RELAY_BASE64_MAX = Math.ceil(BUCKET_RELAY_MAX_BYTES / 3) * 4;
+
+/**
+ * An S3 request for the object browser to a self-hosted bucket's Garage,
+ * already signed by the control plane: the agent sends it, unchanged, to the
+ * Garage container on its network (from a relay container there, since the
+ * agent itself isn't on environment networks) and posts the response to
+ * `/api/agent/v1/bucket-requests/:id`. It reaches that Garage container only.
+ */
+export const DesiredBucketRequest = z.object({
+	/** `brq_` and hex: it also names the request's body file in the relay container. */
+	id: z.string().regex(/^brq_[0-9a-f]{8,64}$/),
+	/** The Garage container, which this node runs. */
+	container: z.string(),
+	/** Its environment network. */
+	network: z.string(),
+	method: z.enum(['GET', 'HEAD', 'PUT', 'POST', 'DELETE']),
+	/** Path and query, e.g. `/tl-x?list-type=2`. */
+	path: z.string().startsWith('/'),
+	/** Port on the container, e.g. 3900. */
+	port: z.number().int().min(1).max(65535),
+	/** Every header to send, the signed `host` among them. */
+	headers: z.record(z.string(), z.string()),
+	/** base64; null for none. */
+	body: z.string().max(RELAY_BASE64_MAX).nullable()
+});
+
+export type DesiredBucketRequest = z.infer<typeof DesiredBucketRequest>;
+
+export const BucketRelayResult = z.discriminatedUnion('ok', [
+	z.object({
+		ok: z.literal(true),
+		status: z.number().int(),
+		headers: z.record(z.string(), z.string()),
+		/** base64 */
+		body: z.string().max(RELAY_BASE64_MAX)
+	}),
+	z.object({ ok: z.literal(false), error: z.string().max(2_000) })
+]);
+
+export type BucketRelayResult = z.infer<typeof BucketRelayResult>;
 
 export const IngressRoute = z.object({
 	host: z.string(),
@@ -619,6 +684,7 @@ export const DesiredState = z.object({
 	/** Volumes being copied to or from this node; absent when there are none. */
 	transfers: z.array(DesiredTransfer).optional(),
 	queries: z.array(DesiredQuery).default([]),
+	bucketRequests: z.array(DesiredBucketRequest).default([]),
 	/** null on a single-node install, or before the node has a mesh key. */
 	mesh: DesiredMesh.nullable().default(null),
 	tcpProxies: z.array(TcpProxy).default([]),
@@ -943,6 +1009,8 @@ export const NodeSummary = z.object({
 	edge: z.boolean(),
 	/** Hosts the install's image registry, which other nodes pull built images from. */
 	registry: z.boolean(),
+	/** What it does with builds from source (a pool's machines follow their pool). */
+	builds: NodeBuilds,
 	/**
 	 * Who opens TCP 80 and 443 to it for that: `managed` when its adapter
 	 * does, in the provider's firewall, as the edge switch flips; `manual`
@@ -1044,7 +1112,12 @@ export const UpdateNode = z
 		 * Host the image registry here instead. Its images aren't copied over:
 		 * a service whose image was only there builds again when it moves.
 		 */
-		registry: z.literal(true)
+		registry: z.literal(true),
+		/**
+		 * What it does with builds: `only` makes it a build machine, `never`
+		 * leaves building to other nodes. Set a pool's on the pool.
+		 */
+		builds: NodeBuilds
 	})
 	.partial()
 	.strict();

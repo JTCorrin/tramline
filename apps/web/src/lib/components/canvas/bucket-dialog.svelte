@@ -17,6 +17,7 @@
 	import * as Field from '#lib/components/ui/field/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { reportError } from '#lib/forms.js';
+	import { cn } from '#lib/utils.js';
 	import type { AdapterRegion, BucketStorage } from '@tramline/contracts';
 
 	let {
@@ -60,8 +61,10 @@
 
 	const KEYS: Record<StorageAccount['keyScope'], string> = {
 		service: 'Each service that uses it gets a key of its own, which reaches this bucket only.',
-		bucket: "The services that use it share one key: the provider doesn't allow one each.",
-		account: "Keys reach every bucket on the account: the provider can't limit them to one."
+		bucket:
+			'Shared key: the services that use it share one key, which reaches this bucket only. The provider allows only a few keys per bucket.',
+		account:
+			"Shared key: every service using a bucket on this account gets the account's one key, which reaches all its buckets. The provider can't limit a key to one bucket."
 	};
 
 	async function submit(event: SubmitEvent) {
@@ -102,7 +105,10 @@
 					</Select.Root>
 					<Field.Description>
 						{#if account}
-							{KEYS[account.keyScope]}
+							<span
+								class={cn(account.keyScope !== 'service' && 'text-amber-700 dark:text-amber-400')}
+								data-testid="bucket-key-scope">{KEYS[account.keyScope]}</span
+							>
 							{account.encryptedAtRest
 								? 'The provider encrypts what it stores.'
 								: "The provider doesn't encrypt what it stores."}

@@ -34,6 +34,7 @@ import {
 } from './mesh';
 import { buildMemoryMb, reservedByServices } from './build-memory';
 import { onNode, replicaNode } from './placement';
+import { pendingBucketRequests } from './bucket-relay';
 import { pendingQueries } from './queries';
 import { deletedVolumes, recreatePlan, volumeName } from './volumes';
 
@@ -51,7 +52,7 @@ import {
 	networkName,
 	RUNNING_STATUSES
 } from './names';
-import { backupJobs } from '../domain/backups';
+import { backupJobs, backupNetworks } from '../domain/backups';
 import { movingAway, staleCopies, transferJobs, transferRoutes } from '../domain/moves';
 import { verifiedHostnames } from '../domain/domains';
 import { openGates } from '../domain/open';
@@ -158,6 +159,8 @@ export function buildDesiredState(
 	const away = movingAway(db, nodeId);
 	const containers: DesiredContainer[] = [];
 	const builds: DesiredBuild[] = [];
+	// builds whose image runs on another node: theirs has to reach the registry
+	const placedAfter = new Set<string>();
 	const scans: DesiredScan[] = [];
 	const routes: IngressRoute[] = [];
 	// private addresses: only an agent that lets in nothing but their keys may serve them
@@ -208,6 +211,7 @@ export function buildDesiredState(
 				continue;
 			}
 			if (config.source?.type !== 'repo') continue;
+			if (dep.placeAfterBuild) placedAfter.add(dep.id);
 			builds.push({
 				deploymentId: dep.id,
 				serviceId: dep.serviceId,
@@ -390,6 +394,8 @@ export function buildDesiredState(
 	const exports = members.length >= 2 || proxied ? meshExports(db) : [];
 	// the connector's node relays tunnel traffic to services elsewhere, as an edge does
 	const relays = (self?.edge ?? false) || servesTunnel;
+	// self-hosted backup storage: reached from this node's relay, on its environment's network
+	for (const network of backupNetworks(db, nodeId)) networks.add(network);
 	// the image registry, when this node's agent and the one hosting it know it
 	const host = registryHost(db);
 	const mesh = planMesh(
@@ -407,7 +413,7 @@ export function buildDesiredState(
 			job.push = {
 				repository: registryRepository(job.serviceId),
 				tag: job.deploymentId,
-				required: false
+				required: placedAfter.has(job.deploymentId)
 			};
 		}
 	}
@@ -447,6 +453,7 @@ export function buildDesiredState(
 		// only when there are some, so other installs' desired states don't change
 		...(transfers.length ? { transfers } : {}),
 		queries: pendingQueries(nodeId),
+		bucketRequests: pendingBucketRequests(nodeId),
 		mesh,
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
 		tunnel: desiredTunnel(db, secrets, nodeId),

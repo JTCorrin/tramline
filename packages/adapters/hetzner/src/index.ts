@@ -12,6 +12,7 @@ import { throwawaySshKey as createThrowawaySshKey } from '@tramline/adapter-sdk/
 import { z } from 'zod';
 import { HetznerClient, HetznerError, type Action, type ClientOptions } from './client';
 import { dollars } from './currency';
+import { hetznerStorage } from './storage';
 
 /**
  * Hetzner Cloud: one server per node, from Ubuntu 24.04 (the x86 or Arm
@@ -51,7 +52,18 @@ const credentials = z.object({
 		.meta({
 			description:
 				'A system image with cloud-init, by name. Tramline picks its x86 or Arm build to match the size.'
-		})
+		}),
+	s3AccessKey: z
+		.string()
+		.trim()
+		.regex(/^[A-Za-z0-9]{16,128}$/, 'Paste the S3 access key')
+		.optional()
+		.meta({
+			title: 'S3 access key (for buckets)',
+			description:
+				'Optional: from the project’s Security → S3 credentials, for buckets. It reaches every bucket in the project, and every service using a bucket here shares it, so use a project only Tramline uses. Leave both blank if you don’t want buckets on Hetzner.'
+		}),
+	s3SecretKey: z.string().trim().min(1).optional().meta({ title: 'S3 secret key', secret: true })
 });
 
 export type HetznerCredentials = z.infer<typeof credentials>;
@@ -306,6 +318,16 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 			// its primary IP stays with it
 			resize: { shrink: true, growsDisk: false, addressMayChange: false }
 		},
+
+		storage: hetznerStorage<HetznerCredentials>({
+			s3Key: (creds) =>
+				creds.s3AccessKey && creds.s3SecretKey
+					? { accessKeyId: creds.s3AccessKey, secretAccessKey: creds.s3SecretKey }
+					: undefined,
+			fetch: options.fetch,
+			now: options.now,
+			toUsd
+		}),
 
 		async validate(creds) {
 			// a cheap read that the token must be allowed, and that finds a clash early

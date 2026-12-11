@@ -1,11 +1,12 @@
 import type { BucketInfo, BucketReport, BucketStorage, DesiredBucket } from '@tramline/contracts';
-import { and, eq, inArray, isNull, notInArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, notInArray, type SQL } from 'drizzle-orm';
 import { AppError } from '../../api/errors';
 import { getAdapter } from '../../adapters/registry';
 import type { Secrets } from '../../crypto';
 import type { DbOrTx } from '../../db/client';
 import {
 	adapterAccount,
+	backupStorage,
 	bucket,
 	bucketKey,
 	bucketStorage,
@@ -15,10 +16,14 @@ import {
 	service
 } from '../../db/schema';
 import { newId } from '../../ids';
+import { bucketCosts } from '../../prices/storage';
 import { requireInstallAdmin } from '../admins';
 import type { Ctx } from '../context';
 import { privateDomain } from '../resolve';
 import {
+	BACKUPS_KEY,
+	BROWSER_KEY,
+	BROWSER_KEY_IDLE_MS,
 	bucketName,
 	GARAGE_REGION,
 	GARAGE_S3_PORT,
@@ -379,6 +384,14 @@ export function sweepBuckets(db: DbOrTx) {
 		for (const grant of dep.grants ?? []) inUse.add(`${dep.environmentId}:${grant}`);
 	}
 
+	const backupBuckets = new Set(
+		db
+			.select({ id: backupStorage.bucketId })
+			.from(backupStorage)
+			.where(isNotNull(backupStorage.bucketId))
+			.all()
+			.map((r) => r.id)
+	);
 	const keys = db
 		.select({ key: bucketKey, bucket })
 		.from(bucketKey)
@@ -386,6 +399,22 @@ export function sweepBuckets(db: DbOrTx) {
 		.where(inArray(bucketKey.status, ['pending', 'active', 'failed']))
 		.all();
 	for (const { key, bucket: row } of keys) {
+		// the object browser's: kept while someone browses, and the bucket's there
+		// backups': kept while it's an organization's backup storage
+		if (key.serviceId === BACKUPS_KEY) {
+			if (row.status !== 'deleting' && backupBuckets.has(row.id)) continue;
+			revoke(db, key);
+			changed = true;
+			continue;
+		}
+		if (key.serviceId === BROWSER_KEY) {
+			if (row.status !== 'deleting' && Date.now() - key.updatedAt.getTime() < BROWSER_KEY_IDLE_MS) {
+				continue;
+			}
+			revoke(db, key);
+			changed = true;
+			continue;
+		}
 		const grant = `${row.environmentId}:${grantOf(row.serviceId, key.serviceId)}`;
 		if (inUse.has(grant) && row.status !== 'deleting') continue;
 		revoke(db, key);
@@ -455,8 +484,14 @@ export function bucketInfo(
 		bytes: row?.bytes ?? null,
 		usageAt: row?.usageAt?.toISOString() ?? null,
 		encryptedAtRest: adapter?.encryptedAtRest ?? false,
+		cost: row?.accountId ? (bucketCosts(ctx.db).get(row.id) ?? null) : null,
 		keys: keys.map((k: KeyRow) => ({
-			service: names.get(k.serviceId) ?? 'a deleted service',
+			service:
+				k.serviceId === BROWSER_KEY
+					? "Tramline's object browser"
+					: k.serviceId === BACKUPS_KEY
+						? "Tramline's backups"
+						: (names.get(k.serviceId) ?? 'a deleted service'),
 			status: k.status,
 			error: k.error,
 			createdAt: k.createdAt.toISOString()
@@ -469,7 +504,9 @@ export function bucketInfo(
  * (or one that may have some: never counted) needs its name typed to confirm.
  */
 export function confirmBucketDelete(db: DbOrTx, svc: ServiceRow, confirm: string | null) {
-	if (svc.kind !== 'bucket' || confirm === svc.name) return;
+	if (svc.kind !== 'bucket') return;
+	refuseBackupBucket(db, eq(bucket.serviceId, svc.id));
+	if (confirm === svc.name) return;
 	const rows: BucketRow[] = db.select().from(bucket).where(eq(bucket.serviceId, svc.id)).all();
 	const objects = rows.reduce((sum, row) => sum + (row.objects ?? 0), 0);
 	const uncounted = rows.some((row) => row.objects === null && row.status === 'ready');
@@ -479,5 +516,24 @@ export function confirmBucketDelete(db: DbOrTx, svc: ServiceRow, confirm: string
 		objects
 			? `${svc.name} still has ${objects} object${objects === 1 ? '' : 's'}, which deleting it deletes too. Type its name to confirm.`
 			: `${svc.name} may still have objects, which deleting it deletes too. Type its name to confirm.`
+	);
+}
+
+/**
+ * Refuses to delete a bucket that an organization's backups go to (by
+ * deleting its service, environment or project): its backups would go too.
+ */
+export function refuseBackupBucket(db: DbOrTx, which: SQL | undefined) {
+	const used = db
+		.select({ serviceId: bucket.serviceId, name: service.name })
+		.from(backupStorage)
+		.innerJoin(bucket, eq(bucket.id, backupStorage.bucketId))
+		.innerJoin(service, eq(service.id, bucket.serviceId))
+		.where(which)
+		.get();
+	if (!used) return;
+	throw new AppError(
+		'conflict',
+		`Your organization's backups go to ${used.name}, and deleting it would delete them: choose other backup storage in Settings first`
 	);
 }

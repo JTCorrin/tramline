@@ -320,6 +320,7 @@ describe('the storage conformance suite', () => {
 		const steps = await storageConformance(adapter, { credentials: good });
 		expect(steps).toEqual([
 			'storage regions and endpoint',
+			'storage prices',
 			'createBucket',
 			'issueKey',
 			'usage',

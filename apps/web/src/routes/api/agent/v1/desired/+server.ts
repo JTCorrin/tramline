@@ -20,7 +20,7 @@ export const GET = agentEndpoint(async (node, event) => {
 	for (;;) {
 		const desired = buildDesiredState(db, secrets, settings, node.id);
 		if (desired.revision !== known)
-			return attachBuildTokens(db, secrets, attachBackupUrls(db, secrets, desired));
+			return attachBuildTokens(db, secrets, attachBackupUrls(db, secrets, desired, node.id));
 		const remaining = deadline - Date.now();
 		if (remaining <= 0 || event.request.signal.aborted) return undefined;
 		await nextChange(remaining, event.request.signal);

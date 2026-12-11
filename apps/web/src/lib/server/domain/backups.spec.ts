@@ -96,7 +96,9 @@ describe('backup storage', () => {
 			bucket: 'acme-backups',
 			prefix: 'prod',
 			accessKeyId: 'AKIDEXAMPLE',
-			pathStyle: true
+			pathStyle: true,
+			canvasBucket: null,
+			waiting: null
 		});
 		const row = ctx.db.select().from(backupStorage).get()!;
 		expect(row.secretAccessKey).not.toContain('shh-secret');
@@ -207,10 +209,11 @@ describe('backups', () => {
 				container: containerName(s.dep.id, 0),
 				volume: volumeName(s.vol.id),
 				url: null,
-				key: null
+				key: null,
+				via: null
 			}
 		]);
-		const withUrls = backups.attachBackupUrls(s.ctx.db, testSecrets, state);
+		const withUrls = backups.attachBackupUrls(s.ctx.db, testSecrets, state, s.node.id);
 		const job = withUrls.backups[0]!;
 		const row = s.ctx.db.select().from(backup).where(eq(backup.id, created.id)).get()!;
 		expect(row.objectKey).toBe(
@@ -274,10 +277,11 @@ describe('backups', () => {
 				stop: [containerName(s.dep.id, 0)],
 				volume: volumeName(s.vol.id),
 				url: null,
-				key: null
+				key: null,
+				via: null
 			}
 		]);
-		const job = backups.attachBackupUrls(s.ctx.db, testSecrets, state).restores[0]!;
+		const job = backups.attachBackupUrls(s.ctx.db, testSecrets, state, s.node.id).restores[0]!;
 		// downloads are signed for GET, with the same key the backup was encrypted with
 		expect(job.url).toContain('.tar.gz.enc?X-Amz-Algorithm=');
 		const row = s.ctx.db.select().from(backup).where(eq(backup.id, created.id)).get()!;
@@ -317,10 +321,11 @@ describe('backups', () => {
 				kind: 'postgres',
 				image: 'postgres:17',
 				url: null,
-				key: null
+				key: null,
+				via: null
 			}
 		]);
-		const job = backups.attachBackupUrls(s.ctx.db, testSecrets, state).drills[0]!;
+		const job = backups.attachBackupUrls(s.ctx.db, testSecrets, state, s.node.id).drills[0]!;
 		expect(job.url).toContain('.sql.gz.enc?X-Amz-Algorithm=');
 		expect(job.key).toBeTruthy();
 

@@ -218,6 +218,25 @@ export interface StorageConformanceOptions<Creds> {
 	}) => Promise<void>;
 }
 
+const money = z.number().finite().nonnegative();
+const StoragePricesSchema = z
+	.object({
+		unit: z.enum(['GB', 'GiB']),
+		storedPerUnitMonth: money,
+		egressPerUnit: money,
+		base: z
+			.object({
+				monthly: money,
+				per: z.enum(['bucket', 'account']),
+				includedUnits: money,
+				includedEgressUnits: money
+			})
+			.optional(),
+		estimate: z.boolean().optional(),
+		source: z.url()
+	})
+	.nullable();
+
 const StorageKeySchema = z.object({
 	id: z.string().min(1),
 	accessKeyId: z.string().min(1),
@@ -249,6 +268,10 @@ export async function storageConformance<Creds>(
 	const endpoint = storage.endpoint(region);
 	expect(/^https:\/\//.test(endpoint), `storage.endpoint gave ${endpoint}, not an https:// URL`);
 	step('storage regions and endpoint');
+	if (storage.prices) {
+		parse(StoragePricesSchema, await storage.prices(region), 'storage.prices');
+		step('storage prices');
+	}
 
 	const name = options.bucket ?? `tl-conformance-${random()}`;
 	const bucket: StorageBucket = { name, region };
@@ -269,7 +292,10 @@ export async function storageConformance<Creds>(
 			await storage.issueKey(creds, bucket, 'tramline-conformance-b'),
 			'issueKey'
 		);
-		expect(key.accessKeyId !== second.accessKeyId, 'two services were given the same access key');
+		// an account-wide key is the same one every time; the others are new keys
+		if (storage.keyScope !== 'account') {
+			expect(key.accessKeyId !== second.accessKeyId, 'two calls were given the same access key');
+		}
 		step('issueKey');
 
 		if (options.useKey) {

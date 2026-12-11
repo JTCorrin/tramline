@@ -60,6 +60,20 @@ export const garageVariables = () => ({ GARAGE_RPC_SECRET: randomBytes(32).toStr
  * and the same every time it's worked out, so nothing has to store it before
  * the bucket exists.
  */
+/**
+ * The service ID the object browser's key is kept under: a key to the bucket
+ * for Tramline itself, made when someone first browses it and revoked once
+ * nobody has for a day (or the bucket goes). Service IDs never look like it.
+ */
+export const BROWSER_KEY = 'browser';
+/** The object browser's key is revoked once it's gone unused this long. */
+export const BROWSER_KEY_IDLE_MS = 24 * 3600_000;
+/**
+ * The `serviceId` of the key backups use when an organization's backup
+ * storage is a canvas bucket: kept while it's the backup storage.
+ */
+export const BACKUPS_KEY = 'backups';
+
 export function bucketName(serviceId: string, environmentId: string) {
 	const tail = (id: string) => id.replace(/[^a-z0-9]/g, '').slice(-10);
 	return `tl-${tail(serviceId)}-${tail(environmentId)}`;

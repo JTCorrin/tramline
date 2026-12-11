@@ -90,6 +90,7 @@ const backupJob = (overrides: Partial<DesiredBackup> = {}): DesiredBackup => ({
 	volume: 'tl-vol_1',
 	url: 'https://bucket.example/bak_1?X-Amz-Signature=abc',
 	key: KEY,
+	via: null,
 	...overrides
 });
 
@@ -101,6 +102,7 @@ const restoreJob = (overrides: Partial<DesiredRestore> = {}): DesiredRestore => 
 	volume: 'tl-vol_1',
 	url: 'https://bucket.example/bak_1?X-Amz-Signature=def',
 	key: KEY,
+	via: null,
 	...overrides
 });
 
@@ -214,6 +216,63 @@ describe('Backups.backup', () => {
 		expect(await backups.backup(backupJob())).toMatchObject({
 			state: 'failed',
 			error: 'Upload failed: HTTP 403 AccessDenied'
+		});
+	});
+});
+
+describe('backups to a self-hosted bucket', () => {
+	const via = { network: 'tl-env_9', container: 'tl-link-env_9-svc_b', port: 3900 };
+
+	function withRelay() {
+		const runtime = new FakeRuntime();
+		const sent: { via: typeof via; method: string; url: string; body: Buffer | null }[] = [];
+		let download: Buffer = Buffer.alloc(0);
+		const fetcher = vi.fn<typeof fetch>();
+		const backups = new Backups(runtime, {
+			stateDir: mkdtempSync(path.join(tmpdir(), 'tramline-agent-')),
+			nodeId: () => 'node_1',
+			hold: () => {},
+			release: () => {},
+			fetcher,
+			relay: async (v, request) => {
+				sent.push({
+					via: v as typeof via,
+					method: request.method,
+					url: request.url,
+					body: request.method === 'PUT' ? readFileSync(request.file) : null
+				});
+				if (request.method === 'GET') writeFileSync(request.file, download);
+			}
+		});
+		return { runtime, backups, sent, fetcher, serve: (body: Buffer) => (download = body) };
+	}
+
+	it('go through the relay, never straight from the agent', async () => {
+		const { runtime, backups, sent, fetcher, serve } = withRelay();
+		runtime.onExec = (_cmd, { stdout }) => {
+			stdout?.write(gzipSync('-- dump'));
+			return 0;
+		};
+		expect(await backups.backup(backupJob({ via }))).toMatchObject({ state: 'succeeded' });
+		expect(sent).toEqual([{ via, method: 'PUT', url: backupJob().url, body: expect.any(Buffer) }]);
+		expect(gunzipSync(await decrypted(sent[0]!.body!)).toString()).toBe('-- dump');
+
+		serve(await encrypted(gzipSync('-- dump')));
+		expect(await backups.restore(restoreJob({ via }))).toMatchObject({ state: 'succeeded' });
+		expect(sent[1]).toMatchObject({ via, method: 'GET', url: restoreJob().url });
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+
+	it("fail plainly on an agent that can't relay", async () => {
+		const { backups } = setup();
+		const runtime = (backups as unknown as { runtime: FakeRuntime }).runtime;
+		runtime.onExec = (_cmd, { stdout }) => {
+			stdout?.write(gzipSync('-- dump'));
+			return 0;
+		};
+		expect(await backups.backup(backupJob({ via }))).toMatchObject({
+			state: 'failed',
+			error: expect.stringContaining("can't reach a self-hosted bucket")
 		});
 	});
 });
@@ -341,6 +400,7 @@ describe('Backups.drill', () => {
 		image: null,
 		url: 'https://bucket.example/bak_1?X-Amz-Signature=ghi',
 		key: KEY,
+		via: null,
 		...overrides
 	});
 

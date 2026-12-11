@@ -3,6 +3,7 @@ import type { Db } from '../../db/client';
 import { deployment, service } from '../../db/schema';
 import { publish } from '../../events';
 import { isCron } from '../cron';
+import { registryImage } from '../image-registry';
 import type { BuildRow, ContainerRow, DeploymentRow, Transition } from './schedule';
 
 /** A replica must stay up this long before a deployment without a healthcheck counts as live. */
@@ -27,6 +28,22 @@ export function building(
 ): Transition {
 	const pulled = dep.config.source?.type === 'image';
 	const stage = pulled ? 'Scan' : 'Build';
+	if (report?.state === 'succeeded' && report.image && dep.placeAfterBuild && !pulled) {
+		// built away from where it runs: it's placed once its image is in the registry
+		if (!registryImage(report.image)) {
+			const message =
+				"The image didn't reach the image registry, so only the node that built it has it";
+			return { status: 'failed', message, set: { commit: report.commit }, log: message };
+		}
+		return {
+			status: 'queued',
+			nodeId: null,
+			replicaNodes: null,
+			message: 'Waiting for a node',
+			set: { image: report.image, commit: report.commit, scan: report.scan },
+			log: `Build succeeded${report.commit ? ` (${report.commit.slice(0, 7)})` : ''}; placing it`
+		};
+	}
 	if (report?.state === 'succeeded' && report.image) {
 		return {
 			status: 'deploying',

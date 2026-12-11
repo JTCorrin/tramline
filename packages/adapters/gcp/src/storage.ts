@@ -9,6 +9,7 @@ import {
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { GoogleError, IAM, MONITORING, STORAGE, type GcpClient } from './client';
+import { gcsPrices } from './storage-prices';
 
 /**
  * Cloud Storage buckets, and a key per service: a service account of its
@@ -265,6 +266,8 @@ export function gcpStorage<Creds>(options: GcpStorageOptions<Creds>): StorageCap
 				if (!gone(error)) throw error;
 			}
 		},
+
+		prices: async (region) => gcsPrices(region),
 
 		async usage(creds, bucket) {
 			checkName(bucket);
