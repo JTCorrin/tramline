@@ -59,6 +59,42 @@ export const BucketKeyInfo = z.object({
 export type BucketKeyInfo = z.infer<typeof BucketKeyInfo>;
 
 /** A bucket service in one environment, as its panel shows it. Never carries a secret. */
+/**
+ * What a provider bucket costs a month, from what it holds and its
+ * provider's prices. Traffic out isn't counted (Tramline can't see it): only
+ * its price is given.
+ */
+export const BucketCost = z.object({
+	/** US dollars a month, its share of an account's flat charge included. */
+	monthly: z.number(),
+	/** What the provider bills by: a GB (10^9 bytes) or a GiB (2^30 bytes). */
+	unit: z.enum(['GB', 'GiB']),
+	/** US dollars per unit stored a month, past what a flat charge includes. */
+	storedPerUnitMonth: z.number(),
+	/** US dollars per unit sent to the internet, past what a flat charge includes. */
+	egressPerUnit: z.number(),
+	/**
+	 * A flat monthly charge: each bucket's (`per: 'bucket'`), or the account's,
+	 * split between the `sharedBy` buckets Tramline has on it.
+	 */
+	base: z
+		.object({
+			monthly: z.number(),
+			per: z.enum(['bucket', 'account']),
+			includedUnits: z.number(),
+			includedEgressUnits: z.number(),
+			sharedBy: z.number().int().positive()
+		})
+		.nullable(),
+	/** The adapter has no price for this region: the provider's usual one. */
+	estimate: z.boolean(),
+	/** The provider's price page. */
+	source: z.string(),
+	/** When the prices were last asked for. */
+	pricesAt: z.iso.datetime()
+});
+export type BucketCost = z.infer<typeof BucketCost>;
+
 export const BucketInfo = z.object({
 	serviceId: z.string(),
 	environmentId: z.string(),
@@ -94,6 +130,12 @@ export const BucketInfo = z.object({
 	 * Garage doesn't, so its data is as encrypted as its node's disk.
 	 */
 	encryptedAtRest: z.boolean(),
+	/**
+	 * What it costs a month. Null when it's self-hosted (it costs its part of
+	 * the node Garage runs on, counted with the environment's services) or its
+	 * provider's prices aren't known yet.
+	 */
+	cost: BucketCost.nullable(),
 	keys: z.array(BucketKeyInfo)
 });
 export type BucketInfo = z.infer<typeof BucketInfo>;

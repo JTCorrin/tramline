@@ -15,6 +15,7 @@ import {
 	service
 } from '../../db/schema';
 import { newId } from '../../ids';
+import { bucketCosts } from '../../prices/storage';
 import { requireInstallAdmin } from '../admins';
 import type { Ctx } from '../context';
 import { privateDomain } from '../resolve';
@@ -455,6 +456,7 @@ export function bucketInfo(
 		bytes: row?.bytes ?? null,
 		usageAt: row?.usageAt?.toISOString() ?? null,
 		encryptedAtRest: adapter?.encryptedAtRest ?? false,
+		cost: row?.accountId ? (bucketCosts(ctx.db).get(row.id) ?? null) : null,
 		keys: keys.map((k: KeyRow) => ({
 			service: names.get(k.serviceId) ?? 'a deleted service',
 			status: k.status,

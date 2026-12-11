@@ -11,6 +11,7 @@ import {
 	type StorageCapability,
 	type StorageKey
 } from '@tramline/adapter-sdk';
+import { hetznerStoragePrices } from './storage-prices';
 
 /**
  * Hetzner Object Storage, over its S3 API. Hetzner makes S3 keys only in its
@@ -43,6 +44,8 @@ export interface HetznerStorageOptions<Creds> {
 	s3Key: (creds: Creds) => { accessKeyId: string; secretAccessKey: string } | undefined;
 	fetch?: typeof fetch;
 	now?: () => Date;
+	/** US dollars per unit of a currency, for prices (see `currency.ts`). */
+	toUsd?: (currency: string) => Promise<number | null>;
 }
 
 function checkName(bucket: StorageBucket) {
@@ -138,6 +141,8 @@ export function hetznerStorage<Creds>(
 			// the account's key outlives every bucket: the user deletes it in Hetzner's console
 			checkName(bucket);
 		},
+
+		prices: () => (options.toUsd ? hetznerStoragePrices(options.toUsd) : Promise.resolve(null)),
 
 		async usage(creds, bucket) {
 			checkName(bucket);

@@ -242,6 +242,8 @@ export const ServiceCost = z.object({
 	monthly: z.number().nullable(),
 	/** It reserves no CPU, memory or GPU, so it costs nothing on a node it shares. */
 	unreserved: z.boolean(),
+	/** A bucket on a provider's object storage: priced by what it holds, on no node. */
+	storage: z.boolean().optional(),
 	/** US dollars spent on it so far this month (UTC), counted while Tramline runs. */
 	spent: z.number(),
 	nodes: z.array(

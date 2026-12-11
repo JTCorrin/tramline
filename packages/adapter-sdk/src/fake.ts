@@ -6,7 +6,8 @@ import {
 	type NodeSpec,
 	type Offer,
 	type ProviderNode,
-	type StorageKey
+	type StorageKey,
+	type StoragePrices
 } from './contract';
 
 /** The token the fake adapter accepts. */
@@ -29,7 +30,8 @@ const credentials = z.object({
  * are sizes it offers in fake-1 besides Small and GPU. Its object storage
  * keeps `buckets` (whose `objects` tests can set) and `keys`, each limited to
  * one bucket (or, with `keyScope: 'account'`, one key for all); `storageCalls` lists
- * every storage call, in order.
+ * every storage call, in order. Its storage prices are `storagePrices`, which
+ * tests can change (null: it doesn't know).
  */
 export function fakeAdapter(
 	options: {
@@ -58,6 +60,14 @@ export function fakeAdapter(
 	};
 	const keys = new Map<string, StorageKey & { bucket: string }>();
 	const storageCalls: string[] = [];
+	const storagePrices: { current: StoragePrices | null } = {
+		current: {
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			egressPerUnit: 0.01,
+			source: 'https://storage.fake.invalid/pricing'
+		}
+	};
 	let seq = 0;
 	const check = async (creds: z.infer<typeof credentials>) => {
 		if (creds.apiToken !== FAKE_TOKEN) throw new AdapterError('The API token was rejected');
@@ -246,6 +256,9 @@ export function fakeAdapter(
 				const found = buckets.get(bucket.name);
 				if (!found) throw new AdapterError(`There is no bucket ${bucket.name}`);
 				return { objects: found.objects, bytes: found.bytes };
+			},
+			async prices() {
+				return storagePrices.current;
 			}
 		}
 	});
@@ -261,6 +274,7 @@ export function fakeAdapter(
 		buckets,
 		keys,
 		storageCalls,
+		storagePrices,
 		accountKey
 	};
 }

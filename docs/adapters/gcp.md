@@ -38,6 +38,7 @@ A Google Cloud account can also hold buckets: pick it under **Where it lives** w
 - **The bucket:** in the region you chose, with uniform bucket-level access (no object ACLs), public access prevention enforced, and the label `tramline=bucket`. Google encrypts everything it stores. Its S3 endpoint is `https://storage.googleapis.com`.
 - **A key per service:** a service account `tl-<hash>` with no role in the project, given **Storage Object Admin** on its one bucket only, and an HMAC key for it: Cloud Storage's S3-compatible access key. A new service account takes a few seconds to be usable; Tramline waits for it. When the service stops referencing the bucket, the HMAC key is deactivated and deleted, the account's role on the bucket removed, and the account deleted.
 - **Its size:** Tramline lists the bucket every 10 minutes while it has up to 10,000 objects. Past that it reads Cloud Monitoring's daily `storage/object_count` and `storage/total_bytes` instead, which lag by up to a day.
+- **Its cost:** Standard storage's price in the region ($0.02 per GiB-month in us-central1, us-east1, us-west1 and europe-west1; other regions are shown as an estimate at $0.023), times what the bucket holds. Traffic out is priced at $0.12/GB but not counted.
 - **Deleting it:** Tramline deletes every object and noncurrent version, then the bucket.
 
 ## 3. Reaching Tramline

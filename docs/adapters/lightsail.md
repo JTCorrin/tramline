@@ -134,6 +134,7 @@ Instances enroll over the internet, so Tramline needs an address they can reach.
 Install admins can put a canvas **Bucket** on this account's Lightsail object storage, in any Lightsail region. It needs the bucket statements in the policy above and nothing else: no S3 permissions, since Lightsail makes the keys itself.
 
 - **Price:** each bucket is billed by its plan. Tramline picks the region's cheapest active one (from `GetBucketBundles`): $1 a month for 5 GB stored and 25 GB out at the time of writing. Past that, Lightsail charges overage per GB. Change a bucket's plan in the Lightsail console if it grows (once per billing cycle).
+- **Its cost:** the plan ($1 a month for 5 GB stored and 25 GB out), plus the region's overage for storage past 5 GB (e.g. $0.023/GB in us-east-1), from Lightsail's price page. Traffic out past 25 GB is priced but not counted.
 - **Shared key:** Lightsail allows two access keys per bucket and no more, so **every service using a bucket shares one key**. It reaches that bucket only, and is revoked when no deployment uses it any more. The bucket's panel and the dialog where it's placed say so. The other slot is used briefly to empty a bucket before it's deleted.
 - **Private:** buckets are made with objects private and public overrides off (`UpdateBucket` access rules), tagged `tramline=bucket`. Tramline refuses to touch a bucket by the same name without its tag. Lightsail's buckets are S3 buckets, which encrypt what they store.
 - **Endpoint:** `https://s3.<region>.amazonaws.com`; the bucket is addressed by name.

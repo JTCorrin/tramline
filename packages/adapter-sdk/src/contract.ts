@@ -174,6 +174,38 @@ export interface StorageKey {
 }
 
 /**
+ * What a provider charges for a bucket in a region, in US dollars. Storage
+ * and traffic past what a flat charge includes are billed by the `unit`:
+ * a GB (10^9 bytes) or a GiB (2^30 bytes), as the provider's price list
+ * says. Requests aren't counted: they're cents, and Tramline can't see them.
+ */
+export interface StoragePrices {
+	unit: 'GB' | 'GiB';
+	/** Per unit stored for a month. */
+	storedPerUnitMonth: number;
+	/** Per unit sent to the internet. */
+	egressPerUnit: number;
+	/**
+	 * A flat monthly charge, and the storage and traffic it includes. `per`:
+	 * each bucket pays it (a plan per bucket), or the account pays it once for
+	 * all its buckets, which share what it includes.
+	 */
+	base?: {
+		monthly: number;
+		per: 'bucket' | 'account';
+		includedUnits: number;
+		includedEgressUnits: number;
+	};
+	/**
+	 * The adapter's table has no price for this region, so this is the
+	 * provider's usual one: shown as an estimate.
+	 */
+	estimate?: boolean;
+	/** The provider's price page. */
+	source: string;
+}
+
+/**
  * Object storage on the provider's account, S3-compatible. Optional: an
  * adapter without it only offers self-hosted buckets. Every call is
  * idempotent where it can be, so a retry after a failure is safe.
@@ -214,6 +246,13 @@ export interface StorageCapability<Creds = unknown> {
 	revokeKey(creds: Creds, bucket: StorageBucket, keyId: string): Promise<void>;
 	/** How much the bucket holds. */
 	usage(creds: Creds, bucket: StorageBucket): Promise<{ objects: number; bytes: number }>;
+	/**
+	 * What a bucket in the region costs, from the adapter's own price table
+	 * (cite the page and the day it was checked). Null when it doesn't know.
+	 * Tramline asks about once a day per bucket and keeps the answer, so it
+	 * may make a call (e.g. for an exchange rate) but shouldn't need one.
+	 */
+	prices?(region: string): Promise<StoragePrices | null>;
 }
 
 export interface ComputeAdapter<Creds = unknown> {
