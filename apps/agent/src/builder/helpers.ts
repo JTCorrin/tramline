@@ -52,9 +52,47 @@ export const cacheVolume = (nodeId: string, scope: string) =>
 /** Registry images are scanned without running anyone's code; they share one volume. */
 export const SCAN_SCOPE = 'scans';
 
-/** Memory a build may use (TRAMLINE_BUILD_MEMORY_MB), and how many processes. */
+/**
+ * The most memory a build may use (`TRAMLINE_BUILD_MEMORY_MB` changes it),
+ * and how many processes.
+ */
 export const BUILD_MEMORY_MB = 4096;
 export const BUILD_PIDS = 4096;
+/** A build is never limited below this, so a crowded node still gets a chance to build. */
+export const BUILD_MEMORY_MIN_MB = 512;
+/** Of the memory free when a build starts, this much is left for everything else. */
+export const BUILD_SPARE_MB = 256;
+
+/**
+ * The memory limit a build runs with: the control plane's plan (what the
+ * node has left once its services have their share), within the ceiling,
+ * and within what's actually free when it starts, since services with no
+ * memory limit reserve nothing but still use memory. A build over its limit
+ * is killed by itself, instead of the kernel's OOM killer picking something
+ * else on the node, or the node grinding to a halt.
+ */
+export function buildMemoryLimit(options: {
+	planned?: number | null;
+	ceiling?: number;
+	freeMb?: number | null;
+}) {
+	let limit = Math.min(options.ceiling ?? BUILD_MEMORY_MB, options.planned ?? Infinity);
+	if (options.freeMb != null) limit = Math.min(limit, options.freeMb - BUILD_SPARE_MB);
+	return Math.max(BUILD_MEMORY_MIN_MB, Math.floor(limit));
+}
+
+/** Output that means a build step was killed for its memory, or ran short of it. */
+const OUT_OF_MEMORY =
+	/exit code: 137|signal: killed|^Killed\b|out of memory|JavaScript heap out of memory|ENOMEM|Cannot allocate memory/i;
+
+/** Whether a failed build ran out of memory, by its last lines of output. */
+export const ranOutOfMemory = (lines: string[]) => lines.some((line) => OUT_OF_MEMORY.test(line));
+
+/** What a build that ran out of memory reports, in place of a generic failure. */
+export const outOfMemoryError = (limitMb: number) =>
+	`The build ran out of memory: it had ${limitMb} MB on this node. ` +
+	'Build on a node with more memory free, or make the build use less ' +
+	'(for Node, e.g. NODE_OPTIONS=--max-old-space-size=1024).';
 /** Maximum Trivy JSON report buffered in memory. */
 export const MAX_SCAN_JSON_BYTES = 50 * 1024 * 1024;
 export const MAX_DB_UPDATE_LINES = 100;

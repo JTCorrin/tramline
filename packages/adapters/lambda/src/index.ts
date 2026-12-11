@@ -254,7 +254,8 @@ export function lambdaAdapter(options: ClientOptions = {}) {
 			gpus: true,
 			inventory: true,
 			// the firewall is one list for the whole account, so TCP 80 and 443 can't be opened to one machine
-			edgePorts: false
+			edgePorts: false,
+			restart: true
 		},
 
 		async validate(creds) {
@@ -396,6 +397,22 @@ export function lambdaAdapter(options: ClientOptions = {}) {
 				if (error instanceof LambdaError && error.status === 404) return;
 				throw error;
 			}
+		},
+
+		// Lambda has no start: its instances run until they're terminated
+		// https://docs.lambda.ai/api/cloud#restartInstance
+		async restart(creds, id) {
+			const api = client(creds);
+			const instance = await find(api, id);
+			if (!instance || ['terminated', 'terminating'].includes(instance.status)) {
+				throw new AdapterError(`There is no instance ${id}`);
+			}
+			if (!owned(instance)) {
+				throw new AdapterError(
+					`${instance.name || instance.id} wasn't created by Tramline, so it was left alone`
+				);
+			}
+			await api.call('POST', 'instance-operations/restart', { instance_ids: [instance.id] });
 		}
 	});
 	return adapter;

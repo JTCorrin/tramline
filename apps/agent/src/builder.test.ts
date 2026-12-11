@@ -16,6 +16,7 @@ import {
 	safeSubdirectory,
 	secretsHash
 } from './builder';
+import { buildMemoryLimit, ranOutOfMemory } from './builder/helpers';
 import { BUILDKIT_IMAGE, RAILPACK, TRIVY } from './pins';
 import {
 	extractFile,
@@ -60,6 +61,8 @@ function setup(
 		fail?: string;
 		prepareExit?: number[];
 		disk?: { usedMb: number; totalMb: number } | null;
+		freeMb?: number;
+		pushRetryMs?: number[];
 	} = {}
 ) {
 	const runtime = new FakeRuntime();
@@ -86,6 +89,13 @@ function setup(
 		}
 		if (program === 'buildctl' && cmd[1] === 'build') {
 			if (options.fail === 'build') return 1;
+			if (options.fail === 'oom') {
+				onLine(
+					'stderr',
+					'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137'
+				);
+				return 1;
+			}
 			runtime.images.set('tramline/svc_1:dep_1', { id: 'sha256:built000000000000', created: 100 });
 			return 0;
 		}
@@ -98,7 +108,9 @@ function setup(
 		nodeId: () => 'node_1',
 		onLine: (_, line) => lines.push(line),
 		readyPollMs: 1,
-		...(options.disk !== undefined ? { disk: () => options.disk! } : {})
+		pushRetryMs: options.pushRetryMs ?? [1],
+		...(options.disk !== undefined ? { disk: () => options.disk! } : {}),
+		...(options.freeMb !== undefined ? { freeMemoryMb: () => options.freeMb! } : {})
 	});
 	return { runtime, builder, lines, stateDir };
 }
@@ -227,6 +239,40 @@ describe('Builder', () => {
 			state: 'failed',
 			error: 'The build failed; see the build log'
 		});
+	});
+
+	it('says when a build ran out of memory, from its output or from Docker', async () => {
+		expect(await setup({ fail: 'oom' }).builder.build(job({ memoryMb: 1500 }))).toMatchObject({
+			state: 'failed',
+			commit: COMMIT,
+			error: expect.stringMatching(/^The build ran out of memory: it had 1500 MB on this node/)
+		});
+		// killed with no telling output: Docker saw the kernel kill something in the builder
+		const { runtime, builder } = setup({ fail: 'build' });
+		runtime.oom.add(jobContainerName('dep_1'));
+		expect((await builder.build(job())).error).toMatch(/ran out of memory: it had 4096 MB/);
+	});
+
+	it('builds within its plan, the ceiling and the memory free now', async () => {
+		const limitOf = async (options: Parameters<typeof setup>[0], build: Partial<DesiredBuild>) => {
+			const { runtime, builder, lines } = setup(options);
+			let memoryMb: number | null = null;
+			const run = runtime.run.bind(runtime);
+			runtime.run = async (spec) => {
+				memoryMb = spec.security.memoryMb;
+				await run(spec);
+			};
+			await builder.build(job(build));
+			expect(lines).toContain(`Building with up to ${memoryMb} MB of memory`);
+			return memoryMb;
+		};
+		expect(await limitOf({}, {})).toBe(4096);
+		expect(await limitOf({}, { memoryMb: 1800 })).toBe(1800);
+		expect(await limitOf({}, { memoryMb: 9000 })).toBe(4096);
+		// services with no limit use memory nothing reserved: what's free now counts too
+		expect(await limitOf({ freeMb: 1500 }, { memoryMb: 3000 })).toBe(1500 - 256);
+		// never below the minimum, so a crowded node still gets a chance
+		expect(await limitOf({ freeMb: 300 }, {})).toBe(512);
 	});
 
 	it('retries a transient Railpack failure once', async () => {
@@ -381,6 +427,92 @@ describe('Builder', () => {
 	});
 });
 
+describe('Builder and the image registry', () => {
+	const push = { repository: '127.0.0.1:19500/tramline/svc_1', tag: 'dep_1', required: false };
+	const auth = {
+		username: 'node_1',
+		password: 'registry-password',
+		serveraddress: '127.0.0.1:19500'
+	};
+
+	it('pushes what it built and reports it by its digest there, for any node to pull', async () => {
+		const { runtime, builder, lines } = setup();
+		const report = await builder.build(job({ push }), undefined, auth);
+		expect(report.state).toBe('succeeded');
+		expect(report.image).toMatch(/^127\.0\.0\.1:19500\/tramline\/svc_1@sha256:[0-9a-f]{64}$/);
+		expect(runtime.pushed.get('127.0.0.1:19500/tramline/svc_1:dep_1')).toEqual({
+			image: 'sha256:built000000000000',
+			auth
+		});
+		expect(lines).toContain('Pushing to the image registry');
+	});
+
+	it('builds as before without a registry', async () => {
+		const { runtime, builder } = setup();
+		const report = await builder.build(job());
+		expect(report).toMatchObject({ state: 'succeeded', image: 'sha256:built000000000000' });
+		expect(runtime.pushed.size).toBe(0);
+	});
+
+	it('tries the push again, as the way to the registry may not be up yet', async () => {
+		const { runtime, builder, lines } = setup({ pushRetryMs: [1, 1] });
+		const push_ = runtime.push.bind(runtime);
+		let attempts = 0;
+		runtime.push = async (...args) => {
+			if (attempts++ === 0) throw new Error('connection refused');
+			return push_(...args);
+		};
+		const report = await builder.build(job({ push }), undefined, auth);
+		expect(report.image).toContain('@sha256:');
+		expect(
+			lines.some((l) => l.startsWith('Pushing failed (connection refused); trying again'))
+		).toBe(true);
+	});
+
+	it('keeps the image on its node when the push fails, unless another node is to run it', async () => {
+		const { runtime, builder, lines } = setup({ pushRetryMs: [1] });
+		runtime.failPush = 'connection refused';
+		const kept = await builder.build(job({ push }), undefined, auth);
+		expect(kept).toMatchObject({ state: 'succeeded', image: 'sha256:built000000000000' });
+		expect(runtime.calls.filter((c) => c.startsWith('push'))).toHaveLength(2);
+		expect(lines.at(-1)).toContain('it stays on this node');
+
+		const elsewhere = await builder.build(
+			job({ push: { ...push, required: true } }),
+			undefined,
+			auth
+		);
+		expect(elsewhere).toMatchObject({
+			state: 'failed',
+			error: "Couldn't push the image to the install's registry: connection refused"
+		});
+		// without credentials there's nothing to try
+		const unsigned = await builder.build(job({ push: { ...push, required: true } }));
+		expect(unsigned.error).toContain('this node has no credentials for it');
+	});
+
+	it('removes every name an old pushed image goes by, so it really goes', async () => {
+		const { runtime, builder } = setup();
+		for (let i = 0; i < 4; i++) {
+			runtime.images.set(`tramline/svc_1:old${i}`, { id: `sha256:old${i}`, created: i });
+			runtime.images.set(`127.0.0.1:19500/tramline/svc_1:old${i}`, {
+				id: `sha256:old${i}`,
+				created: i
+			});
+			runtime.imageDigests.set(`sha256:old${i}`, [`127.0.0.1:19500/tramline/svc_1@sha256:d${i}`]);
+		}
+		await builder.build(job());
+		expect(runtime.calls.filter((c) => c.startsWith('rmi'))).toEqual([
+			'rmi tramline/svc_1:old1',
+			'rmi 127.0.0.1:19500/tramline/svc_1:old1',
+			'rmi 127.0.0.1:19500/tramline/svc_1@sha256:d1',
+			'rmi tramline/svc_1:old0',
+			'rmi 127.0.0.1:19500/tramline/svc_1:old0',
+			'rmi 127.0.0.1:19500/tramline/svc_1@sha256:d0'
+		]);
+	});
+});
+
 describe('Builder recovery', () => {
 	it('waits for BuildKit to accept connections, and gives up eventually', async () => {
 		const { runtime, builder } = setup();
@@ -519,5 +651,28 @@ describe('railpackBinary', () => {
 		writeFileSync(path.join(stateDir, 'tool', 'v1', 'x86_64', 'tool-v1.tar.gz'), 'tampered');
 		expect((await releaseBinary(tool, stateDir, 'x86_64', fetcher)).toString()).toBe('real');
 		expect(fetcher).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('buildMemoryLimit', () => {
+	it('keeps to the ceiling an operator set, and to the plan and free memory under it', () => {
+		expect(buildMemoryLimit({ ceiling: 2048 })).toBe(2048);
+		expect(buildMemoryLimit({ ceiling: 2048, planned: 3000 })).toBe(2048);
+		expect(buildMemoryLimit({ ceiling: 8192, planned: 6000, freeMb: 7000 })).toBe(6000);
+		expect(buildMemoryLimit({ planned: null, freeMb: null })).toBe(4096);
+	});
+});
+
+describe('ranOutOfMemory', () => {
+	it('knows the ways a step killed for its memory shows up', () => {
+		for (const line of [
+			'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137',
+			'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory',
+			'Killed',
+			'error: signal: killed'
+		]) {
+			expect(ranOutOfMemory(['…', line])).toBe(true);
+		}
+		expect(ranOutOfMemory(['npm ERR! code E404', 'exit code: 1'])).toBe(false);
 	});
 });

@@ -3,6 +3,7 @@ import { ingressName } from './caddy';
 import { FirewallController, SCAN_CONNECTIONS_PER_MINUTE } from './converge/firewall';
 import { IngressController } from './converge/ingress';
 import { MeshController, type MeshOptions } from './converge/mesh';
+import { RegistryController, registryAuth } from './converge/registry';
 import {
 	ensureSpotWatch,
 	ensureSshWatch,
@@ -81,6 +82,7 @@ export class Converger {
 	#ingress: IngressController;
 	#mesh: MeshController;
 	#firewall: FirewallController;
+	#registry: RegistryController;
 
 	constructor(
 		private runtime: ContainerRuntime,
@@ -89,6 +91,7 @@ export class Converger {
 		this.nodeId = options.nodeId ?? null;
 		this.#ingress = new IngressController(runtime, () => this.options.log ?? quiet);
 		this.#mesh = new MeshController(runtime);
+		this.#registry = new RegistryController(runtime);
 		this.#firewall = new FirewallController(runtime, () => this.#now());
 	}
 
@@ -112,9 +115,10 @@ export class Converger {
 		return containers.filter((c) => c.labels[LABELS.node] === this.nodeId);
 	}
 
-	/** Waits for a firewall status read in progress (tests). */
-	settled() {
-		return this.#firewall.settled();
+	/** Waits for a firewall status read, or a registry clean-up, in progress (tests). */
+	async settled() {
+		await this.#firewall.settled();
+		await this.#registry.settled();
 	}
 
 	/** What containers tried since the last report; reporting it clears it. */
@@ -205,6 +209,13 @@ export class Converger {
 			}
 		}
 
+		// the way to the image registry, before anything pulls from it
+		try {
+			await this.#registry.ensure(nodeId, this.options.agentImage, desired, existing, log);
+		} catch (error) {
+			log(`the image registry failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+
 		// 1. start what's missing
 		const now = this.#now();
 		for (const [name, spec] of wanted) {
@@ -215,7 +226,7 @@ export class Converger {
 				if (!(await this.runtime.hasImage(spec.image))) {
 					this.pulling.add(name);
 					log(`pulling ${spec.image}`);
-					await this.runtime.pull(spec.image);
+					await this.runtime.pull(spec.image, registryAuth(desired.registry, spec.image));
 				}
 				for (const volume of spec.volumes ?? []) {
 					await this.runtime.ensureVolume(volume.name, {
