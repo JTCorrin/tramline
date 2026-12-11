@@ -9,6 +9,8 @@ export const API = 'https://api.hetzner.cloud/v1/';
 
 export interface ClientOptions {
 	fetch?: typeof fetch;
+	/** The time to sign S3 requests with; tests fix it. */
+	now?: () => Date;
 	/** How often to check a running action; tests make it fast. */
 	pollMs?: number;
 	actionTimeoutMs?: number;

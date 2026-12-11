@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api } from '#lib/api.js';
 	import { reportError } from '#lib/forms.js';
-	import { formatBytes, timeAgo } from '#lib/format.js';
+	import { formatBytes, money, timeAgo } from '#lib/format.js';
 	import { cn } from '#lib/utils.js';
 	import { BUCKET_KEY_VARIABLES, BUCKET_VARIABLES, type BucketInfo } from '@tramline/contracts';
 
@@ -34,7 +34,23 @@
 		revoking: 'Being revoked',
 		failed: 'Failed'
 	};
+	const KEY_SCOPE: Record<BucketInfo['keyScope'], string> = {
+		service: 'Each service has a key of its own, which reaches this bucket only.',
+		bucket:
+			'Shared: the services below use one key, since the provider allows only a few per bucket. It reaches this bucket only, and is revoked once none of them uses it.',
+		account:
+			"Shared: the services below use the account's one key, which reaches every bucket on the account. The provider can't make keys limited to a bucket."
+	};
 	const references = [...BUCKET_VARIABLES, ...BUCKET_KEY_VARIABLES];
+	/** A per-unit price, e.g. $0.023 or $0.0064: three significant figures. */
+	const rate = (n: number) => `$${Number(n.toPrecision(3))}`;
+	/** 1000 GB as 1 TB, 1024 GiB as 1 TiB. */
+	const amount = (units: number, unit: 'GB' | 'GiB') => {
+		const step = unit === 'GB' ? 1000 : 1024;
+		return units >= step && units % step === 0
+			? `${units / step} ${unit === 'GB' ? 'TB' : 'TiB'}`
+			: `${units} ${unit}`;
+	};
 	const example = $derived(`\${{${serviceName}.S3_BUCKET}}`);
 </script>
 
@@ -78,6 +94,71 @@
 			</dl>
 		</section>
 
+		<section class="space-y-2" data-testid="bucket-cost">
+			<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Cost</h3>
+			{#if info.location.kind === 'self-hosted'}
+				<p class="text-muted-foreground">
+					Nothing beyond its node: Garage's part of the node it runs on is counted with the
+					environment's services, like any other container.
+				</p>
+			{:else if !info.cost}
+				<p class="text-muted-foreground">
+					Not known yet: the provider's prices are looked up once it's made.
+				</p>
+			{:else}
+				{@const cost = info.cost}
+				<p>
+					<span class="text-base font-medium tabular-nums">≈ {money(cost.monthly)}/mo</span>
+					<span class="text-muted-foreground">
+						for what it holds now{cost.estimate ? ', estimated' : ''}
+					</span>
+				</p>
+				<ul class="list-disc space-y-1 pl-5 text-muted-foreground">
+					{#if cost.base?.per === 'bucket'}
+						<li>
+							{money(cost.base.monthly)} a month for the bucket, with {amount(
+								cost.base.includedUnits,
+								cost.unit
+							)} stored and {amount(cost.base.includedEgressUnits, cost.unit)} out included.
+						</li>
+					{:else if cost.base}
+						<li>
+							{money(cost.base.monthly)} a month for the account, with {amount(
+								cost.base.includedUnits,
+								cost.unit
+							)} stored and {amount(cost.base.includedEgressUnits, cost.unit)} out included across its
+							buckets{cost.base.sharedBy > 1
+								? `, split between the ${cost.base.sharedBy} Tramline has there`
+								: ''}. Buckets made outside Tramline share it too, which isn't counted here.
+						</li>
+					{/if}
+					<li>
+						{rate(cost.storedPerUnitMonth)} per {cost.unit} a month stored{cost.base
+							? ' past that'
+							: ''}.
+					</li>
+					<li>
+						{rate(cost.egressPerUnit)} per {cost.unit} sent to the internet{cost.base
+							? ' past that'
+							: ''}, which isn't in the estimate: Tramline can't see the traffic.
+					</li>
+				</ul>
+				<p class="text-xs text-muted-foreground">
+					{cost.estimate
+						? "The adapter's price table has no price for this region, so this is the provider's usual one. "
+						: ''}From
+					<!-- eslint-disable svelte/no-navigation-without-resolve -- the provider's price page -->
+					<a
+						class="underline underline-offset-2"
+						href={cost.source}
+						target="_blank"
+						rel="noreferrer">the provider's prices</a
+					>, without tax or requests.
+					<!-- eslint-enable svelte/no-navigation-without-resolve -->
+				</p>
+			{/if}
+		</section>
+
 		<section class="space-y-2">
 			<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Access</h3>
 			<p class="text-muted-foreground">
@@ -110,6 +191,17 @@
 
 		<section class="space-y-2">
 			<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Keys</h3>
+			<p
+				class={cn(
+					'text-xs',
+					info.keyScope === 'service'
+						? 'text-muted-foreground'
+						: 'text-amber-700 dark:text-amber-400'
+				)}
+				data-testid="bucket-key-scope"
+			>
+				{KEY_SCOPE[info.keyScope]}
+			</p>
 			{#if info.keys.length}
 				<ul class="divide-y rounded-md border">
 					{#each info.keys as key, i (i)}
@@ -128,7 +220,7 @@
 					{/each}
 				</ul>
 				<p class="text-xs text-muted-foreground">
-					Keys are never shown: each service gets its own in its variables.
+					Keys are never shown: each service finds its key in its variables.
 				</p>
 			{:else}
 				<p class="text-muted-foreground">

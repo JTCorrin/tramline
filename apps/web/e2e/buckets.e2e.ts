@@ -141,13 +141,40 @@ test('a service writes and reads its bucket with its own key, which another buck
 	await expect(panel).toContainText('Ready');
 	await expect(panel).toContainText("Garage doesn't encrypt what it stores");
 
+	// the object browser: through the node's agent, with a key of Tramline's own
+	await panel.getByRole('tab', { name: 'Objects' }).click();
+	const browser = panel.getByTestId('object-browser');
+	await expect(browser.getByTestId('object-list')).toContainText('hello.txt', { timeout: 120_000 });
+	const download = await page.request.get(
+		`/api/v1/services/${files.id}/bucket/objects/download?environmentId=${env}&key=hello.txt`
+	);
+	expect(download.ok(), await download.text()).toBe(true);
+	expect((await download.body()).toString()).toBe('hello from tramline\n');
+	await browser.getByTestId('object-upload').setInputFiles({
+		name: 'note.txt',
+		mimeType: 'text/plain',
+		buffer: Buffer.from('from the browser')
+	});
+	const note = browser
+		.getByTestId('object-list')
+		.getByRole('listitem')
+		.filter({ hasText: 'note.txt' });
+	await expect(note).toBeVisible({ timeout: 60_000 });
+	// the client reads what the browser put there
+	expect(execIn(env, CLIENT, 'rclone cat "s3:$BUCKET/note.txt"')).toBe('from the browser');
+	page.once('dialog', (dialog) => void dialog.accept());
+	await note.getByRole('button', { name: 'Delete' }).click();
+	await expect(note).toHaveCount(0, { timeout: 60_000 });
+	await panel.getByRole('tab', { name: 'Bucket' }).click();
+
 	// deleting it needs its name: it holds an object
 	// a DELETE needs its origin, like any request a browser would send
 	const refusedDelete = await page.request.delete(`/api/v1/services/${files.id}`, {
 		headers: { origin: new URL(page.url()).origin }
 	});
 	expect(refusedDelete.status()).toBe(409);
-	expect(await refusedDelete.text()).toContain('still has 1 object');
+	// counted again since the browser's upload, or not yet
+	expect(await refusedDelete.text()).toMatch(/still has \d+ objects?/);
 	await panel.getByRole('tab', { name: 'Settings' }).click();
 	await panel.getByRole('button', { name: 'Delete Bucket', exact: true }).click();
 	const dialog = page.getByRole('alertdialog');

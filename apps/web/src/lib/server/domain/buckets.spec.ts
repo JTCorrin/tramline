@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerAdapter } from '../adapters/registry';
 import {
 	adapterAccount,
@@ -12,7 +12,8 @@ import {
 	bucketKey,
 	container,
 	deployment,
-	environment
+	environment,
+	serviceSpend
 } from '../db/schema';
 import { buildDesiredState, containerName } from '../nodes/desired';
 import { redactorFor } from '../nodes/redact';
@@ -20,8 +21,15 @@ import { reconcile } from '../nodes/reconciler';
 import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as adapters from './adapters';
-import { bucketInfo, checkStorage, confirmBucketDelete } from './buckets/lifecycle';
-import { RETRY_FIRST_MS, runBucketJobs, USAGE_EVERY_MS } from './buckets/jobs';
+import { bucketInfo, checkStorage, confirmBucketDelete, withBucketKeys } from './buckets/lifecycle';
+import {
+	PRICES_EVERY_MS,
+	PRICES_RETRY_MS,
+	RETRY_FIRST_MS,
+	runBucketJobs,
+	USAGE_EVERY_MS
+} from './buckets/jobs';
+import { accrueSpend, environmentCosts } from '../prices/costs';
 import {
 	bucketName,
 	GARAGE_IMAGE,
@@ -37,6 +45,11 @@ import * as environments from './environments';
 import * as projects from './projects';
 import * as services from './services';
 import * as variables from './variables';
+import { answerBucketRequest, pendingBucketRequests } from '../nodes/bucket-relay';
+import { fakeS3Objects } from './buckets/fake-s3-objects';
+import { deleteObjects, downloadObject, listObjects, uploadObject } from './buckets/objects';
+import { sweepBuckets } from './buckets/lifecycle';
+import { BROWSER_KEY, BROWSER_KEY_IDLE_MS } from './buckets/names';
 
 const hello: AgentHello = {
 	protocol: 1,
@@ -47,7 +60,7 @@ const hello: AgentHello = {
 	cpus: 4,
 	memoryMb: 8192,
 	docker: { version: '27.0.0' },
-	features: ['files', 'args', 'buckets']
+	features: ['files', 'args', 'buckets', 'bucket-relay']
 };
 
 // the fake provider's object storage, on the registry under its own id; `failing` names
@@ -506,6 +519,60 @@ describe('a bucket on a compute account', () => {
 		expect(() => services.remove(ctx, files.id)).toThrow(/still has 4 objects/);
 	});
 
+	it("keeps its provider's prices, and costs what it holds", async () => {
+		const { ctx, env, files } = onProvider();
+		changes.deploy(ctx, env.id);
+		const now = Date.now();
+		fake.storagePrices.current = null;
+		await runBucketJobs(ctx.db, testSecrets, now);
+		expect(bucketInfo(ctx, files, env).cost).toBeNull();
+		expect(environmentCosts(ctx, env.id).services).toContainEqual(
+			expect.objectContaining({ serviceId: files.id, monthly: null, storage: true, nodes: [] })
+		);
+
+		// asked for again a little later, not on every run
+		fake.storagePrices.current = {
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			egressPerUnit: 0.01,
+			source: 'https://storage.fake.invalid/pricing'
+		};
+		fake.buckets.get(bucketName(files.id, env.id))!.bytes = 50e9;
+		await runBucketJobs(ctx.db, testSecrets, now + 1000);
+		expect(bucketInfo(ctx, files, env).cost).toBeNull();
+		await runBucketJobs(ctx.db, testSecrets, now + Math.max(PRICES_RETRY_MS, USAGE_EVERY_MS));
+		expect(bucketInfo(ctx, files, env).cost).toMatchObject({
+			monthly: 1,
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			base: null,
+			estimate: false
+		});
+		expect(environmentCosts(ctx, env.id)).toMatchObject({ monthly: 1, complete: true });
+
+		// and a day later, prices again
+		fake.storagePrices.current = { ...fake.storagePrices.current, storedPerUnitMonth: 0.04 };
+		await runBucketJobs(ctx.db, testSecrets, now + PRICES_EVERY_MS / 2);
+		expect(bucketInfo(ctx, files, env).cost!.monthly).toBe(1);
+		await runBucketJobs(ctx.db, testSecrets, now + PRICES_EVERY_MS * 2);
+		expect(bucketInfo(ctx, files, env).cost!.monthly).toBe(2);
+
+		// spend accrues like any service's
+		accrueSpend(ctx.db, new Date(now), new Date(now + 5 * 60_000));
+		const spend = ctx.db
+			.select()
+			.from(serviceSpend)
+			.where(eq(serviceSpend.serviceId, files.id))
+			.get();
+		expect(spend!.amount).toBeCloseTo((2 * 5) / 60 / 730, 8);
+		fake.storagePrices.current = {
+			unit: 'GB',
+			storedPerUnitMonth: 0.02,
+			egressPerUnit: 0.01,
+			source: 'https://storage.fake.invalid/pricing'
+		};
+	});
+
 	it('keeps trying to revoke keys and delete the bucket when its environment goes', async () => {
 		const { ctx, env, files } = onProvider();
 		changes.deploy(ctx, env.id);
@@ -559,6 +626,160 @@ describe('a bucket on a compute account', () => {
 		);
 		expect(ctx.db.select().from(adapterAccount).all()).toHaveLength(2);
 	});
+});
+
+// providers that share keys: one per bucket (Lightsail), or the account's one (Hetzner)
+const shared = {
+	bucket: fakeAdapter({ keyScope: 'bucket' }),
+	account: fakeAdapter({ keyScope: 'account' })
+};
+for (const [scope, provider] of Object.entries(shared)) {
+	registerAdapter({
+		...provider.adapter,
+		meta: { ...provider.adapter.meta, id: `fake-${scope}-keys` }
+	} as never);
+}
+
+describe.each(['bucket', 'account'] as const)('a bucket whose keys are shared (%s)', (scope) => {
+	const provider = shared[scope];
+
+	/** Files, on a provider that shares keys, and App and Worker, which both use it. */
+	function sharing() {
+		const ctx = grantInstallAdmin(seedCtx());
+		const account = adapters.createAccount(ctx, {
+			adapter: `fake-${scope}-keys`,
+			name: 'Shared keys',
+			credentials: { apiToken: FAKE_TOKEN, project: 'lab' }
+		});
+		const project = projects.create(ctx, { name: 'Shop' });
+		const [env] = environments.list(ctx, project.id);
+		const files = services.create(ctx, {
+			projectId: project.id,
+			kind: 'bucket',
+			name: 'Files',
+			storage: { accountId: account.id, region: 'fake-1' }
+		});
+		const users = ['App', 'Worker'].map((name) => {
+			const svc = services.create(ctx, {
+				projectId: project.id,
+				kind: 'image',
+				source: { type: 'image', image: 'traefik/whoami' },
+				name
+			});
+			services.stageConfig(ctx, svc.id, env!.id, { build: { scan: 'off' } });
+			variables.stage(ctx, {
+				environmentId: env!.id,
+				serviceId: svc.id,
+				set: { KEY: '${{Files.S3_ACCESS_KEY_ID}}', SECRET: '${{Files.S3_SECRET_ACCESS_KEY}}' },
+				unset: []
+			});
+			return svc;
+		});
+		changes.deploy(ctx, env!.id);
+		return { ctx, env: env!, files, users };
+	}
+	const keyOf = (ctx: ReturnType<typeof sharing>['ctx'], serviceId: string) =>
+		ctx.db.select().from(bucketKey).where(eq(bucketKey.serviceId, serviceId)).get();
+	const calls = (kind: string) => provider.storageCalls.filter((c) => c.startsWith(kind));
+
+	beforeEach(() => {
+		provider.storageCalls.length = 0;
+	});
+
+	it('gives its services one key, issued once, and says so', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const name = bucketName(files.id, env.id);
+		// an account's key is asked for again each run, in case it was replaced; a bucket's is made once
+		expect(new Set(calls('issue'))).toEqual(new Set([`issue ${name} tramline-${name}`]));
+		if (scope === 'bucket') expect(calls('issue')).toHaveLength(1);
+		const [app, worker] = users.map((u) => keyOf(ctx, u.id)!);
+		expect(app).toMatchObject({ status: 'active', providerKeyId: worker!.providerKeyId });
+		expect(app!.accessKeyId).toBe(worker!.accessKeyId);
+		reconcile(ctx.db, ctx.settings);
+		for (const u of users) {
+			const vars = withBucketKeys(
+				ctx.db,
+				testSecrets,
+				env.id,
+				JSON.parse(testSecrets.decrypt(depOf(ctx, u.id).variables)) as Record<string, string>
+			);
+			expect(vars.KEY).toBe(app!.accessKeyId);
+			expect(vars.SECRET).toBe(testSecrets.decrypt(worker!.secretKey!));
+		}
+		expect(bucketInfo(ctx, files, env).keyScope).toBe(scope);
+	});
+
+	it('revokes the key only once no service uses it', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const [app, worker] = users.map((u) => keyOf(ctx, u.id)!);
+
+		// App stops using it: its row goes, the key stays for Worker
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).where(eq(bucketKey.id, app!.id)).run();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([]);
+		expect(keyOf(ctx, users[0]!.id)).toBeUndefined();
+		expect(keyOf(ctx, users[1]!.id)!.status).toBe('active');
+
+		// so does Worker: revoked at the provider, once
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).where(eq(bucketKey.id, worker!.id)).run();
+		failing.clear();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([
+			`revoke ${bucketName(files.id, env.id)} ${worker!.providerKeyId}`
+		]);
+		expect(ctx.db.select().from(bucketKey).all()).toEqual([]);
+	});
+
+	it('revokes a key both stopped using in one call, and issues another to the next', async () => {
+		const { ctx, env, files, users } = sharing();
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const first = keyOf(ctx, users[0]!.id)!.providerKeyId;
+		ctx.db.update(bucketKey).set({ status: 'revoking' }).run();
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(calls('revoke')).toEqual([`revoke ${bucketName(files.id, env.id)} ${first}`]);
+		expect(ctx.db.select().from(bucketKey).all()).toEqual([]);
+
+		// both deploy again: a key is issued afresh
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		if (scope === 'bucket') expect(calls('issue')).toHaveLength(2);
+		expect(keyOf(ctx, users[0]!.id)!.accessKeyId).toBe(keyOf(ctx, users[1]!.id)!.accessKeyId);
+	});
+
+	it.runIf(scope === 'account')(
+		'gives its services the new key once the account has one',
+		async () => {
+			const { ctx, users } = sharing();
+			reconcile(ctx.db, ctx.settings);
+			await runBucketJobs(ctx.db, testSecrets);
+			expect(keyOf(ctx, users[0]!.id)!.accessKeyId).toBe('FAKEACCOUNTKEY');
+
+			Object.assign(provider.accountKey, {
+				accessKeyId: 'FAKEROTATEDKEY',
+				secretAccessKey: 'fake-rotated-secret'
+			});
+			try {
+				expect(await runBucketJobs(ctx.db, testSecrets)).toBe(true);
+				for (const u of users) {
+					const key = keyOf(ctx, u.id)!;
+					expect(key).toMatchObject({ status: 'active', accessKeyId: 'FAKEROTATEDKEY' });
+					expect(testSecrets.decrypt(key.secretKey!)).toBe('fake-rotated-secret');
+				}
+				// nothing more to change
+				expect(await runBucketJobs(ctx.db, testSecrets)).toBe(false);
+			} finally {
+				Object.assign(provider.accountKey, {
+					accessKeyId: 'FAKEACCOUNTKEY',
+					secretAccessKey: 'fake-account-secret'
+				});
+			}
+		}
+	);
 });
 
 describe("what Garage's agent reports", () => {
@@ -622,5 +843,235 @@ describe("what Garage's agent reports", () => {
 			'Files may still have objects, which deleting it deletes too. Type its name to confirm.'
 		);
 		expect(() => bucketInfo(s.ctx, s.app, s.env)).toThrow("App isn't a bucket");
+	});
+});
+
+describe('the object browser', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	const browserKey = (ctx: Ctx) =>
+		ctx.db.select().from(bucketKey).where(eq(bucketKey.serviceId, BROWSER_KEY)).get();
+	const credentials = (ctx: Ctx) => {
+		const key = browserKey(ctx)!;
+		return { accessKeyId: key.accessKeyId!, secretAccessKey: testSecrets.decrypt(key.secretKey!) };
+	};
+
+	it("browses a self-hosted bucket through its node's agent, with a key of its own", async () => {
+		const s = await deployed();
+		const query = { serviceId: s.files.id, environmentId: s.env.id };
+		// the first look asks for a key, which Garage loads like a service's
+		expect(await listObjects(s.ctx, query)).toMatchObject({
+			waiting: 'Loading a key to browse it into Garage',
+			objects: []
+		});
+		await runBucketJobs(s.ctx.db, testSecrets);
+		expect(s.sent()!.keys).toHaveLength(2);
+		s.report(s.sent()!.keys.map((k) => k.id));
+		expect(browserKey(s.ctx)!.status).toBe('active');
+		expect(bucketInfo(s.ctx, s.files, s.env).keys.map((k) => k.service)).toContain(
+			"Tramline's object browser"
+		);
+
+		// the node's agent sends what's signed here to Garage, and posts back what it said
+		const garage = fakeS3Objects({
+			bucket: bucketName(s.files.id, s.env.id),
+			region: 'garage',
+			key: credentials(s.ctx),
+			pathStyle: true
+		});
+		const agent = setInterval(async () => {
+			for (const request of pendingBucketRequests(s.nodeId)) {
+				expect(request).toMatchObject({
+					container: containerName(s.garage.id, 0),
+					network: `tl-${s.env.id}`,
+					port: 3900
+				});
+				const reply = await garage.send({
+					method: request.method,
+					url: new URL(`http://${request.headers.host}${request.path}`),
+					headers: request.headers,
+					body: request.body === null ? null : Buffer.from(request.body, 'base64')
+				});
+				answerBucketRequest(s.nodeId, request.id, {
+					ok: true,
+					status: reply.status,
+					headers: reply.headers,
+					body: reply.body.toString('base64')
+				});
+			}
+		}, 5);
+		try {
+			await uploadObject(s.ctx, {
+				...query,
+				key: 'docs/a.txt',
+				body: Buffer.from('hello'),
+				contentType: 'text/plain'
+			});
+			expect(await listObjects(s.ctx, query)).toMatchObject({
+				prefix: '',
+				folders: ['docs/'],
+				objects: [],
+				waiting: null
+			});
+			expect(await listObjects(s.ctx, { ...query, prefix: 'docs' })).toMatchObject({
+				prefix: 'docs/',
+				objects: [{ key: 'docs/a.txt', size: 5 }]
+			});
+			// bytes, not a link: the node is the only way to it
+			const download = await downloadObject(s.ctx, { ...query, key: 'docs/a.txt' });
+			expect(download).toMatchObject({ filename: 'a.txt' });
+			expect((download as { body: Buffer }).body.toString()).toBe('hello');
+			await deleteObjects(s.ctx, { ...query, keys: ['docs/a.txt'] });
+			expect(garage.objects.size).toBe(0);
+		} finally {
+			clearInterval(agent);
+		}
+	});
+
+	it("says so when the agent couldn't reach Garage, and when it's too old to try", async () => {
+		const s = await deployed();
+		const query = { serviceId: s.files.id, environmentId: s.env.id };
+		await listObjects(s.ctx, query);
+		await runBucketJobs(s.ctx.db, testSecrets);
+		s.report(s.sent()!.keys.map((k) => k.id));
+		const listing = listObjects(s.ctx, query);
+		await vi.waitFor(() => expect(pendingBucketRequests(s.nodeId)).toHaveLength(1));
+		const [request] = pendingBucketRequests(s.nodeId);
+		// another node's answer doesn't count
+		expect(answerBucketRequest('node_other', request!.id, { ok: false, error: 'nope' })).toBe(
+			false
+		);
+		answerBucketRequest(s.nodeId, request!.id, { ok: false, error: "Couldn't reach Garage" });
+		await expect(listing).rejects.toThrow("Couldn't reach Garage");
+
+		recordHello(s.ctx.db, s.nodeId, { ...hello, features: ['buckets'] });
+		await expect(listObjects(s.ctx, query)).rejects.toThrow(/older agent/);
+	});
+
+	it('browses a provider bucket straight from here, and downloads from the provider by link', async () => {
+		const ctx = grantInstallAdmin(seedCtx());
+		const account = adapters.createAccount(ctx, {
+			adapter: 'fake-storage',
+			name: 'Fake cloud',
+			credentials: { apiToken: FAKE_TOKEN, project: 'lab' }
+		});
+		const project = projects.create(ctx, { name: 'Shop' });
+		const [env] = environments.list(ctx, project.id);
+		const files = services.create(ctx, {
+			projectId: project.id,
+			kind: 'bucket',
+			name: 'Files',
+			storage: { accountId: account.id, region: 'fake-1' }
+		});
+		changes.deploy(ctx, env!.id);
+		const query = { serviceId: files.id, environmentId: env!.id };
+		expect((await listObjects(ctx, query)).waiting).toMatch(/isn't made in .* yet/);
+		await runBucketJobs(ctx.db, testSecrets);
+		expect((await listObjects(ctx, query)).waiting).toBe(
+			'Getting a key to browse it from the provider'
+		);
+		await runBucketJobs(ctx.db, testSecrets);
+		expect(browserKey(ctx)!.status).toBe('active');
+		const provider = fakeS3Objects({
+			bucket: bucketName(files.id, env!.id),
+			region: 'fake-1',
+			key: credentials(ctx),
+			pathStyle: false
+		});
+		const fetches: string[] = [];
+		vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+			fetches.push(url.toString());
+			const reply = await provider.send({
+				method: init.method as 'GET',
+				url,
+				headers: init.headers as Record<string, string>,
+				body: init.body ? Buffer.from(init.body as Uint8Array) : null
+			});
+			return new Response(new Uint8Array(reply.body), {
+				status: reply.status,
+				headers: reply.headers
+			});
+		});
+		await uploadObject(ctx, {
+			...query,
+			key: 'x.bin',
+			body: Buffer.from([1, 2]),
+			contentType: 'a/b'
+		});
+		expect((await listObjects(ctx, query)).objects).toMatchObject([{ key: 'x.bin', size: 2 }]);
+		expect(fetches[0]).toMatch(/^https:\/\/tl-[a-z0-9-]+\.fake-1\.storage\.fake\.invalid\/x\.bin$/);
+		const link = await downloadObject(ctx, { ...query, key: 'x.bin' });
+		expect((link as { url: string }).url).toContain('X-Amz-Signature=');
+		// a provider that can't be reached says so
+		vi.stubGlobal('fetch', async () => {
+			throw new TypeError('fetch failed');
+		});
+		await expect(listObjects(ctx, query)).rejects.toThrow(
+			"Couldn't reach the bucket: fetch failed"
+		);
+		await expect(
+			uploadObject(ctx, {
+				...query,
+				key: 'big',
+				body: Buffer.alloc(9 * 1024 * 1024),
+				contentType: 'a/b'
+			})
+		).rejects.toThrow(/up to 8 MiB/);
+	});
+
+	it("won't browse what isn't a bucket, or a bucket that failed or is going", async () => {
+		const s = await deployed();
+		const query = { serviceId: s.files.id, environmentId: s.env.id };
+		await expect(listObjects(s.ctx, { ...query, serviceId: s.app.id })).rejects.toThrow(
+			"App isn't a bucket"
+		);
+		const setStatus = (status: 'failed' | 'deleting') =>
+			s.ctx.db
+				.update(bucket)
+				.set({ status, error: status === 'failed' ? 'quota' : null })
+				.where(eq(bucket.serviceId, s.files.id))
+				.run();
+		setStatus('failed');
+		await expect(listObjects(s.ctx, query)).rejects.toThrow('Files failed: quota');
+		await expect(
+			uploadObject(s.ctx, { ...query, key: 'a', body: Buffer.from(''), contentType: 'a/b' })
+		).rejects.toThrow('Files failed');
+		setStatus('deleting');
+		await expect(deleteObjects(s.ctx, { ...query, keys: ['a'] })).rejects.toThrow(
+			'Files is being deleted'
+		);
+	});
+
+	it("waits for a Garage that isn't running, and won't act until it can", async () => {
+		const s = await deployed();
+		const query = { serviceId: s.files.id, environmentId: s.env.id };
+		await listObjects(s.ctx, query);
+		await runBucketJobs(s.ctx.db, testSecrets);
+		s.report(s.sent()!.keys.map((k) => k.id));
+		s.ctx.db
+			.update(deployment)
+			.set({ status: 'removed' })
+			.where(eq(deployment.id, s.garage.id))
+			.run();
+		expect((await listObjects(s.ctx, query)).waiting).toBe(
+			"Files's Garage isn't running in production"
+		);
+		await expect(downloadObject(s.ctx, { ...query, key: 'a' })).rejects.toThrow(
+			/isn't running in production\. Try again in a moment\./
+		);
+	});
+
+	it('gives up its key a day after anyone last browsed', async () => {
+		const s = await deployed();
+		await listObjects(s.ctx, { serviceId: s.files.id, environmentId: s.env.id });
+		sweepBuckets(s.ctx.db);
+		expect(browserKey(s.ctx)!.status).toBe('pending');
+		vi.useFakeTimers({ now: Date.now() + BROWSER_KEY_IDLE_MS + 1000, toFake: ['Date'] });
+		sweepBuckets(s.ctx.db);
+		// never loaded into Garage: it simply goes
+		expect(browserKey(s.ctx)).toBeUndefined();
 	});
 });

@@ -66,10 +66,12 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 			([key, value]) => dep[key as keyof DeploymentRow] !== value
 		);
 		const replicaNodes = t.replicaNodes !== undefined ? t.replicaNodes : dep.replicaNodes;
+		// null takes it off its node: a build that's placed afterwards goes back to the queue
+		const nodeId = t.nodeId !== undefined ? t.nodeId : dep.nodeId;
 		if (
 			status === dep.status &&
 			t.message === dep.message &&
-			(t.nodeId ?? dep.nodeId) === dep.nodeId &&
+			nodeId === dep.nodeId &&
 			JSON.stringify(replicaNodes) === JSON.stringify(dep.replicaNodes) &&
 			!extra.length
 		) {
@@ -80,7 +82,7 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 			.set({
 				status,
 				message: t.message,
-				nodeId: t.nodeId ?? dep.nodeId,
+				nodeId,
 				replicaNodes,
 				startedAt: t.startedAt ?? dep.startedAt,
 				...Object.fromEntries(extra)
@@ -103,8 +105,12 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		db
 			.select({
 				id: nodePool.id,
+				name: nodePool.name,
 				forEnvironment: nodePool.forEnvironment,
-				environmentId: nodePool.environmentId
+				environmentId: nodePool.environmentId,
+				builds: nodePool.builds,
+				removing: nodePool.removing,
+				maxNodes: nodePool.maxNodes
 			})
 			.from(nodePool)
 			.all()

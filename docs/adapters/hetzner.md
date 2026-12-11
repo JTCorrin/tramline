@@ -29,6 +29,23 @@ Servers enroll over the internet, so Tramline needs an address they can reach. T
 - **Edge nodes:** turning on a node's Edge switch applies a second firewall, `tramline-edge` (made the first time), to that server only. It lets in TCP 80 and 443 from anywhere; Hetzner combines the rules of every firewall on a server. Turning it off removes the firewall from the server; the firewall stays. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private.
 - **Safety:** Tramline only lists, deletes and changes servers with its label, so a token for a shared project still can't delete your other servers. It won't use a firewall or SSH key with its names unless it made them. A create that fails removes what it made.
 
+## Buckets (optional)
+
+Install admins can put a canvas **Bucket** on this account's Hetzner Object Storage, in Falkenstein (`fsn1`), Nuremberg (`nbg1`) or Helsinki (`hel1`). Hetzner only makes S3 keys in its console, and **a key reaches every bucket in its project**. So Tramline can't give each service a key of its own: it uses one key you paste in.
+
+> **Every service using any bucket on this account shares that one key, and it reaches all of the project's buckets.** A service can read and write the other services' buckets, and a leaked key exposes them all. Use a Hetzner project that only Tramline uses, so the key reaches nothing else. The dialog where a bucket is placed and its **Bucket** tab say the key is shared.
+
+1. In the project Tramline uses, go to Security → S3 credentials → Generate credentials. Copy the access key and the secret key; the secret is shown once.
+2. Edit the account under Nodes → Compute accounts, and fill in **S3 access key** and **S3 secret key**. Tramline stores the secret encrypted and never shows it again. Without them, the account can't be chosen for buckets.
+
+- **Price:** Hetzner bills Object Storage from the first bucket: a base price of €6.49 a month (excl. VAT, billed hourly up to that cap) at the time of writing, which includes 1 TB stored and 1 TB out; more is billed by use.
+- **Its cost:** the €6.49 base price, in US dollars at the ECB's daily rate and split between the buckets Tramline has in the project, plus €0.0087 per TB-hour stored past 1 TB across them (about €6.35 a TB a month), split by what each holds. Traffic out past 1 TB is €1.00 a TB, priced but not counted.
+- **Endpoint:** `https://<location>.your-objectstorage.com`, with the bucket addressed by name (`<bucket>.<location>.your-objectstorage.com`). The region is the location.
+- **Private:** buckets are made with the `private` ACL. Hetzner doesn't encrypt what it stores by default, so Tramline shows its buckets as unencrypted; encrypt in your app for anything sensitive.
+- **Keys:** a service is given the account's key when it deploys. When no service uses a bucket, there's nothing to revoke: the key belongs to the account. To replace the key, generate a new one in Hetzner, paste it into the account, and then delete the old one. Tramline gives services the new key within a minute and restarts them with it.
+- **Usage:** Hetzner has no metrics API, so Tramline lists the bucket, up to 50,000 objects.
+- **Deleting:** Tramline empties the bucket over S3, then deletes it.
+
 ## Conformance against a real project
 
 ```sh
@@ -37,3 +54,5 @@ TRAMLINE_HETZNER_TOKEN=… TRAMLINE_HETZNER_REGION=fsn1 TRAMLINE_HETZNER_OFFER=c
 ```
 
 It creates a server of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls and the SSH key stay, for the next run.
+
+With `TRAMLINE_HETZNER_S3_KEY` and `TRAMLINE_HETZNER_S3_SECRET` (and `TRAMLINE_HETZNER_S3_LOCATION`, default `fsn1`) set, it also runs the storage suite: it makes a `tl-conformance-…` bucket, issues the account's key twice, and deletes the bucket again.

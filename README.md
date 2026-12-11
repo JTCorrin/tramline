@@ -122,7 +122,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 | **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                                                     |
 | **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser, S3-compatible buckets with a key for each service |
 | **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma, or your own saved from an environment), wired up with generated secrets                            |
-| **Backups**    | Encrypted backups to any S3-compatible bucket with restore drills, including Tramline's own database                                                   |
+| **Backups**    | Encrypted backups to a bucket on the canvas or any S3-compatible bucket, with restore drills, including Tramline's own database                        |
 | **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                                                   |
 | **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)                                     |
 
@@ -769,6 +769,16 @@ Install admins can move services from one node to another, for instance off a sm
 
 `GET /api/v1/nodes/<id>/moves` (MCP `list_moves`) shows moves to and from a node, with how far each copy has got.
 
+## Build machines
+
+Each node's **Settings → Builds** says what it does with builds from source:
+
+- **Builds its services** (the default): it builds what runs on it.
+- **Build machine**: it builds every service and runs nothing else. The image goes through the image registry to whichever node runs it, and the deployments list says where it was built.
+- **Never builds**: its services are built on another node and pulled, so a build never competes with them for memory. Good for a small machine. A node that builds but has no memory left for a build gets the same treatment.
+
+A node pool can be made of build machines (**Build machines** when you create it): it adds a machine when builds are waiting and removes it once idle. Build machines need the image registry, so at least two nodes in the mesh.
+
 ## Grow a node's disk
 
 Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.
@@ -828,7 +838,7 @@ curl -fsSL <your Tramline URL>/install.sh | sudo sh -s -- --update
 A **Bucket** (from **⌘K**, or right-click → **Bucket**) is S3-compatible object storage on the canvas, one bucket in each environment. It lives in one of two places, chosen when you add it:
 
 - **Self-hosted:** [Garage](https://garagehq.deuxfleurs.fr), pinned by digest, running on one of your nodes with its data on a volume. This is what everyone gets, and what install admins get when no compute account can make buckets.
-- **On a compute account's object storage,** in a region you pick: install admins see **Where it lives** when they add one. So far: [AWS S3](docs/adapters/aws.md#buckets-optional), [Google Cloud Storage](docs/adapters/gcp.md#buckets-optional) [DigitalOcean Spaces](docs/adapters/digitalocean.md#buckets-optional) and [Linode Object Storage](docs/adapters/linode.md#buckets-optional) (each at least $5 a month once an account has a bucket).
+- **On a compute account's object storage,** in a region you pick: install admins see **Where it lives** when they add one. So far: [AWS S3](docs/adapters/aws.md#buckets-optional), [Google Cloud Storage](docs/adapters/gcp.md#buckets-optional) [DigitalOcean Spaces](docs/adapters/digitalocean.md#buckets-optional) and [Linode Object Storage](docs/adapters/linode.md#buckets-optional) (each at least $5 a month once an account has a bucket), [Lightsail](docs/adapters/lightsail.md#buckets-optional) (from $1 a month per bucket) and [Hetzner Object Storage](docs/adapters/hetzner.md#buckets-optional) (€6.49 a month once an account has a bucket).
 
 Reference it from a service like a database:
 
@@ -842,10 +852,14 @@ AWS_SECRET_ACCESS_KEY=${{ Bucket.S3_SECRET_ACCESS_KEY }}
 ```
 
 - **Each service gets a key of its own,** made when it deploys (the deployment shows "Getting credentials" until the key is ready), able to read and write that one bucket and nothing else. It's secret: masked in logs and never shown. Once no deployment of the service uses it and its containers have stopped, it's revoked.
+- **Except where the provider can't:** Lightsail allows two keys per bucket, so a bucket's services **share one key** (still limited to that bucket), revoked once none of them uses it. Hetzner makes keys only in its console, each reaching every bucket in a project, so **every service using a bucket on a Hetzner account shares the one key you paste into the account**, and it reaches all of that project's buckets: give Tramline a Hetzner project of its own. Where this applies, the dialog that places the bucket and its **Bucket** tab say so.
 - **Buckets are private:** there's no public access. A self-hosted bucket's endpoint is only on the environment's private network, addressed by path (`S3_FORCE_PATH_STYLE` is `true`); a provider's is its public S3 endpoint, which only the bucket's keys get into.
-- **Encryption at rest:** AWS (SSE-S3), Google Cloud and DigitalOcean encrypt every object. Linode doesn't say it does, so Tramline shows its buckets as unencrypted. **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
+- **Encryption at rest:** AWS (SSE-S3), Google Cloud, DigitalOcean and Lightsail encrypt every object. Linode doesn't say it does, and Hetzner doesn't by default, so Tramline shows their buckets as unencrypted. **A self-hosted bucket isn't encrypted by Garage:** objects are as safe as the node's disk. Use nodes with encrypted disks, or encrypt in your app, for anything sensitive.
 - **A new environment gets a new, empty bucket.** Deleting a bucket that holds objects asks you to type its name; its objects go with it.
 - Its panel's **Bucket** tab shows where it lives, its endpoint, roughly what it holds and which services have keys.
+- **Its objects:** the **Objects** tab lists a bucket a folder at a time, downloads objects, and uploads (up to 8 MiB each) and deletes them. It uses a key of Tramline's own to that bucket, made the first time someone browses it (like a service's, so the tab waits a moment) and revoked a day after anyone last did. A provider's bucket is reached from the control plane, and downloads come straight from the provider by a five-minute link. A self-hosted bucket's requests are signed by the control plane and sent by the agent of the node running its Garage, from a small relay container on that environment's network (the agent's own image, with no capabilities, listening on nothing, removed once idle), so the control plane never connects to a node; downloads from it are up to 8 MiB too. Use an S3 client for bigger objects. The control plane accepts request bodies up to 12 MB for this (`BODY_SIZE_LIMIT` changes it).
+- **What it costs:** a provider bucket's **Bucket** tab shows about what it costs a month for what it holds now, from its adapter's price table (looked up once a day): the provider's flat charge (Lightsail's per bucket; DigitalOcean's, Linode's and Hetzner's per account, split between the buckets Tramline has there) and storage past what that includes. Traffic out is priced but not counted, since Tramline can't see it; nor are requests or tax. The bucket also shows in the environment's cost, and its spend adds up like a service's. A self-hosted bucket costs nothing beyond its node: Garage's part of the node is counted like any container's.
+- **For backups:** in **Settings → Backups**, choose **On a canvas** to send the organization's backups to one of its bucket services, instead of a bucket you set up by hand. Tramline makes a key of its own to it, and won't delete the bucket (or its environment or project) while backups go there. Backups are still encrypted on the node, and nodes still get only short-lived links to single files. A provider's bucket is reached from the node directly. A self-hosted bucket is reached from the node's relay container on the bucket's environment network: Garage itself on the same node, or over the mesh from another (nodes with the organization's volumes join that network for it). A self-hosted bucket on the same node as a volume puts the volume's backups on the machine they protect, so the volume's **Backups** tab warns about it: choose a bucket on another node, or a provider's. Nodes need an agent that can relay (an older one says so, and its scheduled backups wait for the update).
 
 ## Reach a service
 
@@ -894,7 +908,7 @@ Tramline is being built in phases. The [full roadmap](docs/roadmap.md) has the d
 - [ ] **Cloud providers and GPUs**: Hetzner, AWS, GCP and Azure, GPU nodes from neoclouds like Lambda, plus node pools
 - [ ] **Templates**: one-click stacks from a gallery, starting with Supabase, mailcow and an AI sandbox
 - [ ] **Price engine**: compare providers and place each workload where it's cheapest
-- [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅, on AWS ✅, on Google Cloud ✅, on DigitalOcean ✅, on Linode ✅; next, buckets on Lightsail and Hetzner
+- [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅, on AWS ✅, on Google Cloud ✅, on DigitalOcean ✅, on Linode ✅, on Lightsail (one key shared per bucket) ✅, on Hetzner (one key shared per account) ✅
 - [ ] **Production ready**: a `tram` CLI, PR environments, a one-line installer
 
 ## Contributing

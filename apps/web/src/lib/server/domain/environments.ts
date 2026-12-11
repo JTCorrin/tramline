@@ -8,7 +8,7 @@ import {
 import { asc, eq } from 'drizzle-orm';
 import { AppError, notFound } from '../api/errors';
 import type { DbOrTx } from '../db/client';
-import { environment, sealedVariable, service, serviceInstance } from '../db/schema';
+import { bucket, environment, sealedVariable, service, serviceInstance } from '../db/schema';
 import { publish } from '../events';
 import { newId } from '../ids';
 import { requireEnvironment, requireProject } from './access';
@@ -23,7 +23,7 @@ import {
 } from './staging';
 import { DATABASE_TEMPLATES } from './templates';
 import { effectiveVariables, sealedKeys } from './variables';
-import { storageOf } from './buckets/lifecycle';
+import { refuseBackupBucket, storageOf } from './buckets/lifecycle';
 import { garageVariables } from './buckets/names';
 
 type EnvironmentRow = typeof environment.$inferSelect;
@@ -162,6 +162,7 @@ export function remove(ctx: Ctx, id: string) {
 	if (all(ctx.db, current.projectId).length === 1) {
 		throw new AppError('conflict', 'A project needs at least one environment');
 	}
+	refuseBackupBucket(ctx.db, eq(bucket.environmentId, id));
 	ctx.db.delete(environment).where(eq(environment.id, id)).run();
 	publish({ type: 'environments', projectId: current.projectId });
 }

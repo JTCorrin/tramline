@@ -64,6 +64,24 @@ if (process.argv[2] === 'spotwatch') {
 	await new Promise(() => {});
 }
 
+// the object browser's relay container runs this same program: idle in relay mode, and once
+// per request in relay-request mode
+if (process.argv[2] === 'relay') {
+	// nothing else keeps the event loop alive, and an unsettled top-level await would exit
+	setInterval(() => {}, 2 ** 30);
+	await new Promise(() => {});
+}
+if (process.argv[2] === 'relay-request') {
+	const { runRelayRequest } = await import('./bucket-relay');
+	await runRelayRequest();
+	process.exit(0);
+}
+
+if (process.argv[2] === 'relay-transfer') {
+	const { runRelayTransfer } = await import('./bucket-relay');
+	process.exit(await runRelayTransfer());
+}
+
 // the helper that swaps in a newer agent runs this same program in update mode
 if (process.argv[2] === 'update') {
 	try {
@@ -144,6 +162,8 @@ const agent = new Agent({
 		process.env.TRAMLINE_CONTAINMENT === 'off'
 			? undefined
 			: { image: self?.id ?? process.env.TRAMLINE_MESH_IMAGE ?? DEFAULT_MESH_IMAGE },
+	// the object browser's relay to self-hosted buckets runs the agent's image too
+	bucketRelay: { image: self?.id ?? process.env.TRAMLINE_MESH_IMAGE ?? DEFAULT_MESH_IMAGE },
 	// TRAMLINE_SSH_WATCH=off stops reading failed SSH logins from the host's auth log
 	sshWatch:
 		process.env.TRAMLINE_SSH_WATCH === 'off'

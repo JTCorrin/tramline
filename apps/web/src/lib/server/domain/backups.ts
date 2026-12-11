@@ -1,4 +1,10 @@
-export { attachBackupUrls, backupJobs, recordJobReports, URL_TTL_SECONDS } from './backups/jobs';
+export {
+	attachBackupUrls,
+	backupJobs,
+	backupNetworks,
+	recordJobReports,
+	URL_TTL_SECONDS
+} from './backups/jobs';
 export {
 	backUp,
 	backupKind,
@@ -12,4 +18,12 @@ export {
 	verifyBackup
 } from './backups/records';
 export { DRILL_INTERVAL_MS, JOB_TIMEOUT_MS, runBackupSchedules } from './backups/schedules';
-export { getStorage, loadTarget, removeStorage, saveStorage, testStorage } from './backups/storage';
+export {
+	canvasBuckets,
+	getStorage,
+	loadTarget,
+	removeStorage,
+	saveStorage,
+	sameNodeWarning,
+	testStorage
+} from './backups/storage';

@@ -185,6 +185,14 @@ export const deployment = sqliteTable(
 		resolvedImage: text('resolved_image'),
 		/** The commit built, for source deployments. */
 		commit: text('commit'),
+		/** The name of the node it was built on (kept if that node goes), for source deployments. */
+		buildNode: text('build_node'),
+		/**
+		 * It builds on a build machine (or another node with room to build) and,
+		 * once its image is in the registry, goes back to the queue to be placed
+		 * where it runs.
+		 */
+		placeAfterBuild: integer('place_after_build', { mode: 'boolean' }).notNull().default(false),
 		/** Vulnerability scan of the image this deployment runs. */
 		scan: text('scan', { mode: 'json' }).$type<ScanResult>(),
 		/**

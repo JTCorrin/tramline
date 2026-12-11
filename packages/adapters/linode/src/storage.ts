@@ -8,6 +8,7 @@ import {
 } from '@tramline/adapter-sdk';
 import { createHash } from 'node:crypto';
 import { LinodeError, type LinodeClient } from './client';
+import { OBJECT_STORAGE_PRICES } from './storage-prices';
 
 /**
  * Object Storage buckets, and a key per service: a limited access key with
@@ -236,6 +237,8 @@ export function linodeStorage<Creds>(
 			}
 			await deleteKey(api, key.id);
 		},
+
+		prices: async () => OBJECT_STORAGE_PRICES,
 
 		async usage(creds, bucket) {
 			checkName(bucket);

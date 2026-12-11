@@ -270,6 +270,7 @@ export function desiredState(
 		restores: [],
 		drills: [],
 		queries: [],
+		bucketRequests: [],
 		mesh: null,
 		tcpProxies: [],
 		tunnel: null,

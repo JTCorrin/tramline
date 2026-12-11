@@ -140,6 +140,14 @@
 				Each backup is {KIND_LABELS[volume.backupKind]}, compressed and encrypted on the node before
 				it is uploaded.
 			</p>
+			{#if volume.backupWarning}
+				<div
+					class="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+					data-testid="backup-warning"
+				>
+					{volume.backupWarning}
+				</div>
+			{/if}
 			<div class="grid grid-cols-2 gap-4">
 				<Setting label="Schedule">
 					<Select.Root

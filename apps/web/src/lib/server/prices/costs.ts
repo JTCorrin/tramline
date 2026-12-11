@@ -1,7 +1,8 @@
-import type { EnvironmentCosts, ProjectCosts, ServiceCost } from '@tramline/contracts';
-import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import type { BucketCost, EnvironmentCosts, ProjectCosts, ServiceCost } from '@tramline/contracts';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client';
 import {
+	bucket,
 	deployment,
 	environment,
 	node,
@@ -14,6 +15,7 @@ import {
 import { requireEnvironment, requireProject } from '../domain/access';
 import type { Ctx } from '../domain/context';
 import { nodesOf, replicaNode, reservedOn } from '../nodes/placement';
+import { bucketCosts } from './storage';
 
 /** Prices are per hour; a month is taken as 730 of them. */
 export const HOURS_PER_MONTH = 730;
@@ -118,13 +120,15 @@ export function nodeCosts(db: DbOrTx): Map<string, NodeCost> {
  * A service's cost is its part of each node it runs on: the larger of the
  * CPU, memory and GPUs it reserves there, over what the node has. What
  * nothing reserves isn't charged to anyone, so a service with no requests
- * or limits is free on a node it shares.
+ * or limits is free on a node it shares. A bucket on a provider's object
+ * storage runs on no node: it costs what it holds (see `bucketCosts`).
  */
 function costsOf(
 	db: DbOrTx,
 	environmentId: string,
 	prices: Map<string, NodeCost>,
-	now = new Date()
+	now = new Date(),
+	storage: Map<string, BucketCost> = bucketCosts(db)
 ) {
 	const spent = new Map(
 		db
@@ -168,43 +172,59 @@ function costsOf(
 		const seen = current.get(d.serviceId);
 		if (!seen || (seen.status !== 'active' && d.status === 'active')) current.set(d.serviceId, d);
 	}
-	const services: ServiceCost[] = [...current.values()]
-		.map((d) => {
-			const parts = nodesOf(d).map((nodeId) => {
-				const n = nodes.get(nodeId);
-				const reserved = reservedOn(d, nodeId);
-				const gpus = (d.replicaGpus ?? []).reduce(
-					(sum, held, replica) => sum + (replicaNode(d, replica) === nodeId ? held.length : 0),
-					0
-				);
-				const of = (used: number, total: number | undefined) => (total ? used / total : 0);
-				const share = Math.min(
-					1,
-					Math.max(
-						of(reserved.cpus, n?.info?.cpus),
-						of(reserved.memoryMb, n?.info?.memoryMb),
-						of(gpus, n?.info?.gpus?.length)
-					)
-				);
-				const price = prices.get(nodeId)?.monthly ?? null;
-				return {
-					nodeId,
-					name: n?.name ?? nodeId,
-					share: Math.round(share * 1000) / 1000,
-					monthly: price === null ? null : cents(price * share)
-				};
-			});
-			const unpriced = parts.some((p) => p.monthly === null && p.share > 0);
+	const services: ServiceCost[] = [...current.values()].map((d) => {
+		const parts = nodesOf(d).map((nodeId) => {
+			const n = nodes.get(nodeId);
+			const reserved = reservedOn(d, nodeId);
+			const gpus = (d.replicaGpus ?? []).reduce(
+				(sum, held, replica) => sum + (replicaNode(d, replica) === nodeId ? held.length : 0),
+				0
+			);
+			const of = (used: number, total: number | undefined) => (total ? used / total : 0);
+			const share = Math.min(
+				1,
+				Math.max(
+					of(reserved.cpus, n?.info?.cpus),
+					of(reserved.memoryMb, n?.info?.memoryMb),
+					of(gpus, n?.info?.gpus?.length)
+				)
+			);
+			const price = prices.get(nodeId)?.monthly ?? null;
 			return {
-				serviceId: d.serviceId,
-				name: d.name,
-				monthly: unpriced ? null : cents(parts.reduce((sum, p) => sum + (p.monthly ?? 0), 0)),
-				unreserved: parts.every((p) => p.share === 0),
-				spent: cents(spent.get(d.serviceId) ?? 0),
-				nodes: parts
+				nodeId,
+				name: n?.name ?? nodeId,
+				share: Math.round(share * 1000) / 1000,
+				monthly: price === null ? null : cents(price * share)
 			};
-		})
-		.sort((a, b) => (b.monthly ?? -1) - (a.monthly ?? -1) || a.name.localeCompare(b.name));
+		});
+		const unpriced = parts.some((p) => p.monthly === null && p.share > 0);
+		return {
+			serviceId: d.serviceId,
+			name: d.name,
+			monthly: unpriced ? null : cents(parts.reduce((sum, p) => sum + (p.monthly ?? 0), 0)),
+			unreserved: parts.every((p) => p.share === 0),
+			spent: cents(spent.get(d.serviceId) ?? 0),
+			nodes: parts
+		};
+	});
+	const buckets = db
+		.select({ id: bucket.id, serviceId: bucket.serviceId, name: service.name })
+		.from(bucket)
+		.innerJoin(service, eq(service.id, bucket.serviceId))
+		.where(and(eq(bucket.environmentId, environmentId), isNotNull(bucket.accountId)))
+		.all();
+	for (const b of buckets) {
+		services.push({
+			serviceId: b.serviceId,
+			name: b.name,
+			monthly: storage.get(b.id)?.monthly ?? null,
+			unreserved: false,
+			storage: true,
+			spent: cents(spent.get(b.serviceId) ?? 0),
+			nodes: []
+		});
+	}
+	services.sort((a, b) => (b.monthly ?? -1) - (a.monthly ?? -1) || a.name.localeCompare(b.name));
 	return {
 		monthly: cents(services.reduce((sum, s) => sum + (s.monthly ?? 0), 0)),
 		complete: services.every((s) => s.monthly !== null),
@@ -227,6 +247,7 @@ export function environmentCosts(
 export function projectCosts(ctx: Ctx, projectId: string, now = new Date()): ProjectCosts {
 	requireProject(ctx, projectId);
 	const prices = nodeCosts(ctx.db);
+	const storage = bucketCosts(ctx.db);
 	const environments = ctx.db
 		.select({ id: environment.id, name: environment.name })
 		.from(environment)
@@ -234,7 +255,7 @@ export function projectCosts(ctx: Ctx, projectId: string, now = new Date()): Pro
 		.orderBy(asc(environment.createdAt))
 		.all()
 		.map((e) => {
-			const { monthly, complete, spent } = costsOf(ctx.db, e.id, prices, now);
+			const { monthly, complete, spent } = costsOf(ctx.db, e.id, prices, now, storage);
 			return { environmentId: e.id, name: e.name, monthly, complete, spent };
 		});
 	return {
@@ -280,6 +301,7 @@ export function accrueSpend(db: DbOrTx, from: Date, to: Date) {
 			.map((n) => [n.id, n.name])
 	);
 	const environments = db.select({ id: environment.id }).from(environment).all();
+	const storage = bucketCosts(db);
 	db.transaction((tx) => {
 		for (const [nodeId, cost] of prices) {
 			if (!cost.monthly) continue;
@@ -296,7 +318,7 @@ export function accrueSpend(db: DbOrTx, from: Date, to: Date) {
 				.run();
 		}
 		for (const e of environments) {
-			for (const s of costsOf(tx, e.id, prices, to).services) {
+			for (const s of costsOf(tx, e.id, prices, to, storage).services) {
 				if (!s.monthly) continue;
 				const amount = s.monthly * part;
 				tx.insert(serviceSpend)

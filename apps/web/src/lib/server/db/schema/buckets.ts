@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import type { StoragePrices } from '@tramline/adapter-sdk';
 import { adapterAccount } from './nodes';
 import { timestamps } from './projects';
 import { service } from './services';
@@ -39,6 +40,9 @@ export const bucket = sqliteTable(
 		objects: integer('objects'),
 		bytes: integer('bytes'),
 		usageAt: integer('usage_at', { mode: 'timestamp_ms' }),
+		/** What the provider charges for it, from its adapter's price table; null: self-hosted, or not known. */
+		prices: text('prices', { mode: 'json' }).$type<StoragePrices>(),
+		pricesAt: integer('prices_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
 	(table) => [uniqueIndex('bucket_instance_uidx').on(table.serviceId, table.environmentId)]
