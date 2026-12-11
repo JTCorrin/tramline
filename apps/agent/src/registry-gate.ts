@@ -212,10 +212,7 @@ export class GateConfigFile {
 }
 
 /** A request's own text, for a log line: no line breaks or other control characters. */
-const printable = (value: string) =>
-	[...value.replace(/[\r\n]/g, '?')]
-		.map((c) => (c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f ? '?' : c))
-		.join('');
+const printable = (value: string) => value.replace(/\p{Cc}/gu, '?').replace(/[\r\n]/g, '?');
 
 /** The gate's HTTP server: authorizes each request, then streams it to the registry and back. */
 export function createGate(config: () => GateConfig | null, log = console.error) {
