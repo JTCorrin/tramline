@@ -3,10 +3,12 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { ApiError, type TramlineClient } from '@tramline/client';
 import {
 	BUCKET_KEY_VARIABLES,
+	BUCKET_OBJECT_MAX_BYTES,
 	BUCKET_VARIABLES,
 	type CustomDomain,
 	DATABASE_ENGINES,
 	EntityId,
+	NODE_BUILDS,
 	ServiceConfigPatch,
 	type ScanResult,
 	Template,
@@ -172,6 +174,46 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
 		},
 		({ nodeId, offer }) => run(() => client.nodes.resize(nodeId, { offer }))
+	);
+
+	server.registerTool(
+		'list_node_sizes',
+		{
+			description:
+				"The sizes the machine behind a node could move to with resize_node, priced, each with why not (refused) when it can't: its size now, then the region's others. Also whether its public IP may change and whether its disk grows for good. For nodes a cloud account created; install admins only, as resizing is.",
+			inputSchema: { nodeId: EntityId },
+			annotations: readOnly
+		},
+		({ nodeId }) => run(() => client.nodes.sizes(nodeId))
+	);
+
+	server.registerTool(
+		'update_node',
+		{
+			description:
+				"Change how a node is used. cordoned: true stops new work landing on it (what runs there stays; drain_node moves it off). builds: 'only' makes it a build machine that builds images and runs nothing else, 'never' leaves building to other nodes, 'any' does both (a pool's nodes take their pool's setting). Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can change these on the Nodes page instead.",
+			inputSchema: {
+				nodeId: EntityId,
+				cordoned: z.boolean().optional(),
+				builds: z.enum(NODE_BUILDS).optional()
+			},
+			annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
+		},
+		({ nodeId, ...input }) => run(() => client.nodes.update(nodeId, input))
+	);
+
+	server.registerTool(
+		'drain_node',
+		{
+			description:
+				"Empty a node, say before removing it or working on its machine: it's cordoned, and its services without data are redeployed on other nodes with no downtime. Services with data (a volume) or pinned to it stay, unless moveTo names a node for them: then they move there as with move_services, down while their data is copied. Says what moved and what stayed. Ask the user first. Needs an install admin signed in to Tramline: API tokens are refused.",
+			inputSchema: {
+				nodeId: EntityId,
+				moveTo: EntityId.optional().describe('A node for the services with data or pinned here')
+			},
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false }
+		},
+		({ nodeId, moveTo }) => run(() => client.nodes.drain(nodeId, moveTo ? { moveTo } : undefined))
 	);
 
 	server.registerTool(
@@ -469,6 +511,73 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			annotations: readOnly
 		},
 		({ serviceId, environmentId }) => run(() => client.services.bucket(serviceId, environmentId))
+	);
+
+	server.registerTool(
+		'list_bucket_objects',
+		{
+			description:
+				"One page of a folder in a bucket service's bucket: the folders one level down (each ending in /) and the objects, with size and when each last changed. prefix is a folder (ending in /), empty for the top; pass next back as token for the next page. waiting, when set, says why it can't be listed yet (e.g. not deployed in that environment).",
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				prefix: z.string().max(1024).optional(),
+				token: z.string().max(4096).optional()
+			},
+			annotations: readOnly
+		},
+		({ serviceId, environmentId, prefix, token }) =>
+			run(() => client.services.objects(serviceId, environmentId, { prefix, token }))
+	);
+
+	server.registerTool(
+		'upload_bucket_object',
+		{
+			description: `Put an object of up to ${BUCKET_OBJECT_MAX_BYTES / 1024 / 1024} MiB in a bucket service's bucket at key (e.g. config/site.json), from text or from base64 for binary content. It's written at once, not staged, and replaces an object already at that key. Use an S3 client with the bucket's keys for bigger ones. Needs a token with the deploy scope.`,
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				key: z.string().min(1).max(1024),
+				text: z.string().optional().describe('The content, as UTF-8 text'),
+				base64: z.string().optional().describe('The content, base64-encoded'),
+				contentType: z.string().max(255).optional().describe('Defaults to text/plain for text')
+			},
+			annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
+		},
+		({ serviceId, environmentId, key, text, base64, contentType }) =>
+			run(async () => {
+				if ((text === undefined) === (base64 === undefined)) {
+					throw new Error('Give the content as either text or base64');
+				}
+				const body =
+					text !== undefined
+						? new TextEncoder().encode(text)
+						: new Uint8Array(Buffer.from(base64!, 'base64'));
+				const type =
+					contentType ??
+					(text !== undefined ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+				await client.services.uploadObject(serviceId, environmentId, key, body, type);
+				return { key, bytes: body.length };
+			})
+	);
+
+	server.registerTool(
+		'delete_bucket_objects',
+		{
+			description:
+				"Delete objects from a bucket service's bucket by key, up to 100 at a time (see list_bucket_objects). At once and for good: ask the user first. Needs a token with the deploy scope.",
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				keys: z.array(z.string().min(1).max(1024)).min(1).max(100)
+			},
+			annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
+		},
+		({ serviceId, environmentId, keys }) =>
+			run(async () => {
+				await client.services.deleteObjects(serviceId, { environmentId, keys });
+				return { deleted: keys.length };
+			})
 	);
 
 	server.registerTool(

@@ -21,7 +21,14 @@ function fakeApi(answers: Record<string, unknown> = {}) {
 		seen.push({
 			method,
 			path,
-			body: init?.body ? JSON.parse(String(init.body)) : undefined,
+			body: !init?.body
+				? undefined
+				: init.body instanceof Uint8Array
+					? {
+							bytes: Buffer.from(init.body).toString('base64'),
+							type: new Headers(init.headers).get('content-type')
+						}
+					: JSON.parse(String(init.body)),
 			auth: new Headers(init?.headers).get('authorization')
 		});
 		const key = `${method} ${path}`;
@@ -98,19 +105,23 @@ describe('Tramline MCP server', () => {
 			'add_template',
 			'create_environment',
 			'create_service',
+			'delete_bucket_objects',
 			'delete_service',
 			'deploy',
 			'discard_changes',
+			'drain_node',
 			'get_bucket',
 			'get_canvas',
 			'get_deployment',
 			'get_deployment_logs',
 			'get_service_config',
 			'get_staged_changes',
+			'list_bucket_objects',
 			'list_deployments',
 			'list_domains',
 			'list_environments',
 			'list_moves',
+			'list_node_sizes',
 			'list_nodes',
 			'list_projects',
 			'list_templates',
@@ -122,7 +133,9 @@ describe('Tramline MCP server', () => {
 			'restart_node',
 			'save_environment_as_template',
 			'set_variables',
+			'update_node',
 			'update_service_config',
+			'upload_bucket_object',
 			'verify_domain'
 		]);
 		for (const name of [
@@ -130,11 +143,20 @@ describe('Tramline MCP server', () => {
 			'redeploy',
 			'remove_domain',
 			'restart_node',
-			'resize_node'
+			'resize_node',
+			'drain_node',
+			'upload_bucket_object',
+			'delete_bucket_objects'
 		]) {
 			expect(byName[name]!.annotations).toMatchObject({ destructiveHint: true });
 		}
-		for (const name of ['get_service_config', 'list_variables', 'list_domains']) {
+		for (const name of [
+			'get_service_config',
+			'list_variables',
+			'list_domains',
+			'list_node_sizes',
+			'list_bucket_objects'
+		]) {
 			expect(byName[name]!.annotations).toMatchObject({ readOnlyHint: true });
 		}
 		expect(byName.add_template!.annotations).toMatchObject({ destructiveHint: true });
@@ -162,6 +184,43 @@ describe('Tramline MCP server', () => {
 			'POST',
 			'/nodes/node_1/resize',
 			{ offer: 'e2-standard-4' }
+		],
+		['list_node_sizes', { nodeId: 'node_1' }, 'GET', '/nodes/node_1/sizes', undefined],
+		[
+			'update_node',
+			{ nodeId: 'node_1', builds: 'only' },
+			'PATCH',
+			'/nodes/node_1',
+			{ builds: 'only' }
+		],
+		[
+			'update_node',
+			{ nodeId: 'node_1', cordoned: true },
+			'PATCH',
+			'/nodes/node_1',
+			{ cordoned: true }
+		],
+		['drain_node', { nodeId: 'node_1' }, 'POST', '/nodes/node_1/drain', {}],
+		[
+			'drain_node',
+			{ nodeId: 'node_1', moveTo: 'node_2' },
+			'POST',
+			'/nodes/node_1/drain',
+			{ moveTo: 'node_2' }
+		],
+		[
+			'list_bucket_objects',
+			{ serviceId: 'svc_1', environmentId: 'env_1', prefix: 'img/' },
+			'GET',
+			'/services/svc_1/bucket/objects?environmentId=env_1&prefix=img%2F',
+			undefined
+		],
+		[
+			'delete_bucket_objects',
+			{ serviceId: 'svc_1', environmentId: 'env_1', keys: ['a.txt', 'img/b.png'] },
+			'DELETE',
+			'/services/svc_1/bucket/objects',
+			{ environmentId: 'env_1', keys: ['a.txt', 'img/b.png'] }
 		],
 		['list_templates', {}, 'GET', '/templates', undefined],
 		[
@@ -336,6 +395,58 @@ describe('Tramline MCP server', () => {
 		const result = await call(tool, args);
 		expect(result.isError).toBeFalsy();
 		expect(seen).toEqual([{ method, path, body, auth: 'Bearer tl_test' }]);
+	});
+
+	it('uploads an object from text or base64, and wants exactly one of them', async () => {
+		const { call, seen } = await connect({
+			'PUT /services/svc_1/bucket/objects?environmentId=env_1&key=site%2Fhello.txt': undefined,
+			'PUT /services/svc_1/bucket/objects?environmentId=env_1&key=logo.png': undefined
+		});
+		const ids = { serviceId: 'svc_1', environmentId: 'env_1' };
+		const text = await call('upload_bucket_object', {
+			...ids,
+			key: 'site/hello.txt',
+			text: 'héllo'
+		});
+		expect(text.isError).toBeFalsy();
+		expect(JSON.parse(text.text)).toEqual({ key: 'site/hello.txt', bytes: 6 });
+		expect(seen.at(-1)).toMatchObject({
+			method: 'PUT',
+			body: {
+				bytes: Buffer.from('héllo').toString('base64'),
+				type: 'text/plain; charset=utf-8'
+			}
+		});
+
+		const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64');
+		const binary = await call('upload_bucket_object', {
+			...ids,
+			key: 'logo.png',
+			base64: png,
+			contentType: 'image/png'
+		});
+		expect(binary.isError).toBeFalsy();
+		expect(seen.at(-1)).toMatchObject({ body: { bytes: png, type: 'image/png' } });
+
+		const requests = seen.length;
+		for (const content of [{}, { text: 'a', base64: png }]) {
+			const refused = await call('upload_bucket_object', { ...ids, key: 'x', ...content });
+			expect(refused).toMatchObject({
+				isError: true,
+				text: 'Give the content as either text or base64'
+			});
+		}
+		expect(seen).toHaveLength(requests);
+	});
+
+	it('says how many objects it deleted', async () => {
+		const { call } = await connect({ 'DELETE /services/svc_1/bucket/objects': undefined });
+		const result = await call('delete_bucket_objects', {
+			serviceId: 'svc_1',
+			environmentId: 'env_1',
+			keys: ['a', 'b']
+		});
+		expect(JSON.parse(result.text)).toEqual({ deleted: 2 });
 	});
 
 	it("says how to reference a bucket's variables", async () => {
