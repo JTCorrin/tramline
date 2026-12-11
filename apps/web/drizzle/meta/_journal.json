@@ -348,15 +348,43 @@
     {
       "idx": 49,
       "version": "6",
-      "when": 1796908629411,
-      "tag": "0049_bucket_prices",
+      "when": 1796934792921,
+      "tag": "0049_mesh_endpoint_follows_address",
       "breakpoints": true
     },
     {
       "idx": 50,
       "version": "6",
-      "when": 1796912279606,
-      "tag": "0050_backup_canvas_bucket",
+      "when": 1796935200423,
+      "tag": "0050_machine_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796980942672,
+      "tag": "0051_image_registry",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1796981347603,
+      "tag": "0052_build_machines",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1796984069648,
+      "tag": "0053_bucket_prices",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1796984103169,
+      "tag": "0054_backup_canvas_bucket",
       "breakpoints": true
     }
   ]

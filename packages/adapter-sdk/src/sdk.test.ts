@@ -18,7 +18,7 @@ const good = { apiToken: FAKE_TOKEN, project: 'default' };
 
 describe('the fake adapter', () => {
 	it('passes the conformance suite, enrollment included', async () => {
-		const { adapter, machines } = fakeAdapter();
+		const { adapter, machines, restartCalls } = fakeAdapter();
 		let enrolled = '';
 		const steps = await conformance(adapter, {
 			credentials: good,
@@ -31,6 +31,8 @@ describe('the fake adapter', () => {
 		expect(steps).toContain('no orphans');
 		expect(steps).toContain('setEdge');
 		expect(steps).toContain('the machine enrolled');
+		expect(steps).toContain('restart');
+		expect(restartCalls).toHaveLength(1);
 		expect(enrolled).toMatch(/^conformance-/);
 		expect(machines.size).toBe(0);
 	});
@@ -136,6 +138,55 @@ describe('the conformance suite', () => {
 		await expect(
 			conformance(broken({ setEdge: undefined }), { credentials: good })
 		).rejects.toThrow('there is no setEdge');
+	});
+
+	it('catches restart without a restart method', async () => {
+		await expect(
+			conformance(broken({ restart: undefined }), { credentials: good })
+		).rejects.toThrow('there is no restart');
+	});
+
+	it('catches resize without a resize method, and one that says nothing of what it does', async () => {
+		await expect(conformance(broken({ resize: undefined }), { credentials: good })).rejects.toThrow(
+			'there is no resize'
+		);
+		const { adapter } = fakeAdapter();
+		const quiet = { ...adapter, capabilities: { ...adapter.capabilities, resize: undefined } };
+		await expect(conformance(quiet, { credentials: good })).rejects.toThrow(
+			'capabilities.resize says nothing'
+		);
+	});
+
+	it('the fake resizes a machine to another of its sizes, and refuses an unknown one', async () => {
+		const { adapter, machines, resizeCalls } = fakeAdapter({
+			extraOffers: [
+				{
+					id: 'medium',
+					name: 'Medium',
+					vcpus: 4,
+					memoryMb: 8192,
+					diskGb: 80,
+					arch: 'amd64',
+					gpu: null,
+					hourly: 0.02,
+					spotHourly: null,
+					egressPerGb: 0.01
+				}
+			]
+		});
+		const machine = await adapter.createNode(good, {
+			name: 'grows',
+			region: 'fake-1',
+			offer: 'small',
+			install: { url: 'u', token: 't', command: 'c' },
+			userData: '',
+			seedUrl: ''
+		});
+		await adapter.resize!(good, machine.id, 'medium');
+		expect(resizeCalls).toEqual([{ id: machine.id, offer: 'medium' }]);
+		expect(machines.get(machine.id)!.spec.offer).toBe('medium');
+		await expect(adapter.resize!(good, machine.id, 'huge')).rejects.toThrow('No size huge');
+		await expect(adapter.resize!(good, 'fake-99', 'medium')).rejects.toThrow('no machine');
 	});
 
 	it('catches a machine that outlives destroyNode', async () => {

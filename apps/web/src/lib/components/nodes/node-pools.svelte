@@ -49,6 +49,7 @@
 	let idleMinutes = $state(15);
 	let monthlyCap = $state('');
 	let spot = $state(false);
+	let buildMachines = $state(false);
 	let envs = $state<{ id: string; label: string }[]>([]);
 
 	const sizes = $derived(
@@ -166,7 +167,8 @@
 				maxNodes,
 				idleMinutes,
 				monthlyCap: cap,
-				spot: useSpot
+				spot: useSpot,
+				builds: buildMachines ? 'only' : 'any'
 			});
 			pools = [...pools, pool];
 			adding = false;
@@ -264,6 +266,8 @@
 									: describe(pool.offer)}
 							</span>
 							{#if pool.spot}<Badge variant="outline">Spot</Badge>{/if}
+							{#if pool.builds === 'only'}<Badge variant="outline">Build machines</Badge>{/if}
+							{#if pool.builds === 'never'}<Badge variant="outline">No builds</Badge>{/if}
 							{#if pool.removing}<Badge variant="secondary">Removing</Badge>{/if}
 							{#if pool.orphaned}<Badge variant="secondary">Environment deleted</Badge>{/if}
 							<span class="ml-auto text-xs text-muted-foreground">
@@ -400,6 +404,16 @@
 						>
 					</Field.Field>
 				{/if}
+				<Field.Field>
+					<label class="flex items-center gap-2 text-sm">
+						<Switch bind:checked={buildMachines} aria-label="Build machines" />
+						Build machines
+					</label>
+					<Field.Description
+						>They build every service from source, and run nothing else: the images reach the nodes
+						that run them through the image registry. Grows for waiting builds.</Field.Description
+					>
+				</Field.Field>
 				<Field.Field>
 					<Field.Label for="pool-scope">For</Field.Label>
 					<Select.Root type="single" value={scope} onValueChange={(value) => (scope = value)}>

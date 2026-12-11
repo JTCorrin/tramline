@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "442a336e-9a76-441a-b408-254e4fd0bbd3",
-  "prevId": "f0049bb6-b892-408e-adf8-c6114fdf4c5f",
+  "id": "253c2d17-6cc6-4094-9106-c17902d7268d",
+  "prevId": "114bc858-5244-4998-a830-9ba286519c63",
   "tables": {
     "account": {
       "name": "account",
@@ -2906,6 +2906,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "mesh_endpoint_pinned": {
+          "name": "mesh_endpoint_pinned",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "public_address": {
+          "name": "public_address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "containment": {
           "name": "containment",
           "type": "text",
@@ -2922,6 +2937,13 @@
         },
         "agent_update": {
           "name": "agent_update",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "machine_action": {
+          "name": "machine_action",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -3812,13 +3834,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "bucket_id": {
-          "name": "bucket_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -3849,19 +3864,6 @@
             "id"
           ],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "backup_storage_bucket_id_bucket_id_fk": {
-          "name": "backup_storage_bucket_id_bucket_id_fk",
-          "tableFrom": "backup_storage",
-          "tableTo": "bucket",
-          "columnsFrom": [
-            "bucket_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -4217,20 +4219,6 @@
         },
         "usage_at": {
           "name": "usage_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "prices": {
-          "name": "prices",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "prices_at": {
-          "name": "prices_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

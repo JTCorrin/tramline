@@ -453,7 +453,8 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 			inventory: true,
 			edgePorts: true,
 			// a bundle's disk can't grow in place; a bigger one means a new instance from a snapshot
-			diskResize: false
+			diskResize: false,
+			restart: true
 		},
 
 		storage: lightsailStorage({
@@ -605,6 +606,19 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 				if (notFound(error)) return;
 				throw error;
 			}
+		},
+
+		// a stopped instance is started rather than rebooted
+		// https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_RebootInstance.html
+		// https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_StartInstance.html
+		async restart(creds, id) {
+			const api = client(creds);
+			const found = await oursById(api, id);
+			if (!found) throw new AdapterError(`There is no Lightsail instance ${id}`);
+			const stopped = ['stopped', 'stopping'].includes(found.instance.state?.name ?? '');
+			await api.call(found.region, stopped ? 'StartInstance' : 'RebootInstance', {
+				instanceName: found.instance.name
+			});
 		},
 
 		async setEdge(creds, id, open) {

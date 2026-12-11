@@ -384,7 +384,8 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 		autoProvision: true,
 		gpus: false,
 		inventory: true,
-		edgePorts: true
+		edgePorts: true,
+		restart: true
 	};
 
 	const adapter = defineAdapter({
@@ -641,6 +642,22 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 			}
 			// also clears what a failed or half-finished create left
 			await removeAll(api, creds, name);
+		},
+
+		// a stopped or deallocated VM is started rather than restarted
+		// https://learn.microsoft.com/rest/api/compute/virtual-machines/restart
+		// https://learn.microsoft.com/rest/api/compute/virtual-machines/start
+		async restart(creds, nodeId) {
+			const api = client(creds);
+			const name = assertNodeId(nodeId);
+			const path = paths(creds, name).vm;
+			const vm = await find<Vm>(api, `${path}?$expand=instanceView&${COMPUTE_API}`);
+			if (!vm) throw new AdapterError(`There is no VM ${name}`);
+			if (!tagged(vm)) {
+				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const action = status(vm) === 'stopped' ? 'start' : 'restart';
+			await api.run('POST', `${path}/${action}?${COMPUTE_API}`);
 		},
 
 		async setEdge(creds, nodeId, open) {

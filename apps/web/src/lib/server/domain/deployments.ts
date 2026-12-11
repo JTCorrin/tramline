@@ -23,6 +23,7 @@ export const toDto = (row: DeploymentRow, nextRunAt: Date | null = null): Deploy
 	source: sourceLabel(row.config),
 	message: row.message,
 	commit: row.commit,
+	buildNode: row.buildNode,
 	nextRunAt: nextRunAt?.toISOString() ?? null,
 	scan: row.scan ?? null,
 	createdBy: row.createdBy,
@@ -169,6 +170,8 @@ export function copyDeployment(
 			bucketGrants: source.bucketGrants,
 			image,
 			commit: source.commit,
+			// where the image it runs was built
+			buildNode: image ? source.buildNode : null,
 			// the same image needs no new scan
 			scan: image ? source.scan : null,
 			createdBy: options.createdBy
