@@ -122,6 +122,9 @@ interface Droplet {
 	tags?: string[];
 	region?: { slug: string };
 	networks?: { v4?: { ip_address: string; type: string }[] };
+	size_slug?: string;
+	/** GB; it stays when the size changes without growing the disk. */
+	disk?: number;
 }
 
 interface Target {
@@ -372,7 +375,9 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
-			restart: true
+			restart: true,
+			// CPU and memory only: the disk stays, so the Droplet can move back down
+			resize: { shrink: true, growsDisk: false, addressMayChange: false }
 		},
 
 		async validate(creds) {
@@ -555,6 +560,59 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 				{ type }
 			);
 			await api.wait(action.id, `restart the Droplet ${droplet.name}`);
+		},
+
+		// shut down, resize CPU and memory only (disk: false), power on
+		// https://docs.digitalocean.com/reference/api/digitalocean/#tag/Droplet-Actions/operation/dropletActions_post
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const droplet = await find(api, id);
+			if (!droplet) throw new AdapterError(`There is no Droplet ${id}`);
+			if (!tagged(droplet)) {
+				throw new AdapterError(`${droplet.name} wasn't created by Tramline, so it was left alone`);
+			}
+			// checked before the Droplet is stopped
+			const region = droplet.region?.slug ?? '';
+			const size = (await api.list<Size>('sizes', 'sizes')).find((s) => s.slug === offer);
+			if (!size || !size.available || !size.regions.includes(region)) {
+				throw new AdapterError(`There is no size ${offer} in ${region}`);
+			}
+			if (size.gpu_info || size.slug.startsWith('gpu-') || notX86(size)) {
+				throw new AdapterError(
+					`${offer} needs an image of its own, so add a node of that size instead`
+				);
+			}
+			if (droplet.size_slug === offer) return;
+			if (droplet.disk && size.disk < droplet.disk) {
+				throw new AdapterError(
+					`${offer}'s ${size.disk} GB disk can't hold ${droplet.name}'s ${droplet.disk} GB one`
+				);
+			}
+			const act = async (body: Record<string, unknown>, what: string) => {
+				const { action } = await api.call<{ action: { id: number } }>(
+					'POST',
+					`droplets/${droplet.id}/actions`,
+					body
+				);
+				await api.wait(action.id, what);
+			};
+			if (droplet.status !== 'off') {
+				// a clean shutdown first, so databases stop cleanly; the power is cut
+				// only if that fails
+				try {
+					await act({ type: 'shutdown' }, `shut down the Droplet ${droplet.name}`);
+				} catch {
+					// it didn't go down by itself
+				}
+				if ((await find(api, id))?.status !== 'off') {
+					await act({ type: 'power_off' }, `power off the Droplet ${droplet.name}`);
+				}
+			}
+			await act(
+				{ type: 'resize', size: offer, disk: false },
+				`resize the Droplet ${droplet.name} to ${offer}`
+			);
+			await act({ type: 'power_on' }, `power on the Droplet ${droplet.name}`);
 		},
 
 		async setEdge(creds, id, open) {

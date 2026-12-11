@@ -336,6 +336,21 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			linode.firewalls.map((id) => firewallView(firewalls.get(id)!))
 		);
 	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/disks$/)) && method === 'GET') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		// one disk filling the type it was created as
+		const size = TYPES.find((t) => t.id === (linode.body?.type ?? linode.type))?.disk ?? 0;
+		return page(url, [{ id: 1, label: 'boot', size }]);
+	}
+	if ((m = path.match(/^linode\/instances\/(\d+)\/resize$/)) && method === 'POST') {
+		const linode = linodes.get(Number(m[1]));
+		if (!linode) return apiError(404, 'Not found');
+		expect(body.allow_auto_disk_resize).toBe(false);
+		powerCalls.push(`${linode.id} resize ${body.type}`);
+		Object.assign(linode, { type: body.type, status: 'resizing' });
+		return json({});
+	}
 	if ((m = path.match(/^linode\/instances\/(\d+)\/(reboot|boot)$/)) && method === 'POST') {
 		const linode = linodes.get(Number(m[1]));
 		if (!linode) return apiError(404, 'Not found');
@@ -624,6 +639,19 @@ describe('Linode adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		await adapter.destroyNode(creds(), node.id);
 		expect(await adapter.getNode(creds(), node.id)).toBeNull();
+	});
+
+	it('resizes Linodes it created, keeping their disks, to a type they fit', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.resize!(creds(), node.id, 'g6-standard-2');
+		expect(powerCalls).toEqual([`${node.id} resize g6-standard-2`]);
+		expect(linodes.get(Number(node.id))!.type).toBe('g6-standard-2');
+
+		powerCalls = [];
+		await expect(adapter.resize!(creds(), node.id, 'g6-huge')).rejects.toThrow(/no size g6-huge/);
+		const big = await adapter.createNode(creds(), spec({ name: 'big', offer: 'g6-standard-2' }));
+		await expect(adapter.resize!(creds(), big.id, 'g6-nanode-1')).rejects.toThrow(/can't hold/);
+		expect(powerCalls).toEqual([]);
 	});
 
 	it('reboots Linodes it created, and boots one that is offline', async () => {

@@ -36,7 +36,9 @@ registerAdapter({
 	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
 	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
 		fake.adapter.resizeDisk!(creds, id, sizeGb),
-	restart: (creds: Creds, id: string) => fake.adapter.restart!(creds, id)
+	restart: (creds: Creds, id: string) => fake.adapter.restart!(creds, id),
+	listOffers: (creds: Creds, region: string) => fake.adapter.listOffers(creds, region),
+	resize: (creds: Creds, id: string, offer: string) => fake.adapter.resize!(creds, id, offer)
 } as never);
 // a provider whose firewall Tramline leaves to the person
 registerAdapter({
@@ -46,11 +48,37 @@ registerAdapter({
 		...fake.adapter.capabilities,
 		edgePorts: false,
 		diskResize: false,
-		restart: false
+		restart: false,
+		resize: undefined
 	},
 	setEdge: undefined,
 	resizeDisk: undefined,
-	restart: undefined
+	restart: undefined,
+	resize: undefined
+} as never);
+
+/** A size bigger than the fake's Small, for resizing to. */
+const MEDIUM = {
+	id: 'medium',
+	name: 'Medium',
+	vcpus: 4,
+	memoryMb: 8192,
+	diskGb: 80,
+	arch: 'amd64' as const,
+	gpu: null,
+	hourly: 0.02,
+	spotHourly: 0.008,
+	egressPerGb: 0.01
+};
+
+// a provider that only moves machines to bigger sizes, and grows their disks with them
+registerAdapter({
+	...fakeAdapter({ onCreate: (spec) => created.push(spec), extraOffers: [MEDIUM] }).adapter,
+	meta: { ...fake.adapter.meta, id: 'fake-grow' },
+	capabilities: {
+		...fake.adapter.capabilities,
+		resize: { shrink: false, growsDisk: true, addressMayChange: false }
+	}
 } as never);
 
 // a provider that only makes on-demand machines
@@ -580,6 +608,139 @@ describe('public addresses of machines an adapter created', () => {
 		fake.machines.delete(machine.id);
 		await adapters.refreshPublicAddress(ctx, nodeId);
 		expect(row(ctx, nodeId).meshEndpoint).toBe(`${machine.address}:51820`);
+	});
+});
+
+describe('changing the size of machines an adapter created', () => {
+	async function enrolled(ctx: Ctx, account: string, offer = 'small', name = 'app-1') {
+		await adapters.provision(ctx, { account, name, region: 'fake-1', offer }, 'http://t.test');
+		const { nodeId } = join(ctx.db, created.at(-1)!.install.token, { ...hello, gpus: [] });
+		return nodeId;
+	}
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+	const row = (ctx: Ctx, id: string) =>
+		ctx.db.select().from(nodeTable).where(eq(nodeTable.id, id)).get()!;
+	beforeEach(() => {
+		fake = fakeAdapter({ onCreate: (spec) => created.push(spec), extraOffers: [MEDIUM] });
+	});
+
+	it('offers the sizes it can move to, then moves it and records its new size', async () => {
+		const { ctx, account } = setup();
+		const nodeId = await enrolled(ctx, account.id);
+		expect(summary(ctx, nodeId)).toMatchObject({ resize: 'managed', machineAction: null });
+
+		const options = await nodes.sizes(ctx, nodeId);
+		expect(options).toMatchObject({ addressMayChange: true, shrink: true, growsDisk: false });
+		expect(options.current?.id).toBe('small');
+		const refused = Object.fromEntries(options.sizes.map((o) => [o.id, o.refused]));
+		expect(refused.medium).toBeNull();
+		expect(refused.small).toContain('is this size now');
+		expect(refused.gpu).toContain('GPU sizes');
+
+		const asked = await nodes.resize(ctx, nodeId, { offer: 'medium' });
+		expect(asked.machineAction).toMatchObject({
+			kind: 'resize',
+			state: 'working',
+			offer: 'medium'
+		});
+		await expect(nodes.resize(ctx, nodeId, { offer: 'medium' })).rejects.toThrow(
+			'app-1 is already changing size'
+		);
+		await expect(nodes.restart(ctx, nodeId)).rejects.toThrow('already changing size');
+		await nodes.machineActionsSettled();
+		expect(fake.resizeCalls).toEqual([{ id: [...fake.machines.keys()].at(-1), offer: 'medium' }]);
+		expect(row(ctx, nodeId).offer).toBe('medium');
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({ state: 'waiting', offer: 'medium' });
+
+		recordHello(ctx.db, nodeId, { ...hello, gpus: [] });
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+		// and back down again: this provider can shrink
+		await nodes.resize(ctx, nodeId, { offer: 'small' });
+		await nodes.machineActionsSettled();
+		expect(row(ctx, nodeId).offer).toBe('small');
+	});
+
+	it("refuses sizes it can't move to, before the provider is asked", async () => {
+		const { ctx, account } = setup();
+		const nodeId = await enrolled(ctx, account.id);
+		await expect(nodes.resize(ctx, nodeId, { offer: 'huge' })).rejects.toMatchObject({
+			code: 'validation_failed',
+			message: expect.stringContaining('There is no size huge')
+		});
+		await expect(nodes.resize(ctx, nodeId, { offer: 'gpu' })).rejects.toThrow('GPU sizes');
+		await expect(nodes.resize(ctx, nodeId, { offer: 'small' })).rejects.toThrow('this size now');
+		await expect(
+			nodes.resize({ ...ctx, token: { id: 't' } } as never, nodeId, { offer: 'medium' })
+		).rejects.toMatchObject({ code: 'forbidden' });
+		expect(fake.resizeCalls).toEqual([]);
+	});
+
+	it('only grows a machine where its provider only grows them', async () => {
+		const ctx = grantInstallAdmin(seedCtx());
+		const account = adapters.createAccount(ctx, {
+			adapter: 'fake-grow',
+			name: 'Grow lab',
+			credentials: good
+		});
+		const nodeId = await enrolled(ctx, account.id, 'medium');
+		const options = await nodes.sizes(ctx, nodeId);
+		expect(options.sizes.find((o) => o.id === 'small')!.refused).toBe(
+			'Grow lab only moves machines to bigger sizes'
+		);
+		await expect(nodes.resize(ctx, nodeId, { offer: 'small' })).rejects.toThrow(
+			'only moves machines to bigger sizes'
+		);
+	});
+
+	it("says what to do instead where Tramline can't resize", async () => {
+		const ctx = grantInstallAdmin(seedCtx());
+		const open = adapters.createAccount(ctx, {
+			adapter: 'fake-open',
+			name: 'Open lab',
+			credentials: good
+		});
+		const plain = await enrolled(ctx, open.id, 'small', 'plain-1');
+		expect(summary(ctx, plain).resize).toBe('replace');
+		await expect(nodes.resize(ctx, plain, { offer: 'medium' })).rejects.toThrow(
+			"Tramline can't change the size of machines on Open lab. Add a node of the size you want"
+		);
+
+		const account = adapters.createAccount(ctx, {
+			adapter: 'fake',
+			name: 'Fake lab',
+			credentials: good
+		});
+		const gpu = await enrolled(ctx, account.id, 'gpu', 'gpu-9');
+		expect(summary(ctx, gpu).resize).toBe('replace');
+		await expect(nodes.sizes(ctx, gpu)).rejects.toThrow('gpu-9 has a GPU');
+
+		const spot = await enrolled(ctx, account.id, 'small', 'spot-1');
+		ctx.db.update(nodeTable).set({ spot: true }).where(eq(nodeTable.id, spot)).run();
+		await expect(nodes.resize(ctx, spot, { offer: 'medium' })).rejects.toThrow(
+			'spot-1 is a spot machine'
+		);
+		expect(fake.resizeCalls).toEqual([]);
+	});
+
+	it('says when the provider fails, and leaves the size as it was', async () => {
+		const { ctx, account } = setup();
+		const again = await enrolled(ctx, account.id, 'small', 'app-2');
+		const real = fake.adapter.resize!;
+		fake.adapter.resize = async () => {
+			throw new AdapterError('The size is sold out');
+		};
+		try {
+			await nodes.resize(ctx, again, { offer: 'medium' });
+			await nodes.machineActionsSettled();
+		} finally {
+			fake.adapter.resize = real;
+		}
+		expect(summary(ctx, again).machineAction).toMatchObject({
+			kind: 'resize',
+			state: 'failed',
+			error: expect.stringContaining('The size is sold out')
+		});
+		expect(row(ctx, again).offer).toBe('small');
 	});
 });
 

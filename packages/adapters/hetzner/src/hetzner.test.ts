@@ -393,6 +393,23 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			201
 		);
 	}
+	if ((m = path.match(/^servers\/(\d+)\/actions\/(shutdown|poweroff)$/)) && method === 'POST') {
+		const server = servers.get(Number(m[1]));
+		if (!server) return apiError(404, 'not_found', 'server not found');
+		serverActions.push(`${server.id} ${m[2]}`);
+		return json({ action: action(m[2]!, () => (server.status = 'off')) }, 201);
+	}
+	if ((m = path.match(/^servers\/(\d+)\/actions\/change_type$/)) && method === 'POST') {
+		const server = servers.get(Number(m[1]));
+		if (!server) return apiError(404, 'not_found', 'server not found');
+		if (server.status !== 'off') return apiError(409, 'server_not_stopped', 'server must be off');
+		expect(body.upgrade_disk).toBe(false);
+		serverActions.push(`${server.id} change_type ${body.server_type}`);
+		return json(
+			{ action: action('change_type', () => (server.server_type = { name: body.server_type })) },
+			201
+		);
+	}
 	if ((m = path.match(/^servers\/(\d+)\/actions\/(reset|poweron)$/)) && method === 'POST') {
 		const server = servers.get(Number(m[1]));
 		if (!server) return apiError(404, 'not_found', 'server not found');
@@ -785,6 +802,29 @@ describe('Hetzner adapter', () => {
 		await expect(adapter.createNode(creds(), spec({ name: 'b' }))).rejects.toThrow(
 			/SSH key tramline-no-login wasn't created by Tramline/
 		);
+	});
+
+	it('changes the type of a server it created, keeping its disk', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const server = servers.get(Number(node.id))!;
+		server.status = 'running';
+		const from = server.server_type.name;
+		const to = from === 'cpx22' ? 'cx53' : 'cpx22';
+		await adapter.resize!(creds(), node.id, to);
+		expect(serverActions).toEqual([
+			`${node.id} shutdown`,
+			`${node.id} change_type ${to}`,
+			`${node.id} poweron`
+		]);
+		expect(server.server_type.name).toBe(to);
+		expect(server.status).toBe('running');
+
+		// nothing is stopped for a size that isn't there, or someone else's server
+		serverActions = [];
+		await expect(adapter.resize!(creds(), node.id, 'cx999')).rejects.toThrow(/no size cx999/);
+		await expect(adapter.resize!(creds(), node.id, 'cax11')).rejects.toThrow(/won't boot/);
+		await expect(adapter.resize!(creds(), '1', 'cx53')).rejects.toThrow(/left alone/);
+		expect(serverActions).toEqual([]);
 	});
 
 	it('resets servers it created, and powers on one that is off', async () => {

@@ -64,6 +64,7 @@ function makeNode(overrides: Partial<NodeSummary> = {}): NodeSummary {
 		disk: null,
 		diskResize: 'manual',
 		restart: 'manual',
+		resize: 'manual',
 		machineAction: null,
 		mesh: null,
 		createdAt: now,

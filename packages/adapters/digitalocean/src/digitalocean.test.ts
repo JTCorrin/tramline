@@ -344,8 +344,20 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		const droplet = droplets.get(Number(m[1]));
 		if (!droplet)
 			return apiError(404, 'not_found', 'The resource you were accessing could not be found.');
+		if (body.type === 'resize') {
+			if (droplet.status !== 'off') {
+				return apiError(422, 'unprocessable_entity', 'Droplet must be powered off');
+			}
+			expect(body.disk).toBe(false);
+			dropletActions.push(`${droplet.id} resize ${body.size}`);
+			return json({ action: action('resize', () => (droplet.size_slug = body.size)) }, 201);
+		}
 		dropletActions.push(`${droplet.id} ${body.type}`);
-		return json({ action: action(body.type, () => (droplet.status = 'active')) }, 201);
+		const off = body.type === 'shutdown' || body.type === 'power_off';
+		return json(
+			{ action: action(body.type, () => (droplet.status = off ? 'off' : 'active')) },
+			201
+		);
 	}
 	if ((m = path.match(/^droplets\/(\d+)$/))) {
 		const droplet = droplets.get(Number(m[1]));
@@ -650,6 +662,29 @@ describe('DigitalOcean adapter', () => {
 		await adapter.destroyNode(creds(), first.id);
 		expect(await adapter.getNode(creds(), first.id)).toBeNull();
 		await adapter.destroyNode(creds(), first.id);
+	});
+
+	it('resizes the CPU and memory of a Droplet it tagged, keeping its disk', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const droplet = droplets.get(Number(node.id))!;
+		Object.assign(droplet, { status: 'active', disk: 25 });
+		await adapter.resize!(creds(), node.id, 's-2vcpu-4gb');
+		expect(dropletActions).toEqual([
+			`${node.id} shutdown`,
+			`${node.id} resize s-2vcpu-4gb`,
+			`${node.id} power_on`
+		]);
+		expect(droplet.size_slug).toBe('s-2vcpu-4gb');
+		expect(droplet.status).toBe('active');
+
+		// nothing is stopped for a size that isn't there or can't hold the disk
+		dropletActions = [];
+		await expect(adapter.resize!(creds(), node.id, 's-99')).rejects.toThrow(/no size s-99/);
+		await expect(adapter.resize!(creds(), node.id, 's-1vcpu-512mb-10gb')).rejects.toThrow(
+			/can't hold/
+		);
+		await expect(adapter.resize!(creds(), '1', 's-2vcpu-4gb')).rejects.toThrow(/left alone/);
+		expect(dropletActions).toEqual([]);
 	});
 
 	it('power cycles Droplets it tagged, and powers on one that is off', async () => {

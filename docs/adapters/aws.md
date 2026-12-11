@@ -72,7 +72,7 @@ You need three things: an account, an IAM user's access key with the policy belo
    		{
    			"Sid": "RestartOnlyTagged",
    			"Effect": "Allow",
-   			"Action": ["ec2:RebootInstances", "ec2:StartInstances"],
+   			"Action": ["ec2:RebootInstances", "ec2:StartInstances", "ec2:StopInstances"],
    			"Resource": "arn:aws:ec2:*:*:instance/*",
    			"Condition": { "StringEquals": { "aws:ResourceTag/tramline": "node" } }
    		},
@@ -105,7 +105,7 @@ You need three things: an account, an IAM user's access key with the policy belo
    }
    ```
 
-   The conditions mean the key can only start instances tagged `tramline=node`, and only terminate those, so it can't touch your other instances even if it leaks. `Ports` creates the security groups below and their rules; leave it out and turn off "Open the mesh port" if you manage the security groups yourself. `RestartOnlyTagged` lets **Restart** on the Nodes page reboot (or start) instances tagged `tramline=node`, and no others; leave it out and restart them in the EC2 console instead. `EdgeOnlyTagged` and `EdgeGroups` let the Edge switch change the security groups of instances tagged `tramline=node`, and no others; leave them out if no node of this account will be an edge node. `Prices` reads AWS's public price list, and nothing in your account; without it everything still works, but sizes show their price as unknown. Likewise `ec2:DescribeSpotPriceHistory` only reads current spot prices; without it sizes show no spot price. Spot instances need nothing more: the same `RunInstances` statements cover them, since Tramline doesn't tag the spot request itself.
+   The conditions mean the key can only start instances tagged `tramline=node`, and only terminate those, so it can't touch your other instances even if it leaks. `Ports` creates the security groups below and their rules; leave it out and turn off "Open the mesh port" if you manage the security groups yourself. `RestartOnlyTagged` lets **Restart** on the Nodes page reboot (or start) instances tagged `tramline=node`, and **Change size** stop and start them, and no others; leave it out and restart or resize them in the EC2 console instead. Changing the type itself is `ec2:ModifyInstanceAttribute`, in `EdgeOnlyTagged`. `EdgeOnlyTagged` and `EdgeGroups` let the Edge switch change the security groups of instances tagged `tramline=node`, and no others; leave them out if no node of this account will be an edge node. `Prices` reads AWS's public price list, and nothing in your account; without it everything still works, but sizes show their price as unknown. Likewise `ec2:DescribeSpotPriceHistory` only reads current spot prices; without it sizes show no spot price. Spot instances need nothing more: the same `RunInstances` statements cover them, since Tramline doesn't tag the spot request itself.
 
 2. Under IAM → Users, create a user, e.g. `tramline`, with no console access, and attach the policy.
 3. Open the user → Security credentials → Create access key → "Application running outside AWS". Copy both the access key ID and the secret; the secret is shown once.

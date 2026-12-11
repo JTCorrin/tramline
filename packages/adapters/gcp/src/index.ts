@@ -176,6 +176,9 @@ interface Instance {
 	tags?: { items?: string[]; fingerprint?: string };
 	networkInterfaces?: { network?: string; accessConfigs?: { natIP?: string }[] }[];
 	disks?: { boot?: boolean; source?: string; diskSizeGb?: string }[];
+	machineType?: string;
+	scheduling?: { provisioningModel?: string };
+	guestAccelerators?: unknown[];
 }
 
 interface MachineType {
@@ -432,7 +435,9 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			inventory: true,
 			edgePorts: true,
 			diskResize: true,
-			restart: true
+			restart: true,
+			// a stopped VM gives up an ephemeral external IP, and gets a new one as it starts
+			resize: { shrink: true, growsDisk: false, addressMayChange: true }
 		},
 
 		async validate(creds) {
@@ -670,6 +675,42 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			);
 			// Ubuntu's cloud image grows its root filesystem to fill the disk as it boots
 			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/reset`));
+		},
+		// stop, set the machine type, start; the boot disk stays as it is
+		// https://cloud.google.com/compute/docs/instances/changing-machine-type-of-stopped-instance
+		async resize(creds, id, offer) {
+			const api = client(creds);
+			const vm = await owned(api, id);
+			const { zone, name } = splitId(id);
+			if (!SIZE.test(offer)) throw new AdapterError(`There is no size ${offer} in ${zone}`);
+			if (vm.scheduling?.provisioningModel === 'SPOT') {
+				throw new AdapterError(`${vm.name} is a Spot VM; add a node of the size you want instead`);
+			}
+			if (vm.guestAccelerators?.length) {
+				throw new AdapterError(`${vm.name} has a GPU, so its machine type is left as it is`);
+			}
+			// checked before the VM is stopped
+			const type = await api
+				.get<MachineType>(`zones/${zone}/machineTypes/${encodeURIComponent(offer)}`)
+				.catch((error: unknown) => {
+					if (error instanceof GoogleError && error.status === 404) return null;
+					throw error;
+				});
+			if (!type || type.deprecated) {
+				throw new AdapterError(`There is no size ${offer} in ${zone}`);
+			}
+			if (vm.machineType && last(vm.machineType) === offer) return;
+			// https://cloud.google.com/compute/docs/reference/rest/v1/instances/stop
+			if (vm.status !== 'TERMINATED') {
+				await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/stop`));
+			}
+			// https://cloud.google.com/compute/docs/reference/rest/v1/instances/setMachineType
+			await api.wait(
+				await api.call('POST', `zones/${zone}/instances/${name}/setMachineType`, {
+					machineType: `zones/${zone}/machineTypes/${offer}`
+				})
+			);
+			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/start`));
 		},
 		// a hard reset, which a VM that ran out of memory needs:
 		// https://cloud.google.com/compute/docs/reference/rest/v1/instances/reset
