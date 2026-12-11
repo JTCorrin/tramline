@@ -14,6 +14,7 @@ import {
 import { notifyNodes } from '../../nodes/bus';
 import { gpuRequest, offerFits } from '../../nodes/gpus';
 import { usableMemoryMb } from '../../nodes/overhead';
+import { WAITING_FOR_BUILD_MACHINE } from '../../nodes/builders';
 import { mayUseSpot, replicaRequest } from '../../nodes/placement';
 import { isOnline, ONLINE_WINDOW_MS } from '../../nodes/registry';
 import { machineBusy } from '../../nodes/machine-action';
@@ -47,8 +48,10 @@ export const ERROR_BACKOFF_MS = 5 * 60_000;
 /** A spot machine offline this long is looked up at its provider, to see if it was taken back. */
 export const RECLAIM_CHECK_MS = ONLINE_WINDOW_MS + 60_000;
 
-/** Whether one machine of `size` could take the whole deployment. */
-function fits(dep: typeof deployment.$inferSelect, size: PoolSizeRow) {
+/** Whether one machine of `size` could take the whole deployment, or for build machines, its build. */
+function fits(dep: typeof deployment.$inferSelect, size: PoolSizeRow, builds: PoolRow['builds']) {
+	// any size has room for a build: its memory is sized to the machine
+	if (builds === 'only') return !size.gpu;
 	// GPU machines are dear: they're only added for work that needs their GPUs
 	const gpus = gpuRequest(dep.config);
 	if (size.gpu ? !gpus || !offerFits(size.gpu, gpus) : gpus) return false;
@@ -69,7 +72,8 @@ function fits(dep: typeof deployment.$inferSelect, size: PoolSizeRow) {
  * Deployments a new machine in this pool would take: queued long enough to
  * have found no room, not tied to another node by data or a pin, in the
  * pool's environment, and small enough for one of its sizes. The longest
- * waiting come first.
+ * waiting come first. A pool of build machines takes builds waiting for one
+ * instead, wherever they'll run; other pools leave those to it.
  */
 export function waitingFor(db: Db, row: PoolRow, now: number) {
 	const sizes = sizesOf(row);
@@ -82,6 +86,9 @@ export function waitingFor(db: Db, row: PoolRow, now: number) {
 		.filter((dep) => {
 			if (now - dep.createdAt.getTime() < WAITING_MS) return false;
 			if (row.forEnvironment && dep.environmentId !== row.environmentId) return false;
+			const forMachine = !!dep.message?.startsWith(WAITING_FOR_BUILD_MACHINE);
+			if (row.builds === 'only') return forMachine && sizes.some((s) => fits(dep, s, row.builds));
+			if (forMachine) return false;
 			if (dep.config.deploy.node) return false;
 			// waiting for the services it starts after, not for room: a machine wouldn't help
 			if (notOnline(db, dep).length) return false;
@@ -90,7 +97,7 @@ export function waitingFor(db: Db, row: PoolRow, now: number) {
 			if (dep.config.volume?.mountPath && volumeFor(db, dep.serviceId, dep.environmentId)?.nodeId) {
 				return false;
 			}
-			return sizes.some((size) => fits(dep, size));
+			return sizes.some((size) => fits(dep, size, row.builds));
 		})
 		.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 }
@@ -115,7 +122,7 @@ export function sizeFor(
 	machines: number
 ) {
 	for (const dep of work) {
-		const size = sizesOf(row).find((s) => fits(dep, s));
+		const size = sizesOf(row).find((s) => fits(dep, s, row.builds));
 		if (size && roomFor(db, row, machines, size)) return size;
 	}
 	return null;

@@ -758,6 +758,16 @@ With two or more nodes, Tramline keeps the images it builds in a registry on one
 
 Each node signs in to it with its own password, which Tramline makes and keeps encrypted. Any node can pull the install's images, but a node can only push the images it's building. It isn't backed up, since every image in it can be built again, and once a day it removes images no deployment in each service's last 50 can roll back to.
 
+## Build machines
+
+Each node's **Settings → Builds** says what it does with builds from source:
+
+- **Builds its services** (the default): it builds what runs on it.
+- **Build machine**: it builds every service and runs nothing else. The image goes through the image registry to whichever node runs it, and the deployments list says where it was built.
+- **Never builds**: its services are built on another node and pulled, so a build never competes with them for memory. Good for a small machine. A node that builds but has no memory left for a build gets the same treatment.
+
+A node pool can be made of build machines (**Build machines** when you create it): it adds a machine when builds are waiting and removes it once idle. Build machines need the image registry, so at least two nodes in the mesh.
+
 ## Grow a node's disk
 
 Each node's inspector on **Nodes** shows how full its disk is; Tramline warns when one passes 90%. Its agent keeps the build cache to a tenth of the disk (less once it's 85% full) and removes images nothing has used for a day, but images, builds and volumes still need room.

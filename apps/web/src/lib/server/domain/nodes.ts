@@ -28,6 +28,7 @@ import {
 import type { MachineAction, OfferGpu } from '../db/schema';
 import { newId } from '../ids';
 import { notifyNodes } from '../nodes/bus';
+import { buildsOf } from '../nodes/builders';
 import { knowsRegistry, moveRegistry } from '../nodes/image-registry';
 import { meshMembers, routes } from '../nodes/mesh';
 import { heldOn } from '../nodes/gpus';
@@ -73,13 +74,12 @@ export function list(ctx: Ctx): NodeSummary[] {
 	const members = meshMembers(ctx.db);
 	const costs = nodeCosts(ctx.db);
 	const spent = nodeSpentThisMonth(ctx.db);
-	const pools = new Map(
-		ctx.db
-			.select({ id: nodePool.id, name: nodePool.name })
-			.from(nodePool)
-			.all()
-			.map((p) => [p.id, p])
-	);
+	const poolRows = ctx.db
+		.select({ id: nodePool.id, name: nodePool.name, builds: nodePool.builds })
+		.from(nodePool)
+		.all();
+	const pools = new Map(poolRows.map((p) => [p.id, { id: p.id, name: p.name }]));
+	const poolBuilds = new Map(poolRows.map((p) => [p.id, p]));
 	const accounts = new Map(
 		ctx.db
 			.select({ id: adapterAccount.id, name: adapterAccount.name, adapter: adapterAccount.adapter })
@@ -135,6 +135,7 @@ export function list(ctx: Ctx): NodeSummary[] {
 				draining: row.draining,
 				edge: row.edge,
 				registry: row.registry,
+				builds: buildsOf(row, poolBuilds),
 				edgePorts:
 					account && row.providerNodeId && opensEdgePorts(getAdapter(account.adapter))
 						? ('managed' as const)
@@ -284,6 +285,16 @@ export async function update(ctx: Ctx, id: string, input: UpdateNode) {
 	const row = requireNode(ctx, id);
 	if (input.edge !== undefined && input.edge !== row.edge) {
 		await setMachineEdge(ctx, row, input.edge);
+	}
+	if (input.builds !== undefined && row.poolId) {
+		throw new AppError(
+			'conflict',
+			`${row.name} is a pool's machine: it does what its pool does with builds`
+		);
+	}
+	if (input.builds !== undefined && input.builds !== row.builds) {
+		ctx.db.update(node).set({ builds: input.builds }).where(eq(node.id, row.id)).run();
+		notifyNodes();
 	}
 	if (input.registry && !row.registry) {
 		if (!knowsRegistry(row)) {
