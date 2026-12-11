@@ -1,9 +1,27 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { archiveSize, probe, receive, send, type TransferIo } from './transfer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	archiveSize,
+	frame,
+	probe,
+	receive,
+	runTransfer,
+	send,
+	Unframer,
+	type TransferIo
+} from './transfer';
 
 let root: string;
 beforeEach(() => {
@@ -65,6 +83,49 @@ describe('volume transfers', () => {
 		expect(() => readFileSync(path.join(to, 'stale'))).toThrow();
 	});
 
+	it('crosses forwards that close both directions together, as the mesh does', async () => {
+		const { from, to } = dirs();
+		const receiver = listen(to, 't');
+		const port = await receiver.port;
+		// like the mesh daemon's forwards: piped both ways, torn down when either side closes
+		const proxy = net.createServer((client) => {
+			const upstream = net.connect(port, '127.0.0.1');
+			client.pipe(upstream).pipe(client);
+			const close = () => {
+				client.destroy();
+				upstream.destroy();
+			};
+			for (const s of [client, upstream]) {
+				s.on('close', close);
+				s.on('error', close);
+			}
+		});
+		await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+		const via = (proxy.address() as net.AddressInfo).port;
+		try {
+			const sent = await send({ dir: from, host: '127.0.0.1', port: via, token: 't' }, quiet);
+			expect(await receiver.done).toEqual(sent);
+		} finally {
+			proxy.close();
+		}
+	});
+
+	it('frames a stream and reads it back, ending on the empty frame', () => {
+		const got: string[] = [];
+		const unframer = new Unframer((payload) => got.push(payload.toString()));
+		const wire = Buffer.concat([
+			frame(Buffer.from('ab')),
+			frame(Buffer.from('cde')),
+			frame(Buffer.alloc(0))
+		]);
+		expect(unframer.push(wire.subarray(0, 5))).toBe(false);
+		expect(unframer.push(wire.subarray(5))).toBe(true);
+		expect(got).toEqual(['ab', 'cde']);
+		expect(() => new Unframer(() => {}).push(Buffer.from([0xff, 0xff, 0xff, 0xff]))).toThrow(
+			/too big/
+		);
+	});
+
 	it('refuses a sender without the token, and keeps listening for the right one', async () => {
 		const { from, to } = dirs();
 		const receiver = listen(to, 'right');
@@ -89,9 +150,10 @@ describe('volume transfers', () => {
 	it('fails the sender when unpacking fails on the other side', async () => {
 		const { from, to } = dirs();
 		const receiver = listen(to, 't', {
-			spawnTar: () => spawn('sh', ['-c', 'cat > /dev/null; echo broken >&2; exit 2'], {
-				stdio: ['pipe', 'pipe', 'pipe']
-			})
+			spawnTar: () =>
+				spawn('sh', ['-c', 'cat > /dev/null; echo broken >&2; exit 2'], {
+					stdio: ['pipe', 'pipe', 'pipe']
+				})
 		});
 		const port = await receiver.port;
 		await expect(send({ dir: from, host: '127.0.0.1', port, token: 't' }, quiet)).rejects.toThrow(
@@ -111,5 +173,27 @@ describe('volume transfers', () => {
 		const size = await archiveSize(from);
 		expect(size).toBeGreaterThan(200_000);
 		expect(size).toBeLessThan(210_000);
+	});
+
+	it('says why, as its last line, when the helper is run wrongly', async () => {
+		const lines: string[] = [];
+		const write = vi
+			.spyOn(process.stdout, 'write')
+			.mockImplementation((chunk) => (lines.push(String(chunk)), true));
+		try {
+			vi.stubEnv('TRAMLINE_TRANSFER', '');
+			expect(await runTransfer('receive')).toBe(1);
+			vi.stubEnv('TRAMLINE_TRANSFER', JSON.stringify({ token: 't' }));
+			expect(await runTransfer('send')).toBe(1);
+			expect(await runTransfer('copy')).toBe(1);
+		} finally {
+			write.mockRestore();
+			vi.unstubAllEnvs();
+		}
+		expect(lines.map((l) => JSON.parse(l))).toEqual([
+			{ error: 'No transfer token' },
+			{ error: 'No receiver to send to' },
+			{ error: 'Unknown transfer role copy' }
+		]);
 	});
 });

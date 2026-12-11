@@ -13,8 +13,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
  *
  *   sender ─▶ `TLMOVE1 <probe|data> <token> <bytes or ->`
  *   receiver ─▶ `ready` | `error <why>`
- *   sender ─▶ the volume as a tar archive (data only), then half-closes
+ *   sender ─▶ the volume as a tar archive in frames (data only): a 4-byte
+ *             length, then that many bytes; an empty frame ends it
  *   receiver ─▶ `ok <bytes> <sha256>` | `error <why>`
+ *
+ * Frames rather than closing the connection's sending half, since the mesh
+ * forwards in between close both directions together.
  *
  * A probe lets the sending agent know the receiver is there before it stops
  * the service; the receiver keeps listening after one. The mesh encrypts
@@ -110,6 +114,41 @@ class Meter {
 	}
 }
 
+/** The largest frame a receiver takes: the sender's are what tar writes at once, far smaller. */
+const MAX_FRAME = 4 * 1024 * 1024;
+
+/** A frame: the payload's length (4 bytes, big-endian), then the payload. Empty ends the archive. */
+export function frame(payload: Buffer) {
+	const head = Buffer.alloc(4);
+	head.writeUInt32BE(payload.length);
+	return Buffer.concat([head, payload]);
+}
+
+/** Splits a stream of frames back into payloads; `push` says when the empty, last one came. */
+export class Unframer {
+	#buffer = Buffer.alloc(0);
+	#ended = false;
+	constructor(private onPayload: (payload: Buffer) => void) {}
+
+	push(chunk: Buffer): boolean {
+		if (this.#ended) throw new Error('Data after the end of the archive');
+		this.#buffer = this.#buffer.length ? Buffer.concat([this.#buffer, chunk]) : chunk;
+		while (this.#buffer.length >= 4) {
+			const length = this.#buffer.readUInt32BE(0);
+			if (length > MAX_FRAME) throw new Error('A frame is too big');
+			if (length === 0) {
+				this.#ended = true;
+				if (this.#buffer.length > 4) throw new Error('Data after the end of the archive');
+				return true;
+			}
+			if (this.#buffer.length < 4 + length) break;
+			this.onPayload(this.#buffer.subarray(4, 4 + length));
+			this.#buffer = this.#buffer.subarray(4 + length);
+		}
+		return false;
+	}
+}
+
 /** Empties a directory without removing it (it's the volume's mount point). */
 async function empty(dir: string) {
 	for (const entry of await readdir(dir)) {
@@ -149,7 +188,7 @@ export async function receive(
 	return new Promise((resolve, reject) => {
 		let taken = false;
 		let failures = 0;
-		const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+		const server = net.createServer((socket) => {
 			if (taken) return socket.destroy();
 			void handle(socket).catch((error: Error) => {
 				socket.destroy();
@@ -200,18 +239,24 @@ export async function receive(
 			try {
 				const exited = new Promise<number>((done) => child.on('close', (code) => done(code ?? 1)));
 				await new Promise<void>((done, fail) => {
-					socket.on('data', (chunk: Buffer) => {
-						meter.add(chunk);
-						if (!child.stdin!.write(chunk)) {
+					const frames = new Unframer((payload) => {
+						meter.add(payload);
+						if (!child.stdin!.write(payload)) {
 							socket.pause();
 							child.stdin!.once('drain', () => socket.resume());
 						}
 					});
-					socket.once('end', () => done());
-					socket.once('error', fail);
-					socket.once('close', (hadError) => {
-						if (hadError) fail(new Error('The connection broke'));
+					socket.on('data', (chunk: Buffer) => {
+						try {
+							if (frames.push(chunk)) done();
+						} catch (error) {
+							fail(error);
+						}
 					});
+					socket.once('end', () => fail(new Error('The sender stopped before the end')));
+					socket.once('error', fail);
+					socket.once('close', () => fail(new Error('The connection broke')));
+					child.stdin!.once('error', fail);
 					socket.resume();
 				});
 				child.stdin!.end();
@@ -244,7 +289,7 @@ async function hello(
 	timeoutMs: number
 ): Promise<net.Socket> {
 	const socket = await new Promise<net.Socket>((resolve, reject) => {
-		const s = net.connect({ host, port, allowHalfOpen: true });
+		const s = net.connect({ host, port });
 		const timer = setTimeout(() => s.destroy(new Error('Connecting timed out')), 15_000);
 		s.once('connect', () => {
 			clearTimeout(timer);
@@ -293,9 +338,7 @@ export async function probe(
 			await sleep(io.retryMs ?? 3_000);
 		}
 	}
-	throw new Error(
-		`Couldn't reach the other node over the mesh${last ? ` (${last.message})` : ''}`
-	);
+	throw new Error(`Couldn't reach the other node over the mesh${last ? ` (${last.message})` : ''}`);
 }
 
 /** Streams `dir` to the receiver as a tar archive and checks it arrived whole. */
@@ -320,7 +363,9 @@ export async function send(
 	const ticker = setInterval(() => {
 		io.emit({ bytes: meter.bytes, total });
 		if (Date.now() - meter.last > stallMs) {
-			socket.destroy(new Error(`Nothing could be sent for ${Math.round(stallMs / 60_000)} minutes`));
+			socket.destroy(
+				new Error(`Nothing could be sent for ${Math.round(stallMs / 60_000)} minutes`)
+			);
 		}
 	}, PROGRESS_MS);
 	try {
@@ -334,7 +379,7 @@ export async function send(
 			new Promise<void>((done, fail) => {
 				child.stdout!.on('data', (chunk: Buffer) => {
 					meter.add(chunk);
-					if (!socket.write(chunk)) {
+					if (!socket.write(frame(chunk))) {
 						child.stdout!.pause();
 						socket.once('drain', () => child.stdout!.resume());
 					}
@@ -350,7 +395,7 @@ export async function send(
 			throw new Error(`Archiving failed (tar exited with ${code})${why ? `: ${why}` : ''}`);
 		}
 		const sha256 = meter.hash.digest('hex');
-		socket.end();
+		socket.write(frame(Buffer.alloc(0)));
 		const answer = await Promise.race([readLine(socket, 30 * 60_000), broken]);
 		if (answer.startsWith('error ')) throw new Error(`The receiving node: ${answer.slice(6)}`);
 		const [word, bytes, theirs] = answer.split(' ');
@@ -373,9 +418,10 @@ export async function send(
  * line, and the last line says how it ended.
  */
 export async function runTransfer(role: string | undefined): Promise<number> {
-	const emit = (event: Record<string, unknown>) => process.stdout.write(JSON.stringify(event) + '\n');
+	const emit = (event: Record<string, unknown>) =>
+		process.stdout.write(JSON.stringify(event) + '\n');
 	try {
-		const job = JSON.parse(process.env.TRAMLINE_TRANSFER ?? '{}') as {
+		const job = JSON.parse(process.env.TRAMLINE_TRANSFER || '{}') as {
 			host?: string;
 			port?: number;
 			token?: string;

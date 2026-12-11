@@ -55,7 +55,7 @@ export class Transfers {
 		for (const c of await this.runtime.list()) {
 			const id = c.name.slice(transferHelperName('').length);
 			if (c.labels[LABELS.role] === 'transfer' && !this.#jobs.has(id)) {
-				await this.runtime.remove(c.name).catch(() => {});
+				await this.#remove(c.name);
 			}
 		}
 	}
@@ -72,7 +72,7 @@ export class Transfers {
 			if (job.controller.signal.aborted) continue;
 			job.controller.abort();
 			// removing the helper ends what runs inside it; the job then finishes
-			void this.runtime.remove(transferHelperName(id)).catch(() => {});
+			void this.#remove(transferHelperName(id));
 		}
 		for (const transfer of wanted.values()) {
 			if (this.#jobs.has(transfer.id)) continue;
@@ -104,10 +104,24 @@ export class Transfers {
 				})
 				.finally(async () => {
 					job.done = true;
-					await this.runtime.remove(transferHelperName(transfer.id)).catch(() => {});
+					await this.#remove(transferHelperName(transfer.id));
 					// dropped while running: nothing else will let its containers go
 					if (job.controller.signal.aborted) this.#finish(transfer.id, job);
 				});
+		}
+	}
+
+	/** Stops (given a timeout) and removes a container; one that's already gone is fine. */
+	async #remove(name: string, stopSeconds?: number) {
+		try {
+			if (stopSeconds !== undefined) await this.runtime.stop(name, stopSeconds);
+		} catch {
+			// already stopped or gone
+		}
+		try {
+			await this.runtime.remove(name);
+		} catch {
+			// already gone
 		}
 	}
 
@@ -125,7 +139,7 @@ export class Transfers {
 		const check = () => {
 			if (signal.aborted) throw new Error('The move was called off');
 		};
-		await this.runtime.remove(name).catch(() => {});
+		await this.#remove(name);
 		if (!(await this.runtime.hasImage(image))) await this.runtime.pull(image);
 		const receiving = transfer.role === 'receive';
 		if (receiving) {
@@ -200,8 +214,8 @@ export class Transfers {
 		job.held = transfer.stop;
 		this.options.hold(job.held);
 		for (const container of transfer.stop) {
-			await this.runtime.stop(container, STATEFUL_STOP_TIMEOUT_SECONDS).catch(() => {});
-			await this.runtime.remove(container).catch(() => {});
+			// gracefully, as convergence would: a database flushes to disk first
+			await this.#remove(container, STATEFUL_STOP_TIMEOUT_SECONDS);
 		}
 		const result = await step('send');
 		return { bytes: result.bytes!, sha256: result.sha256! };

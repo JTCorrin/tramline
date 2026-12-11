@@ -51,7 +51,10 @@ describe('Transfers', () => {
 		const exec = runtime.execs[0]!;
 		expect(exec.container).toBe(transferHelperName('move_1'));
 		expect(exec.cmd.at(-1)).toBe('receive');
-		expect(JSON.parse(exec.env!.TRAMLINE_TRANSFER!)).toMatchObject({ port: 19_600, token: 'token' });
+		expect(JSON.parse(exec.env!.TRAMLINE_TRANSFER!)).toMatchObject({
+			port: 19_600,
+			token: 'token'
+		});
 		expect(runtime.calls).toContain(`remove ${transferHelperName('move_1')}`);
 		expect(transfers.reports).toEqual([
 			{

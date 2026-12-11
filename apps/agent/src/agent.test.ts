@@ -347,6 +347,69 @@ describe('Agent builds', () => {
 		expect(agent.builds.get('dep_9')?.image).toBe('traefik/whoami@sha256:abc');
 	});
 
+	it('sends a volume to another node, keeping its service stopped until the move settles', async () => {
+		const image = 'ghcr.io/jtcorrin/tramline-agent:test';
+		const send = {
+			...desiredState([]),
+			revision: 't1',
+			transfers: [
+				{
+					id: 'mov_1',
+					role: 'send' as const,
+					volume: 'tl-vol_1',
+					port: 19_600,
+					token: 'token',
+					stop: ['tl-dep_1-0']
+				}
+			]
+		};
+		const runtime = new FakeRuntime();
+		runtime.pulled.add(image);
+		runtime.onExec = (cmd, options) => {
+			options.onLine(
+				'stdout',
+				JSON.stringify(
+					cmd.at(-1) === 'send' ? { done: true, bytes: 10, sha256: 'b'.repeat(64) } : { done: true }
+				)
+			);
+			return 0;
+		};
+		const { client, calls } = fakeClient([send, send, { ...desiredState([]), revision: 't2' }]);
+		const agent = new Agent({
+			runtime,
+			client,
+			stateDir: mkdtempSync(path.join(tmpdir(), 'tramline-agent-')),
+			version: 'test',
+			mesh: { image, endpoint: null },
+			log: () => {}
+		});
+		await agent.hello();
+		await agent.sync();
+		await agent.tick();
+		await vi.waitFor(() => expect(agent.transfers.reports[0]?.state).toBe('succeeded'));
+		expect(agent.converger.held.has('tl-dep_1-0')).toBe(true);
+		await agent.sync();
+		await agent.tick();
+		expect(calls.reports.at(-1)!.transfers).toEqual([
+			{
+				id: 'mov_1',
+				role: 'send',
+				state: 'succeeded',
+				bytes: 10,
+				total: null,
+				sha256: 'b'.repeat(64),
+				error: null
+			}
+		]);
+		expect(agent.converger.held.has('tl-dep_1-0')).toBe(true);
+
+		// the control plane moved on: the containers are the converger's again
+		await agent.sync();
+		await agent.tick();
+		expect(agent.converger.held.size).toBe(0);
+		expect(calls.reports.at(-1)!.transfers).toBeUndefined();
+	});
+
 	it('runs backups and restores, holding containers during a volume restore', async () => {
 		const key = Buffer.alloc(32, 7).toString('base64');
 		const withJobs = {
