@@ -22,6 +22,7 @@
 	import NodeInspector from '#lib/components/nodes/inspector/node-inspector.svelte';
 	import InstallAdmins from '#lib/components/nodes/install-admins.svelte';
 	import NodeCard from '#lib/components/nodes/node-card.svelte';
+	import MoveServicesDialog from '#lib/components/nodes/dialogs/move-services-dialog.svelte';
 	import NodePools from '#lib/components/nodes/node-pools.svelte';
 	import PublicAccessCard from '#lib/components/nodes/public-access.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
@@ -212,20 +213,12 @@
 		}
 	}
 
-	async function drainNode(nodeId: string) {
+	/** The move dialog: which node, and whether it drains it or moves services off it. */
+	let moveDialog = $state<{ node: NodeSummary; mode: 'move' | 'drain' } | null>(null);
+
+	function openMoveDialog(nodeId: string, mode: 'move' | 'drain') {
 		const target = nodes.find((n) => n.id === nodeId);
-		if (!target) return;
-		try {
-			const result = await api().nodes.drain(nodeId);
-			const kept = result.kept.map((k) => k.service).join(', ');
-			toast.success(
-				`Moving ${result.moved} deployment${result.moved === 1 ? '' : 's'} off ${target.name}` +
-					(kept ? `. Staying: ${kept} (data or pin on this node)` : '')
-			);
-			await refresh();
-		} catch (error) {
-			reportError(error);
-		}
+		if (target) moveDialog = { node: target, mode };
 	}
 
 	async function removeNode(nodeId: string) {
@@ -312,7 +305,8 @@
 		removeAccount,
 		removeTunnel,
 		cordonNode,
-		drainNode,
+		drainNode: (nodeId: string) => openMoveDialog(nodeId, 'drain'),
+		moveServices: (nodeId: string) => openMoveDialog(nodeId, 'move'),
 		removeNode,
 		destroyProvisioning
 	};
@@ -542,6 +536,15 @@
 		{/if}
 	</div>
 </SvelteFlowProvider>
+
+{#if moveDialog}
+	<MoveServicesDialog
+		bind:open={() => moveDialog !== null, (value) => !value && (moveDialog = null)}
+		node={moveDialog.node}
+		mode={moveDialog.mode}
+		ondone={refresh}
+	/>
+{/if}
 
 <NodesCommandPalette
 	bind:open={paletteOpen}

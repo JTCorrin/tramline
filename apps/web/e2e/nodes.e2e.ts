@@ -6,6 +6,8 @@ import { E2E_AGENT_IMAGE, E2E_NODE, INGRESS_PORT } from '../playwright.config';
 import {
 	becomeInstallAdmin,
 	createProject,
+	currentEnvironment,
+	execIn,
 	expect,
 	openNodesAddMenu,
 	test,
@@ -273,6 +275,7 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	await machine.click();
 	await expect(inspector).toContainText('1 deployment');
 	await inspector.getByRole('button', { name: 'Drain' }).click();
+	await page.getByTestId('move-services-dialog').getByRole('button', { name: 'Drain' }).click();
 	await expect(page.getByText('Staying: whoami')).toBeVisible();
 	await expect(inspector).toContainText('Draining');
 
@@ -329,18 +332,92 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	// each node's ingress serves its own replica
 	await expect.poll(async () => (await onNode2()).status, { timeout: 60_000 }).toBe(200);
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
+
+	// a service with data moves to the second node, its volume copied over the mesh
+	// (the service panel is open, with an Add of its own for custom domains)
+	await expect(async () => {
+		await page.keyboard.press('ControlOrMeta+k');
+		await expect(page.getByRole('option', { name: 'Docker Image' })).toBeVisible({
+			timeout: 1_000
+		});
+	}).toPass({ timeout: 15_000 });
+	await page.getByRole('option', { name: 'Docker Image' }).click();
+	await dialog.getByLabel('Image').fill('alpine:3.22');
+	await dialog.getByRole('button', { name: 'Add service' }).click();
+	await panel.getByRole('tab', { name: 'Settings' }).click();
+	await page.getByLabel('Vulnerability scan').click();
+	await page.getByRole('option', { name: 'Off' }).click();
+	// a note only its first start writes: an empty volume after a move would get a new one
+	await page
+		.getByLabel('Start command')
+		.fill('[ -f /data/note ] || date +%s%N > /data/note; sleep 3600');
+	await page.getByLabel('Start command').press('Enter');
+	await page.getByLabel('Mount path').fill('/data');
+	await page.getByLabel('Mount path').press('Enter');
+	await page.getByLabel('Run on').click();
+	await page.getByRole('option', { name: 'local', exact: true }).click();
+	await page.getByTestId('changes-bar').getByRole('button', { name: 'Deploy' }).click();
+	const env = await currentEnvironment(page);
+	const noteHere = () => {
+		try {
+			return execIn(env, 'alpine:3.22', 'cat /data/note');
+		} catch {
+			return '';
+		}
+	};
+	await expect.poll(noteHere, { timeout: 300_000 }).toMatch(/^\d+$/);
+	const note = noteHere();
+	const noteOnNode2 = () => {
+		try {
+			const [name] = inNode(
+				'ps',
+				'--filter',
+				'label=tramline.role=workload',
+				'--filter',
+				'ancestor=alpine:3.22',
+				'--format',
+				'{{.Names}}'
+			).split('\n');
+			return name ? inNode('exec', name, 'cat', '/data/note') : '';
+		} catch {
+			return '';
+		}
+	};
+
+	await page.goto('/nodes');
+	await page.locator('[data-testid="machine-node"][data-node="local"]').click();
+	await inspector.getByRole('button', { name: 'Move services' }).click();
+	const move = page.getByTestId('move-services-dialog');
+	await move.getByLabel('Move to').click();
+	await page.getByRole('option', { name: 'dind', exact: true }).click();
+	const one = move.getByRole('checkbox', { name: /^Move alpine / });
+	await expect(one).toBeEnabled({ timeout: 30_000 });
+	// only this one: other tests' services run on the local node too
+	const all = move.getByRole('checkbox', { name: 'Select all' });
+	await all.check();
+	await all.uncheck();
+	await one.check();
+	await move.getByRole('button', { name: 'Move 1 service' }).click();
+	await expect(inspector.getByTestId('node-moves')).toContainText('Moved', { timeout: 300_000 });
+	await expect.poll(noteOnNode2, { timeout: 60_000 }).toBe(note);
+
+	// draining can move it back: whoami goes on its own, the data with it
 	await page.goto('/nodes');
 	await machine.click();
-	await expect(inspector).toContainText('1 deployment');
+	await expect(inspector).toContainText('2 deployments');
 	await inspector.getByRole('button', { name: 'Drain' }).click();
+	const drain = page.getByTestId('move-services-dialog');
+	await drain.getByRole('switch', { name: 'Also move services with data' }).click();
+	await drain.getByRole('button', { name: 'Drain' }).click();
 	await expect(inspector).toContainText('Draining');
 	await expect.poll(() => workloads(inNode), { timeout: 300_000 }).toBe(0);
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
+	await expect.poll(noteHere, { timeout: 300_000 }).toBe(note);
 
 	// an empty node can be removed, and its agent is shut out
 	await page.goto('/nodes');
 	await machine.click();
-	await expect(inspector).toContainText('0 deployments', { timeout: 30_000 });
+	await expect(inspector).toContainText('0 deployments', { timeout: 120_000 });
 	await inspector.getByRole('button', { name: 'Remove' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(machine).toHaveCount(0);

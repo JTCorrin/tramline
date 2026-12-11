@@ -10,7 +10,9 @@ export interface NodesCanvasActions {
 	removeAccount: (accountId: string) => void;
 	removeTunnel: () => void;
 	cordonNode: (nodeId: string, cordoned: boolean) => void;
+	/** Opens the drain dialog, which can also move what draining leaves. */
 	drainNode: (nodeId: string) => void;
+	moveServices: (nodeId: string) => void;
 	removeNode: (nodeId: string) => void;
 	destroyProvisioning: (pendingId: string) => void;
 }
