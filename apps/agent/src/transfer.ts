@@ -126,7 +126,7 @@ export function frame(payload: Buffer) {
 
 /** Splits a stream of frames back into payloads; `push` says when the empty, last one came. */
 export class Unframer {
-	#buffer = Buffer.alloc(0);
+	#buffer: Buffer = Buffer.alloc(0);
 	#ended = false;
 	constructor(private onPayload: (payload: Buffer) => void) {}
 
