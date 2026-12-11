@@ -119,6 +119,15 @@ export function relayRequest(
 	});
 }
 
+/** Where the agent puts a request's body in the relay container, named after the request. */
+export const RELAY_BODY_PREFIX = '/tmp/tramline-relay-';
+/** A body file the agent put in the relay container: a plain name directly in /tmp, never another path. */
+const RELAY_BODY_FILE = /^\/tmp\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function relayBodyFile(file: string) {
+	if (!RELAY_BODY_FILE.test(file)) throw new Error("That body file is not the relay's");
+	return file;
+}
+
 /** `agent.mjs relay-request`, inside the relay container: one request, its response on stdout. */
 export async function runRelayRequest(
 	env: NodeJS.ProcessEnv = process.env,
@@ -129,7 +138,7 @@ export async function runRelayRequest(
 		const spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
 		let body: Buffer | null = null;
 		if (spec.bodyFile) {
-			body = readFileSync(spec.bodyFile);
+			body = readFileSync(relayBodyFile(spec.bodyFile));
 			rmSync(spec.bodyFile, { force: true });
 		}
 		result = await relayRequest(spec, body);
@@ -152,7 +161,7 @@ export async function runRelayTransfer(
 	let spec: RelaySpec | null = null;
 	try {
 		spec = JSON.parse(env.TRAMLINE_RELAY ?? '') as RelaySpec;
-		const { bodyFile } = spec;
+		const bodyFile = spec.bodyFile && relayBodyFile(spec.bodyFile);
 		const size = bodyFile ? statSync(bodyFile).size : null;
 		const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
 			const request = http.request({
@@ -185,7 +194,8 @@ export async function runRelayTransfer(
 		err.write(`Couldn't reach the bucket: ${errorMessage(error)}\n`);
 		return 1;
 	} finally {
-		if (spec?.bodyFile) rmSync(spec.bodyFile, { force: true });
+		if (spec?.bodyFile && RELAY_BODY_FILE.test(spec.bodyFile))
+			rmSync(spec.bodyFile, { force: true });
 	}
 }
 
@@ -250,7 +260,7 @@ export class BucketRelay {
 
 		const name = relayName(this.options.nodeId());
 		await this.#ensure(name, request.network);
-		const bodyFile = request.body ? `/tmp/tramline-relay-${request.id}` : null;
+		const bodyFile = request.body ? `${RELAY_BODY_PREFIX}${request.id}` : null;
 		if (bodyFile) {
 			await this.runtime.putFile(name, bodyFile, Buffer.from(request.body!, 'base64'), 0o600);
 		}

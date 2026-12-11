@@ -1,4 +1,5 @@
 import type { BucketRelayResult, DesiredBucketRequest } from '@tramline/contracts';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	AGENT_ENTRY,
 	BucketRelay,
+	RELAY_BODY_PREFIX,
 	RELAY_IDLE_MS,
 	relayName,
 	relayRequest,
@@ -28,7 +30,7 @@ const garage = desiredContainer({
 const other = desiredContainer({ name: 'tl-dep_a-0', deploymentId: 'dep_a', network: 'tl-env_1' });
 
 const request = (overrides: Partial<DesiredBucketRequest> = {}): DesiredBucketRequest => ({
-	id: 'brq_1',
+	id: 'brq_00000001',
 	container: garage.name,
 	network: garage.network,
 	method: 'GET',
@@ -126,8 +128,7 @@ describe('one relayed request', () => {
 	});
 
 	it('streams a backup up from a file, or down to stdout, and says why it failed', async () => {
-		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
-		const bodyFile = path.join(dir, 'bak_1.enc');
+		const bodyFile = `/tmp/bak_${randomBytes(8).toString('hex')}.enc`;
 		writeFileSync(bodyFile, 'encrypted backup');
 		const collect = () => {
 			const stream = new PassThrough();
@@ -157,8 +158,7 @@ describe('one relayed request', () => {
 	});
 
 	it('runs from the relay container: reads the body file once, prints JSON', async () => {
-		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
-		const bodyFile = path.join(dir, 'body');
+		const bodyFile = `${RELAY_BODY_PREFIX}brq_${randomBytes(8).toString('hex')}`;
 		writeFileSync(bodyFile, 'from a file');
 		const out = new PassThrough();
 		let printed = '';
@@ -171,6 +171,22 @@ describe('one relayed request', () => {
 		printed = '';
 		await runRelayRequest({}, out);
 		expect(JSON.parse(printed)).toMatchObject({ ok: false });
+	});
+
+	it('reads no file but the body file the agent put there', async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+		const other = path.join(dir, 'secret');
+		writeFileSync(other, 'not for Garage');
+		const out = new PassThrough();
+		let printed = '';
+		out.on('data', (chunk: Buffer) => (printed += chunk.toString()));
+		await runRelayRequest({ TRAMLINE_RELAY: JSON.stringify(spec({ bodyFile: other })) }, out);
+		expect(JSON.parse(printed)).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('body file')
+		});
+		expect(seen).toEqual([]);
+		expect(existsSync(other)).toBe(true);
 	});
 });
 
@@ -212,7 +228,7 @@ describe('the relay container', () => {
 		};
 		await relay.sync(desired(), answer);
 		await relay.sync(desired(), answer);
-		expect(answers).toEqual([['brq_1', { ok: true, status: 200, headers: {}, body: '' }]]);
+		expect(answers).toEqual([['brq_00000001', { ok: true, status: 200, headers: {}, body: '' }]]);
 		const container = runtime.containers.get(relayName('node_1'))!;
 		expect(container.spec).toMatchObject({
 			image: 'tramline-agent:test',
@@ -246,7 +262,7 @@ describe('the relay container', () => {
 		await relay.send(
 			{ ...desiredState([garage, elsewhere]) },
 			request({
-				id: 'brq_2',
+				id: 'brq_00000002',
 				container: elsewhere.name,
 				network: 'tl-env_2',
 				method: 'PUT',
@@ -254,9 +270,9 @@ describe('the relay container', () => {
 			})
 		);
 		expect(runtime.calls).toContain(`connect ${relayName('node_1')} tl-env_2`);
-		expect(runtime.files.get(`${relayName('node_1')}:/tmp/tramline-relay-brq_2`)!.toString()).toBe(
-			'hi'
-		);
+		expect(
+			runtime.files.get(`${relayName('node_1')}:/tmp/tramline-relay-brq_00000002`)!.toString()
+		).toBe('hi');
 	});
 
 	it("only reaches a Garage container this node runs, on that container's network", async () => {
@@ -279,7 +295,7 @@ describe('the relay container', () => {
 			answers.push([id, result]);
 		});
 		expect(answers).toEqual([
-			['brq_1', { ok: false, error: expect.stringContaining('exec broke') }]
+			['brq_00000001', { ok: false, error: expect.stringContaining('exec broke') }]
 		]);
 	});
 

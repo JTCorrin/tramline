@@ -167,7 +167,7 @@ describe('Agent bucket relay', () => {
 	it('says it can relay object browser requests, and answers each', async () => {
 		const runtime = new FakeRuntime();
 		const request = {
-			id: 'brq_1',
+			id: 'brq_00000001',
 			container: 'tl-dep_g-0',
 			network: 'tl-env_1',
 			method: 'GET' as const,
@@ -192,7 +192,7 @@ describe('Agent bucket relay', () => {
 		expect(calls.hellos[1]!.features).toContain('bucket-relay');
 		await agent.sync();
 		await vi.waitFor(() =>
-			expect(answerBucket).toHaveBeenCalledWith('brq_1', {
+			expect(answerBucket).toHaveBeenCalledWith('brq_00000001', {
 				ok: false,
 				error: "tl-dep_g-0 isn't a bucket this node runs"
 			})
