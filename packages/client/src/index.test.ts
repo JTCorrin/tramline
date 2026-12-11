@@ -92,6 +92,38 @@ describe('nested resources', () => {
 		]);
 	});
 
+	it("browses a bucket's objects: pages, raw uploads, deletes with a body, download paths", async () => {
+		const fetch = mockFetch(200, {});
+		const client = createClient({ baseUrl: '/api/v1', fetch });
+
+		await client.services.objects('svc_1', 'env_1');
+		await client.services.objects('svc_1', 'env_1', { prefix: 'a b/', token: 't' });
+		await client.services.uploadObject('svc_1', 'env_1', 'a b/x.bin', new Uint8Array([1, 2]));
+		await client.services.uploadObject('svc_1', 'env_1', 'y.txt', new Blob(['hi']), 'text/plain');
+		await client.services.deleteObjects('svc_1', { environmentId: 'env_1', keys: ['x'] });
+
+		expect(fetch.mock.calls.map(([url, init]) => `${init?.method} ${url}`)).toEqual([
+			'GET /api/v1/services/svc_1/bucket/objects?environmentId=env_1',
+			'GET /api/v1/services/svc_1/bucket/objects?environmentId=env_1&prefix=a+b%2F&token=t',
+			'PUT /api/v1/services/svc_1/bucket/objects?environmentId=env_1&key=a+b%2Fx.bin',
+			'PUT /api/v1/services/svc_1/bucket/objects?environmentId=env_1&key=y.txt',
+			'DELETE /api/v1/services/svc_1/bucket/objects'
+		]);
+		const [, upload, text, remove] = fetch.mock.calls.slice(1).map(([, init]) => init!);
+		expect(upload).toMatchObject({
+			body: new Uint8Array([1, 2]),
+			headers: { 'content-type': 'application/octet-stream' }
+		});
+		expect(text!.headers).toMatchObject({ 'content-type': 'text/plain' });
+		expect(remove).toMatchObject({
+			body: JSON.stringify({ environmentId: 'env_1', keys: ['x'] }),
+			headers: { 'content-type': 'application/json' }
+		});
+		expect(client.services.objectDownloadPath('svc_1', 'env_1', 'a b/x.bin')).toBe(
+			'/services/svc_1/bucket/objects/download?environmentId=env_1&key=a+b%2Fx.bin'
+		);
+	});
+
 	it('encodes path parameters and rejects dot-traversal or invalid tokens/JSON', async () => {
 		const fetch = mockFetch(200, {});
 		const client = createClient({ baseUrl: '/api/v1///', fetch });

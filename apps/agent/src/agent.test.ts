@@ -162,6 +162,43 @@ describe('Agent', () => {
 	});
 });
 
+describe('Agent bucket relay', () => {
+	it('says it can relay object browser requests, and answers each', async () => {
+		const runtime = new FakeRuntime();
+		const request = {
+			id: 'brq_00000001',
+			container: 'tl-dep_g-0',
+			network: 'tl-env_1',
+			method: 'GET' as const,
+			path: '/tl-files',
+			port: 3900,
+			headers: {},
+			body: null
+		};
+		const { client, calls } = fakeClient([{ ...desiredState(), bucketRequests: [request] }]);
+		const answerBucket = vi.fn(async () => {});
+		await agentWith(runtime, client).hello();
+		expect(calls.hellos[0]!.features).not.toContain('bucket-relay');
+		const agent = new Agent({
+			runtime,
+			client: { ...client, answerBucket },
+			stateDir: mkdtempSync(path.join(tmpdir(), 'tramline-agent-')),
+			version: 'test',
+			log: () => {},
+			bucketRelay: { image: 'tramline-agent:test' }
+		});
+		await agent.hello();
+		expect(calls.hellos[1]!.features).toContain('bucket-relay');
+		await agent.sync();
+		await vi.waitFor(() =>
+			expect(answerBucket).toHaveBeenCalledWith('brq_00000001', {
+				ok: false,
+				error: "tl-dep_g-0 isn't a bucket this node runs"
+			})
+		);
+	});
+});
+
 describe('Agent self-update', () => {
 	const image = {
 		containerId: 'c'.repeat(64),
@@ -512,7 +549,11 @@ describe('ControlPlane client', () => {
 			if (u.includes('/desired?revision=r1')) return new Response(null, { status: 204 });
 			if (u.endsWith('/desired')) return Response.json(desiredState());
 			if (u.endsWith('/report')) return new Response(null, { status: 204 });
-			if (u.endsWith('/queries/q%2F1') || u.endsWith('/access')) {
+			if (
+				u.endsWith('/queries/q%2F1') ||
+				u.endsWith('/bucket-requests/b%2F1') ||
+				u.endsWith('/access')
+			) {
 				return new Response(null, { status: 204 });
 			}
 			// a proxy in the way answers with something that isn't Tramline's JSON
@@ -534,9 +575,11 @@ describe('ControlPlane client', () => {
 		await expect(cp.logs([])).rejects.toMatchObject({ status: 502, message: 'HTTP 502' });
 		await cp.answer('q/1', { columns: [], rows: [], truncated: false } as never);
 		await cp.access([]);
+		await cp.answerBucket('b/1', { ok: false, error: 'unreachable' });
 		expect(fetch.mock.calls.map(([u]) => String(u))).toEqual(
 			expect.arrayContaining([
 				'http://cp.test/api/agent/v1/queries/q%2F1',
+				'http://cp.test/api/agent/v1/bucket-requests/b%2F1',
 				'http://cp.test/api/agent/v1/access'
 			])
 		);

@@ -4,6 +4,7 @@ import {
 	type AgentHello,
 	type AgentReportInput,
 	type QueryResult,
+	type BucketRelayResult,
 	type LogLine,
 	type MetricsBatch
 } from '@tramline/contracts';
@@ -67,6 +68,14 @@ export class ControlPlane {
 		const response = await this.#request(`/desired${query}`, { signal }, POLL_TIMEOUT_MS);
 		// parsed, so fields a slightly older control plane leaves out get their defaults
 		return response.status === 204 ? null : DesiredState.parse(await response.json());
+	}
+
+	/** Answers an object browser request to a self-hosted bucket. */
+	async answerBucket(id: string, result: BucketRelayResult) {
+		await this.#request(`/bucket-requests/${encodeURIComponent(id)}`, {
+			method: 'POST',
+			body: JSON.stringify(result)
+		});
 	}
 
 	/** Answers a data browser query. */

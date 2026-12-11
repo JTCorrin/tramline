@@ -20,6 +20,8 @@ import { requireInstallAdmin } from '../admins';
 import type { Ctx } from '../context';
 import { privateDomain } from '../resolve';
 import {
+	BROWSER_KEY,
+	BROWSER_KEY_IDLE_MS,
 	bucketName,
 	GARAGE_REGION,
 	GARAGE_S3_PORT,
@@ -387,6 +389,15 @@ export function sweepBuckets(db: DbOrTx) {
 		.where(inArray(bucketKey.status, ['pending', 'active', 'failed']))
 		.all();
 	for (const { key, bucket: row } of keys) {
+		// the object browser's: kept while someone browses, and the bucket's there
+		if (key.serviceId === BROWSER_KEY) {
+			if (row.status !== 'deleting' && Date.now() - key.updatedAt.getTime() < BROWSER_KEY_IDLE_MS) {
+				continue;
+			}
+			revoke(db, key);
+			changed = true;
+			continue;
+		}
 		const grant = `${row.environmentId}:${grantOf(row.serviceId, key.serviceId)}`;
 		if (inUse.has(grant) && row.status !== 'deleting') continue;
 		revoke(db, key);
@@ -458,7 +469,10 @@ export function bucketInfo(
 		encryptedAtRest: adapter?.encryptedAtRest ?? false,
 		cost: row?.accountId ? (bucketCosts(ctx.db).get(row.id) ?? null) : null,
 		keys: keys.map((k: KeyRow) => ({
-			service: names.get(k.serviceId) ?? 'a deleted service',
+			service:
+				k.serviceId === BROWSER_KEY
+					? "Tramline's object browser"
+					: (names.get(k.serviceId) ?? 'a deleted service'),
 			status: k.status,
 			error: k.error,
 			createdAt: k.createdAt.toISOString()

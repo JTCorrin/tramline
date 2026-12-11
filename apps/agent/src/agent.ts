@@ -10,6 +10,7 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Backups } from './backups';
 import { BucketKeeper } from './buckets';
+import { BucketRelay } from './bucket-relay';
 import { runQuery } from './query';
 import { Builder, type BuilderOptions } from './builder';
 import { registryAuth } from './converge/registry';
@@ -33,7 +34,7 @@ import { observe } from './state';
 export interface AgentOptions {
 	runtime: ContainerRuntime;
 	client: Pick<ControlPlane, 'hello' | 'desired' | 'report' | 'logs'> &
-		Partial<Pick<ControlPlane, 'answer' | 'metrics' | 'access'>>;
+		Partial<Pick<ControlPlane, 'answer' | 'answerBucket' | 'metrics' | 'access'>>;
 	stateDir: string;
 	version: string;
 	reportIntervalMs?: number;
@@ -65,6 +66,8 @@ export interface AgentOptions {
 	mesh?: { image: string; endpoint: string | null };
 	/** The image the firewall container runs, which contains service containers; absent turns it off. */
 	firewall?: { image: string };
+	/** The image the object browser's relay to self-hosted buckets runs (see bucket-relay.ts); absent turns it off. */
+	bucketRelay?: { image: string };
 	/** The image the SSH watcher runs (see sshwatch.ts); absent turns it off. */
 	sshWatch?: { image: string };
 	/** Updates the agent when the control plane asks; absent where it can't (outside a container). */
@@ -106,6 +109,8 @@ export class Agent {
 	readonly builds = new Map<string, BuildReport>();
 	readonly backups: Backups;
 	readonly buckets: BucketKeeper;
+	/** null when the agent can't run the relay. */
+	readonly relay: BucketRelay | null;
 	/** Backups and restores this agent has started, until the control plane stops asking for them. */
 	readonly jobs = {
 		backup: new Map<string, JobReport>(),
@@ -149,6 +154,15 @@ export class Agent {
 		this.access = sendAccess ? new AccessShipper(options.runtime, sendAccess) : null;
 		this.spot = new SpotNotices(options.runtime);
 		this.buckets = new BucketKeeper(options.runtime, { log: this.#log });
+		this.relay = options.bucketRelay
+			? new BucketRelay(options.runtime, {
+					image: options.bucketRelay.image,
+					nodeId: () => {
+						if (!this.converger.nodeId) throw new Error('nodeId is not known yet');
+						return this.converger.nodeId;
+					}
+				})
+			: null;
 		this.metrics = new MetricsSampler(options.runtime, {
 			procDir: options.procDir,
 			diskDir: options.stateDir
@@ -284,7 +298,8 @@ export class Agent {
 					(f !== 'spot-notice' || !!this.options.mesh?.image) &&
 					// so does the registry's gate, and the registry is reached over the mesh
 					(f !== 'registry' || !!this.options.mesh?.image) &&
-					(f !== 'control-plane-update' || !!this.options.controlPlaneUpdate)
+					(f !== 'control-plane-update' || !!this.options.controlPlaneUpdate) &&
+					(f !== 'bucket-relay' || !!this.options.bucketRelay)
 			),
 			hostname: os.hostname(),
 			os: os.platform(),
@@ -320,6 +335,7 @@ export class Agent {
 		if (!this.dockerError) {
 			this.#startBuilds(next);
 			this.#answerQueries(next);
+			this.#relayBucketRequests(next);
 			await this.converger.run(next);
 			this.#lastHeal = Date.now();
 		}
@@ -466,6 +482,15 @@ export class Agent {
 		}
 	}
 
+	/** Sends new object browser requests to self-hosted buckets straight away. */
+	#relayBucketRequests(desired: DesiredState) {
+		const answer = this.options.client.answerBucket;
+		if (!this.relay || !answer) return;
+		void this.relay
+			.sync(desired, (id, result) => answer.call(this.options.client, id, result))
+			.catch((error) => this.#log(`bucket request: ${errorMessage(error)}`));
+	}
+
 	/** Runs new data browser queries straight away; they are small and read-only. */
 	#answerQueries(desired: DesiredState) {
 		const wanted = new Set(desired.queries.map((q) => q.id));
@@ -512,6 +537,9 @@ export class Agent {
 			this.logs.sync(containers);
 			await this.access?.sync(containers, desired.ingress.trustedProxies);
 			this.spot.sync(containers);
+			await this.relay
+				?.sweep(containers)
+				.catch((error) => this.#log(`removing the bucket relay failed: ${errorMessage(error)}`));
 			await this.buckets
 				.sync(desired, containers)
 				.catch((error) => this.#log(`loading bucket keys failed: ${errorMessage(error)}`));

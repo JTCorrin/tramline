@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { amzDate, signV4 } from './sigv4';
+import { amzDate, presignV4, signV4 } from './sigv4';
 
 /**
  * AWS's published Signature Version 4 test suite (aws-sig-v4-test-suite):
@@ -44,5 +44,29 @@ describe('SigV4', () => {
 
 	it('writes dates without separators or milliseconds', () => {
 		expect(amzDate(new Date('2026-01-02T03:04:05.678Z'))).toBe('20260102T030405Z');
+	});
+});
+
+describe('presigned URLs', () => {
+	it("match AWS's worked example", () => {
+		// https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-query-string-auth.html
+		const url = presignV4({
+			key: {
+				accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+				secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+			},
+			region: 'us-east-1',
+			service: 's3',
+			url: new URL('https://examplebucket.s3.amazonaws.com/test.txt'),
+			method: 'GET',
+			expiresSeconds: 86400,
+			now: new Date('2013-05-24T00:00:00Z')
+		});
+		expect(url.searchParams.get('X-Amz-Signature')).toBe(
+			'aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404'
+		);
+		expect(url.searchParams.get('X-Amz-Credential')).toBe(
+			'AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request'
+		);
 	});
 });

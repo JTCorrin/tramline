@@ -14,6 +14,11 @@ const own =
 		: null;
 if (own) process.env.PROTOCOL_HEADER = HEADER;
 
+// The object browser uploads objects of up to 8 MiB, and an agent posts back what it fetched from a
+// self-hosted bucket (as base64): both need more than adapter-node's default of 512K. Set
+// BODY_SIZE_LIMIT to change it.
+process.env.BODY_SIZE_LIMIT ??= '12M';
+
 const { handler } = await import('./build/handler.js');
 
 const server = http.createServer((req, res) => {

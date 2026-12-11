@@ -14,6 +14,7 @@
 	import BucketPanel from './bucket-panel.svelte';
 	import CustomDomains from './custom-domains.svelte';
 	import DataBrowser from './data-browser.svelte';
+	import ObjectBrowser from './object-browser.svelte';
 	import DeploymentsList from './deployments-list.svelte';
 	import ServiceSettings from './service-settings.svelte';
 	import VariablesEditor from './variables-editor.svelte';
@@ -160,6 +161,7 @@
 			<Tabs.Trigger value="variables">Variables</Tabs.Trigger>
 			{#if service.kind === 'bucket'}
 				<Tabs.Trigger value="bucket">Bucket</Tabs.Trigger>
+				<Tabs.Trigger value="objects">Objects</Tabs.Trigger>
 			{/if}
 			{#if service.kind === 'database' && service.icon === 'postgres'}
 				<Tabs.Trigger value="data">Data</Tabs.Trigger>
@@ -197,6 +199,12 @@
 						environmentId={workspace.environmentId}
 						version={workspace.version}
 					/>
+				</Tabs.Content>
+				<Tabs.Content value="objects" class="p-4">
+					<!-- mounted only while open, so it lists the bucket fresh each time -->
+					{#if tab === 'objects'}
+						<ObjectBrowser serviceId={service.id} environmentId={workspace.environmentId} />
+					{/if}
 				</Tabs.Content>
 			{/if}
 			<Tabs.Content value="data" class="p-4">

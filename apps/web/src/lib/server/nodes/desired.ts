@@ -34,6 +34,7 @@ import {
 } from './mesh';
 import { buildMemoryMb, reservedByServices } from './build-memory';
 import { onNode, replicaNode } from './placement';
+import { pendingBucketRequests } from './bucket-relay';
 import { pendingQueries } from './queries';
 import { deletedVolumes, recreatePlan, volumeName } from './volumes';
 
@@ -440,6 +441,7 @@ export function buildDesiredState(
 		deletedVolumes: deletedVolumes(db, nodeId),
 		...backupJobs(db, nodeId),
 		queries: pendingQueries(nodeId),
+		bucketRequests: pendingBucketRequests(nodeId),
 		mesh,
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
 		tunnel: desiredTunnel(db, secrets, nodeId),

@@ -45,7 +45,15 @@ export interface Http {
 	post<T>(path: string, body?: unknown): Promise<T>;
 	patch<T>(path: string, body: unknown): Promise<T>;
 	put<T>(path: string, body: unknown): Promise<T>;
-	delete<T>(path: string): Promise<T>;
+	delete<T>(path: string, body?: unknown): Promise<T>;
+	/** PUTs raw bytes (not JSON) with their content type. */
+	upload<T>(path: string, body: Blob | Uint8Array, contentType: string, query?: Query): Promise<T>;
+}
+
+/** A body sent as it is, not as JSON. */
+interface RawBody {
+	raw: Blob | Uint8Array;
+	contentType: string;
 }
 
 export function createHttp(options: ClientOptions): Http {
@@ -58,10 +66,17 @@ export function createHttp(options: ClientOptions): Http {
 	}
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-	async function request<T>(method: string, path: string, body?: unknown, query?: Query) {
+	async function request<T>(
+		method: string,
+		path: string,
+		body?: unknown,
+		query?: Query,
+		raw?: RawBody
+	) {
 		const fetcher = options.fetch ?? globalThis.fetch;
 		const headers: Record<string, string> = { accept: 'application/json' };
-		if (body !== undefined) headers['content-type'] = 'application/json';
+		if (raw) headers['content-type'] = raw.contentType;
+		else if (body !== undefined) headers['content-type'] = 'application/json';
 		if (options.token) headers.authorization = `Bearer ${options.token}`;
 
 		const signals: AbortSignal[] = [];
@@ -73,7 +88,7 @@ export function createHttp(options: ClientOptions): Http {
 		const response = await fetcher(baseUrl + path + toSearch(query), {
 			method,
 			headers,
-			body: body === undefined ? undefined : JSON.stringify(body),
+			body: raw ? (raw.raw as BodyInit) : body === undefined ? undefined : JSON.stringify(body),
 			...(signal ? { signal } : {})
 		});
 
@@ -109,7 +124,9 @@ export function createHttp(options: ClientOptions): Http {
 		post: (path, body) => request('POST', path, body ?? {}),
 		patch: (path, body) => request('PATCH', path, body),
 		put: (path, body) => request('PUT', path, body),
-		delete: (path) => request('DELETE', path)
+		delete: (path, body) => request('DELETE', path, body),
+		upload: (path, body, contentType, query) =>
+			request('PUT', path, undefined, query, { raw: body, contentType })
 	};
 }
 
