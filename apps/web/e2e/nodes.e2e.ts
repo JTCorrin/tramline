@@ -15,8 +15,8 @@ import {
 } from './helpers';
 
 test.skip(process.env.TRAMLINE_E2E_DOCKER !== '1', 'needs Docker: set TRAMLINE_E2E_DOCKER=1');
-// a fresh Docker daemon pulls Caddy and the workload's image
-test.setTimeout(600_000);
+// a fresh Docker daemon pulls Caddy and the workload's image, and a volume moves there and back
+test.setTimeout(900_000);
 
 const dockerHost = `tcp://127.0.0.1:${E2E_NODE.dockerPort}`;
 const inNode = (...args: string[]) =>
@@ -385,7 +385,8 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	};
 
 	await page.goto('/nodes');
-	await page.locator('[data-testid="machine-node"][data-node="local"]').click();
+	// the local node is the control plane's on the canvas
+	await page.getByTestId('control-plane-node').click();
 	await inspector.getByRole('button', { name: 'Move services' }).click();
 	const move = page.getByTestId('move-services-dialog');
 	await move.getByLabel('Move to').click();
