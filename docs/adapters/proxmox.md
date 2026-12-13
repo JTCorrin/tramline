@@ -35,6 +35,22 @@ pveum aclmod / -user tramline@pve -role TramlineProvisioner
 pveum user token add tramline@pve tramline --privsep 0
 ```
 
+The last command prints the token's secret as `value`. Proxmox shows it only once, so keep it.
+
+### Running it again
+
+The `add` commands fail with "already exists" for anything a previous run created, which is harmless. An existing token's secret can't be shown again, though, so replace the token, and bring the role's permissions up to date in case they came from an older version of this guide:
+
+```sh
+pveum user token remove tramline@pve tramline
+pveum user token add tramline@pve tramline --privsep 0
+pveum role modify TramlineProvisioner -privs "VM.Allocate VM.Clone VM.Audit \
+  VM.Config.CPU VM.Config.Memory VM.Config.Options VM.Config.HWType VM.Config.Disk \
+  VM.PowerMgmt Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
+```
+
+`role modify` without `-append` replaces the role's permissions with this list. Removing the token disconnects any Tramline account that used it: edit that account and paste the new secret.
+
 To keep it away from your other VMs, grant the role on a resource pool (`/pool/tramline`), the template and the storage instead of `/`, and set the pool on the account.
 
 Tramline tags every VM it creates `tramline`. It only ever destroys VMs with that tag, so a token with wider permissions still can't make it delete one of your own.

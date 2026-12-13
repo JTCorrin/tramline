@@ -256,6 +256,18 @@ cat /etc/pve/pve-root-ca.pem
 
 Keep the token's value, which is shown once, and the certificate that `cat` prints.
 
+Running this again? Lines that already ran fail with "already exists", which is harmless, but an existing token's value can't be shown again. Replace the token to get a new one, and bring the role's permissions up to date:
+
+```sh
+pveum user token remove tramline@pve tramline
+pveum user token add tramline@pve tramline --privsep 0
+pveum role modify TramlineProvisioner -privs "VM.Allocate VM.Clone VM.Audit \
+  VM.Config.CPU VM.Config.Memory VM.Config.Options VM.Config.HWType VM.Config.Disk \
+  VM.PowerMgmt Datastore.AllocateSpace Datastore.Audit Sys.Audit SDN.Use"
+```
+
+Removing the token disconnects any Tramline account that used it, so update that account's secret too.
+
 **3. Let the VMs reach Tramline.** VMs can't reach `localhost`. Run Tramline on a LAN address (with the dev server, add `--host`), and set `TRAMLINE_AGENT_URL=http://<lan-ip>:5173` in `apps/web/.env`. Clicking the **Tramline Control Plane** node on **Nodes** shows that address.
 
 **4. Connect the account.** On **Nodes**, click **+ Add** (or press <kbd>⌘K</kbd>). If you haven't set up a Cloudflare tunnel, click the **Running on a LAN or already have a public URL?** option at the bottom of the menu, then choose **Proxmox VE**:
