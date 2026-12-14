@@ -6,7 +6,8 @@ import type { TokenScope } from '@tramline/contracts';
 import { createTramlineServer } from '@tramline/mcp';
 import { describe, expect, it } from 'vitest';
 import { db } from '#lib/server/db/index.js';
-import { environments, projects, services, tokens } from '#lib/server/domain/index.js';
+import { backup, volume } from '#lib/server/db/schema/index.js';
+import { changes, environments, projects, services, tokens } from '#lib/server/domain/index.js';
 import { grantInstallAdmin, seedCtx } from '#lib/server/testing.js';
 
 /**
@@ -101,7 +102,29 @@ function seed() {
 		name: 'scratch',
 		source: { type: 'image', image: 'nginx:1.29' }
 	});
+	// deployed, so discard_changes (which a token without deploy runs first) keeps them
+	changes.deploy(ctx, env!.id);
 	const ids = { projectId: project.id, environmentId: env!.id, serviceId: web.id };
+	// web's volume, with a finished backup to verify and restore
+	const vol = db
+		.insert(volume)
+		.values({ id: `vol_${web.id}`, serviceId: web.id, environmentId: env!.id })
+		.returning()
+		.get();
+	const finished = db
+		.insert(backup)
+		.values({
+			id: `backup_${web.id}`,
+			volumeId: vol.id,
+			organizationId: ctx.organizationId,
+			kind: 'volume',
+			trigger: 'manual',
+			status: 'succeeded',
+			objectKey: 'tramline/test.tar.gz.enc',
+			wrappedKey: ctx.secrets.encrypt('a'.repeat(44))
+		})
+		.returning()
+		.get();
 
 	async function connect(scopes: TokenScope[]) {
 		const { token } = tokens.create(ctx, { name: scopes.join('+'), scopes, expiresInDays: 30 });
@@ -155,6 +178,11 @@ function seed() {
 		upload_bucket_object: { ...service, key: 'a.txt', text: 'hi' },
 		delete_bucket_objects: { ...service, keys: ['a.txt'] },
 		delete_service: { serviceId: scratch.id, confirm: 'scratch' },
+		list_backups: service,
+		back_up_now: { volumeId: vol.id },
+		verify_backup: { backupId: finished.id },
+		set_backup_schedule: { volumeId: vol.id, schedule: 'daily', retention: 3 },
+		restore_backup: { ...service, backupId: finished.id, confirm: 'web' },
 		list_domains: service,
 		add_domain: { ...service, hostname: 'shop.example.com', route: 'direct' },
 		verify_domain: { domainId: 'dom_missing' },
@@ -198,6 +226,18 @@ function seed() {
 	return { refused };
 }
 
+/** Tools that change what runs, or data, at once: a token needs the deploy scope. */
+const DEPLOY_TOOLS = [
+	'deploy',
+	'redeploy',
+	'delete_service',
+	'remove_domain',
+	'upload_bucket_object',
+	'delete_bucket_objects',
+	'restore_backup'
+];
+
+/** Tools that work on the install's machines: a token needs the admin scope. */
 const NODE_TOOLS = [
 	'move_services',
 	'list_moves',
@@ -208,16 +248,22 @@ const NODE_TOOLS = [
 	'drain_node'
 ];
 
+const needs = (scope: string, tools: string[]) =>
+	Object.fromEntries(tools.map((tool) => [tool, `This token needs the ${scope} scope`]));
+
 describe('MCP tools against the real API', () => {
 	it('can all be used by an install admin’s token with every scope', async () => {
 		expect(await seed().refused(['read', 'write', 'deploy', 'admin'])).toEqual({});
 	});
 
 	it('need the admin scope for nodes, and nothing more for the rest', async () => {
-		const refused = await seed().refused(['read', 'write', 'deploy']);
-		expect(Object.keys(refused).sort()).toEqual([...NODE_TOOLS].sort());
-		for (const reason of Object.values(refused)) {
-			expect(reason).toBe('This token needs the admin scope');
-		}
+		expect(await seed().refused(['read', 'write', 'deploy'])).toEqual(needs('admin', NODE_TOOLS));
+	});
+
+	it('need the deploy scope to change what runs or replace data', async () => {
+		expect(await seed().refused(['read', 'write'])).toEqual({
+			...needs('deploy', DEPLOY_TOOLS),
+			...needs('admin', NODE_TOOLS)
+		});
 	});
 });
