@@ -487,6 +487,11 @@ describe('VMs and tasks', () => {
 			'A Proxmox task failed: clone failed: out of space'
 		);
 		expect(vms.some((v) => v.vmid === 101)).toBe(false);
+		// a task that logged warnings still succeeded
+		taskStatus = { status: 'stopped', exitstatus: 'WARNINGS: 1' };
+		await expect(adapter.createNode(creds(), spec())).resolves.toMatchObject({
+			status: 'provisioning'
+		});
 		taskStatus = { status: 'running' };
 		const impatient = proxmoxAdapter({ pollMs: 1, taskTimeoutMs: 5, allowLoopback: true });
 		await expect(impatient.createNode(creds(), spec())).rejects.toThrow('took too long');
