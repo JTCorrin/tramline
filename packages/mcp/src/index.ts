@@ -117,7 +117,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'list_nodes',
 		{
 			description:
-				"List the machines services run on: status, capacity, and whether they are cordoned. Pin a service to one with update_service_config's deploy.node.",
+				"List the machines services run on: status, capacity, and whether they are cordoned. Pin a service to one with update_service_config's deploy.node. Changing nodes (the other node tools) needs a token with the admin scope; adding or removing them needs a person in Tramline.",
 			annotations: readOnly
 		},
 		() => run(() => client.nodes.getAll())
@@ -127,7 +127,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'move_services',
 		{
 			description:
-				"Move services from one node to another (see list_nodes). Without services, everything on the node moves. Services without data move with no downtime; those with a volume (databases) are stopped while their data is copied straight between the nodes over the mesh, then start on the target. Afterwards they're pinned to the target. Call it with dryRun first: it says, per service, what's involved and anything in the way (the target's room, GPUs, the mesh). Moving services is node admin: only an install admin signed in to Tramline can, so API tokens are refused; ask an install admin to use the node's Move services action instead.",
+				"Move services from one node to another (see list_nodes). Without services, everything on the node moves. Services without data move with no downtime; those with a volume (databases) are stopped while their data is copied straight between the nodes over the mesh, then start on the target. Afterwards they're pinned to the target. Call it with dryRun first: it says, per service, what's involved and anything in the way (the target's room, GPUs, the mesh). Nodes are the install's, so this needs a token with the admin scope, which only an install admin can create (Settings → API tokens); without one, the person can use the node's Move services action instead.",
 			inputSchema: {
 				nodeId: EntityId.describe('The node the services run on now'),
 				to: EntityId.describe('The node to move them to'),
@@ -147,7 +147,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'list_moves',
 		{
 			description:
-				'Services moving to or from a node, and those that moved lately: whether each is copying its data (with bytes so far), switching, done or failed (and why). Install admins only, like move_services.',
+				'Services moving to or from a node, and those that moved lately: whether each is copying its data (with bytes so far), switching, done or failed (and why). Like move_services, this needs a token with the admin scope, which only an install admin can create (Settings → API tokens).',
 			inputSchema: { nodeId: EntityId },
 			annotations: readOnly
 		},
@@ -158,7 +158,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'restart_node',
 		{
 			description:
-				"Restart the machine behind a node, through the cloud account that created it, as a reset button would: for a node that went offline because it ran out of memory or hung. Its services are down for a minute or two, then come back by themselves; list_nodes shows machineAction until it's back. Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can use Restart on the Nodes page instead.",
+				"Restart the machine behind a node, through the cloud account that created it, as a reset button would: for a node that went offline because it ran out of memory or hung. Its services are down for a minute or two, then come back by themselves; list_nodes shows machineAction until it's back. Nodes are the install's, so this needs a token with the admin scope, which only an install admin can create (Settings → API tokens); without one, the person can use Restart on the Nodes page instead.",
 			inputSchema: { nodeId: EntityId },
 			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
 		},
@@ -169,7 +169,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'resize_node',
 		{
 			description:
-				"Move the machine behind a node to another of its region's sizes (offer: the provider's size ID, e.g. e2-standard-4), through the cloud account that created it: for a node that keeps running out of memory, say. The machine is stopped while its size changes, so its services are down for a few minutes, and on Google Cloud or AWS it may come back with a new public IP. Spot, pool and GPU machines, and providers that can't resize, are refused: add a node of the size wanted instead. Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can use Change size on the Nodes page instead.",
+				"Move the machine behind a node to another of its region's sizes (offer: the provider's size ID, e.g. e2-standard-4), through the cloud account that created it: for a node that keeps running out of memory, say. The machine is stopped while its size changes, so its services are down for a few minutes, and on Google Cloud or AWS it may come back with a new public IP. Spot, pool and GPU machines, and providers that can't resize, are refused: add a node of the size wanted instead. Nodes are the install's, so this needs a token with the admin scope, which only an install admin can create (Settings → API tokens); without one, the person can use Change size on the Nodes page instead.",
 			inputSchema: { nodeId: EntityId, offer: z.string().min(1).max(128) },
 			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
 		},
@@ -180,7 +180,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'list_node_sizes',
 		{
 			description:
-				"The sizes the machine behind a node could move to with resize_node, priced, each with why not (refused) when it can't: its size now, then the region's others. Also whether its public IP may change and whether its disk grows for good. For nodes a cloud account created; install admins only, as resizing is.",
+				"The sizes the machine behind a node could move to with resize_node, priced, each with why not (refused) when it can't: its size now, then the region's others. Also whether its public IP may change and whether its disk grows for good. For nodes a cloud account created. Like resize_node, this needs a token with the admin scope, which only an install admin can create (Settings → API tokens).",
 			inputSchema: { nodeId: EntityId },
 			annotations: readOnly
 		},
@@ -191,7 +191,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'update_node',
 		{
 			description:
-				"Change how a node is used. cordoned: true stops new work landing on it (what runs there stays; drain_node moves it off). builds: 'only' makes it a build machine that builds images and runs nothing else, 'never' leaves building to other nodes, 'any' does both (a pool's nodes take their pool's setting). Nodes are the install's, so this needs an install admin signed in to Tramline: API tokens are refused, and the person can change these on the Nodes page instead.",
+				"Change how a node is used. cordoned: true stops new work landing on it (what runs there stays; drain_node moves it off). builds: 'only' makes it a build machine that builds images and runs nothing else, 'never' leaves building to other nodes, 'any' does both (a pool's nodes take their pool's setting). Nodes are the install's, so this needs a token with the admin scope, which only an install admin can create (Settings → API tokens); without one, the person can change these on the Nodes page instead.",
 			inputSchema: {
 				nodeId: EntityId,
 				cordoned: z.boolean().optional(),
@@ -206,7 +206,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'drain_node',
 		{
 			description:
-				"Empty a node, say before removing it or working on its machine: it's cordoned, and its services without data are redeployed on other nodes with no downtime. Services with data (a volume) or pinned to it stay, unless moveTo names a node for them: then they move there as with move_services, down while their data is copied. Says what moved and what stayed. Ask the user first. Needs an install admin signed in to Tramline: API tokens are refused.",
+				"Empty a node, say before removing it or working on its machine: it's cordoned, and its services without data are redeployed on other nodes with no downtime. Services with data (a volume) or pinned to it stay, unless moveTo names a node for them: then they move there as with move_services, down while their data is copied. Says what moved and what stayed. Ask the user first. Nodes are the install's, so this needs a token with the admin scope, which only an install admin can create (Settings → API tokens); without one, the person can use Drain on the Nodes page instead.",
 			inputSchema: {
 				nodeId: EntityId,
 				moveTo: EntityId.optional().describe('A node for the services with data or pinned here')

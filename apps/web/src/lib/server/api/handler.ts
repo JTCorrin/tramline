@@ -15,7 +15,9 @@ export const secrets = createSecrets(TRAMLINE_SECRET_KEY);
 export interface EndpointOptions {
 	/**
 	 * What an API token needs: `read` for GETs and `write` for other methods
-	 * unless set. `deploy` marks endpoints that apply changes.
+	 * unless set. `deploy` marks endpoints that apply changes, `admin` those
+	 * that work on the install's machines: only on those does a token act as
+	 * an install admin (and then only while its creator is one).
 	 */
 	scope?: TokenScope;
 	/** Only a signed-in person may call it, never a token (e.g. creating tokens). */
@@ -70,6 +72,7 @@ function authorize(ctx: Ctx, event: RequestEvent, options: EndpointOptions) {
 	if (!allows(ctx.token.scopes, scope)) {
 		throw new AppError('forbidden', `This token needs the ${scope} scope`);
 	}
+	if (scope === 'admin') ctx.token.installAdmin = true;
 }
 
 /** e.g. `POST environments/[id]/deploy`, with the route's parameters. */

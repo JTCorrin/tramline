@@ -7,8 +7,10 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
-	import { TOKEN_SCOPES, type OidcTrust, type TokenScope } from '@tramline/contracts';
+	import { OIDC_TRUST_SCOPES, type OidcTrust } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
+
+	type TrustScope = (typeof OIDC_TRUST_SCOPES)[number];
 
 	let { rules: initial, audience }: { rules: OidcTrust[]; audience: string | null } = $props();
 
@@ -16,7 +18,7 @@
 	let repository = $state('');
 	let refPattern = $state('refs/heads/main');
 	let environment = $state('');
-	let scopes = $state<Record<TokenScope, boolean>>({ read: false, write: false, deploy: true });
+	let scopes = $state<Record<TrustScope, boolean>>({ read: false, write: false, deploy: true });
 
 	const example = $derived(`permissions:
   id-token: write
@@ -38,7 +40,7 @@ steps:
 				repository,
 				refPattern: refPattern.trim() || null,
 				environment: environment.trim() || null,
-				scopes: TOKEN_SCOPES.filter((s) => scopes[s])
+				scopes: OIDC_TRUST_SCOPES.filter((s) => scopes[s])
 			});
 			rules = [rule, ...rules];
 			repository = '';
@@ -89,7 +91,7 @@ steps:
 				</Field.Field>
 			</div>
 			<div class="flex flex-wrap gap-4">
-				{#each TOKEN_SCOPES as scope (scope)}
+				{#each OIDC_TRUST_SCOPES as scope (scope)}
 					<label class="flex items-center gap-2 text-sm">
 						<Switch bind:checked={scopes[scope]} aria-label="Trust scope {scope}" />
 						<span class="font-mono">{scope}</span>

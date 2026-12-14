@@ -6,10 +6,24 @@ import { z } from 'zod';
  * deploys, redeploys, restores, runs, and deleting services, environments,
  * projects, domains and backups (and implies read). A token without `deploy`
  * can stage and discard staged changes, but changes nothing that is running.
+ *
+ * `admin` works on the install's machines, as its creator: changing, draining,
+ * restarting and resizing nodes and moving services between them. Only
+ * install admins can grant it, it lasts at most `ADMIN_TOKEN_MAX_DAYS`, and it
+ * stops working once its creator is no longer an install admin. It opens
+ * nothing else: adding and removing nodes, and the install's other settings,
+ * still need a person signed in.
  */
-export const TOKEN_SCOPES = ['read', 'write', 'deploy'] as const;
+export const TOKEN_SCOPES = ['read', 'write', 'deploy', 'admin'] as const;
 export const TokenScope = z.enum(TOKEN_SCOPES);
 export type TokenScope = z.infer<typeof TokenScope>;
+
+/** The longest an admin token can last, in days. */
+export const ADMIN_TOKEN_MAX_DAYS = 90;
+
+/** What a GitHub Actions workflow can be trusted with: never the install's machines. */
+export const OIDC_TRUST_SCOPES = ['read', 'write', 'deploy'] as const;
+export const OidcTrustScope = z.enum(OIDC_TRUST_SCOPES);
 
 export const ApiToken = z.object({
 	id: z.string(),
@@ -33,7 +47,16 @@ export const CreateApiToken = z
 		/** Days until it expires; null never expires. */
 		expiresInDays: z.number().int().min(1).max(365).nullable()
 	})
-	.strict();
+	.strict()
+	.refine(
+		(t) =>
+			!t.scopes.includes('admin') ||
+			(t.expiresInDays !== null && t.expiresInDays <= ADMIN_TOKEN_MAX_DAYS),
+		{
+			path: ['expiresInDays'],
+			message: `A token with the admin scope must expire within ${ADMIN_TOKEN_MAX_DAYS} days`
+		}
+	);
 
 export type CreateApiToken = z.infer<typeof CreateApiToken>;
 
@@ -95,7 +118,10 @@ export const CreateOidcTrust = z
 			.regex(/^refs\/(heads|tags|pull)\/\S+$/, 'Use a full ref, like refs/heads/main')
 			.nullable(),
 		environment: z.string().trim().min(1).max(255).nullable(),
-		scopes: z.array(TokenScope).min(1, 'Choose at least one scope').max(TOKEN_SCOPES.length)
+		scopes: z
+			.array(OidcTrustScope)
+			.min(1, 'Choose at least one scope')
+			.max(OIDC_TRUST_SCOPES.length)
 	})
 	.strict();
 

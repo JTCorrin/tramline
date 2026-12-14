@@ -14,5 +14,14 @@ export interface Ctx {
 	userId: string;
 	organizationId: string;
 	/** Set when the caller authenticated with an API token rather than a session. */
-	token?: { id: string; name: string; scopes: TokenScope[] };
+	token?: {
+		id: string;
+		name: string;
+		scopes: TokenScope[];
+		/**
+		 * Set by the API layer on endpoints that ask for the `admin` scope, when
+		 * the token has it: only there does it act as an install admin.
+		 */
+		installAdmin?: boolean;
+	};
 }

@@ -1,7 +1,7 @@
 import { db } from '#lib/server/db/index.js';
-import { apiToken, auditEvent, member } from '#lib/server/db/schema/index.js';
+import { apiToken, auditEvent, installAdmin, member } from '#lib/server/db/schema/index.js';
 import * as tokens from '#lib/server/domain/tokens.js';
-import { seedCtx } from '#lib/server/testing.js';
+import { grantInstallAdmin, seedCtx } from '#lib/server/testing.js';
 import type { RequestEvent } from '@sveltejs/kit';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +15,17 @@ import * as projectRoute from './projects/[id]/+server';
 import * as changesRoute from './environments/[id]/changes/+server';
 import * as tokenRoute from './tokens/[id]/+server';
 import * as tokensRoute from './tokens/+server';
+import * as nodesRoute from './nodes/+server';
+import * as nodeRoute from './nodes/[id]/+server';
+import * as diskRoute from './nodes/[id]/disk/+server';
+import * as drainRoute from './nodes/[id]/drain/+server';
+import * as moveRoute from './nodes/[id]/move/+server';
+import * as movesRoute from './nodes/[id]/moves/+server';
+import * as provisionRoute from './nodes/provision/+server';
+import * as resizeRoute from './nodes/[id]/resize/+server';
+import * as restartRoute from './nodes/[id]/restart/+server';
+import * as sizesRoute from './nodes/[id]/sizes/+server';
+import * as updatesRoute from './updates/+server';
 
 /** Calls a handler with a session (a user id) or a bearer token. */
 async function call(
@@ -223,6 +234,126 @@ describe('API tokens', () => {
 				body: { error: { message: 'This token needs the deploy scope' } }
 			});
 		}
+	});
+
+	describe('with the admin scope', () => {
+		/** Every node operation a token can do, against a node that doesn't exist. */
+		const nodeOperations = [
+			[nodeRoute.PATCH, 'PATCH', '', { cordoned: true }],
+			[drainRoute.POST, 'POST', '/drain', {}],
+			[restartRoute.POST, 'POST', '/restart', undefined],
+			[resizeRoute.POST, 'POST', '/resize', { offer: 'e2-standard-4' }],
+			[sizesRoute.GET, 'GET', '/sizes', undefined],
+			[diskRoute.POST, 'POST', '/disk', { sizeGb: 100 }],
+			[moveRoute.POST, 'POST', '/move', { to: 'node_y', dryRun: true }],
+			[movesRoute.GET, 'GET', '/moves', undefined]
+		] as const;
+		const operate = (bearer: string) =>
+			Promise.all(
+				nodeOperations.map(([handler, method, suffix, body]) =>
+					call(handler, {
+						path: `/nodes/node_x${suffix}`,
+						method,
+						body,
+						params: { id: 'node_x' },
+						bearer
+					})
+				)
+			);
+		const adminSession = () => {
+			const { ctx, session } = setup();
+			grantInstallAdmin(ctx);
+			return { ctx, session };
+		};
+
+		it("work on the install's nodes, and only tokens with it can", async () => {
+			const { session } = adminSession();
+			const admin = await createToken(session, ['admin'], 30);
+			// past every permission check, to the node not existing
+			for (const res of await operate(admin.token)) {
+				expect(res).toMatchObject({ status: 404, body: { error: { code: 'not_found' } } });
+			}
+			const all = await createToken(session, ['read', 'write', 'deploy']);
+			for (const res of await operate(all.token)) {
+				expect(res).toMatchObject({
+					status: 403,
+					body: { error: { message: 'This token needs the admin scope' } }
+				});
+			}
+		});
+
+		it('can only be created by install admins, and expire within 90 days', async () => {
+			const { session } = setup();
+			const create = (expiresInDays: number | null) =>
+				call(tokensRoute.POST, {
+					path: '/tokens',
+					method: 'POST',
+					session,
+					body: { name: 'agent', scopes: ['admin'], expiresInDays }
+				});
+			expect(await create(30)).toMatchObject({
+				status: 403,
+				body: { error: { message: "Only this install's admins can create admin tokens" } }
+			});
+			const { session: admin } = adminSession();
+			for (const days of [null, 365]) {
+				expect(
+					await call(tokensRoute.POST, {
+						path: '/tokens',
+						method: 'POST',
+						session: admin,
+						body: { name: 'agent', scopes: ['admin'], expiresInDays: days }
+					})
+				).toMatchObject({ status: 422 });
+			}
+		});
+
+		it('stop working once their creator is no longer an install admin', async () => {
+			const { ctx, session } = adminSession();
+			const admin = await createToken(session, ['admin'], 30);
+			db.delete(installAdmin).where(eq(installAdmin.userId, ctx.userId)).run();
+			const [update] = await operate(admin.token);
+			expect(update).toMatchObject({
+				status: 403,
+				body: { error: { message: "Only this install's admins can change nodes" } }
+			});
+		});
+
+		it("open nothing else of the install's", async () => {
+			const { session } = adminSession();
+			const admin = await createToken(session, ['read', 'write', 'deploy', 'admin'], 30);
+			const forbidden = (message: string) => ({ status: 403, body: { error: { message } } });
+			// updating Tramline itself asks for an install admin, but not for the admin scope
+			expect(await call(updatesRoute.GET, { path: '/updates', bearer: admin.token })).toMatchObject(
+				forbidden("Only this install's admins can see updates")
+			);
+			// adding and removing machines still needs a person
+			const person = forbidden('API tokens cannot do this; sign in to Tramline instead');
+			expect(
+				await call(nodesRoute.POST, {
+					path: '/nodes',
+					method: 'POST',
+					body: {},
+					bearer: admin.token
+				})
+			).toMatchObject(person);
+			expect(
+				await call(provisionRoute.POST, {
+					path: '/nodes/provision',
+					method: 'POST',
+					body: {},
+					bearer: admin.token
+				})
+			).toMatchObject(person);
+			expect(
+				await call(nodeRoute.DELETE, {
+					path: '/nodes/node_x',
+					method: 'DELETE',
+					params: { id: 'node_x' },
+					bearer: admin.token
+				})
+			).toMatchObject(person);
+		});
 	});
 
 	it('cannot manage tokens or organization settings', async () => {
