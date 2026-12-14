@@ -25,5 +25,5 @@ export const POST = endpoint(
 			? moves.drainTo(ctx, params.id!, input.data.moveTo)
 			: nodes.drain(ctx, params.id!);
 	},
-	{ session: true }
+	{ scope: 'admin' }
 );

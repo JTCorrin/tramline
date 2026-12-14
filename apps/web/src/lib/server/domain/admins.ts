@@ -41,8 +41,9 @@ export function ensureSetupToken(db: DbOrTx, dataDir: string) {
 }
 
 export function isInstallAdmin(ctx: Ctx) {
-	// API tokens act inside one organization; the install's machines are out of their reach
-	if (ctx.token) return false;
+	// API tokens act inside one organization; the install's machines are out of their reach,
+	// except for an admin token on an endpoint that asks for it (see EndpointOptions.scope)
+	if (ctx.token && !ctx.token.installAdmin) return false;
 	return !!ctx.db
 		.select({ userId: installAdmin.userId })
 		.from(installAdmin)

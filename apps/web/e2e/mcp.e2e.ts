@@ -3,12 +3,12 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Page } from '@playwright/test';
 import path from 'node:path';
-import { createProject, expect, signUp, test } from './helpers';
+import { becomeInstallAdmin, createProject, expect, signUp, test } from './helpers';
 
 const BASE = 'http://localhost:4173';
 
 /** Creates an API token in Settings, as a person would, and returns its secret. */
-async function createToken(page: Page, name: string, scopes: ('write' | 'deploy')[]) {
+async function createToken(page: Page, name: string, scopes: ('write' | 'deploy' | 'admin')[]) {
 	await page.goto('/settings');
 	const card = page.getByTestId('api-tokens');
 	await card.getByLabel('Name').fill(name);
@@ -172,6 +172,40 @@ test('an agent adds a self-hosted bucket over MCP and reads where it is', async 
 	});
 	expect(vars.bucket).toContain(`\${{${bucket.name}.S3_BUCKET}}`);
 	await mcp.close();
+});
+
+test("an install admin's admin token lets an agent work on nodes", async ({ page }) => {
+	await becomeInstallAdmin(page);
+	await page.goto('/settings');
+	const card = page.getByTestId('api-tokens');
+	await card.getByRole('switch', { name: 'Scope admin' }).click();
+	// admin tokens are short-lived: nothing past 90 days is offered
+	await card.getByRole('combobox', { name: 'Expires' }).click();
+	await expect(page.getByRole('option')).toHaveText(['30 days', '90 days']);
+	await page.keyboard.press('Escape');
+	await card.getByRole('switch', { name: 'Scope admin' }).click();
+	const token = await createToken(page, `nodes ${Date.now()}`, ['admin']);
+
+	const mcp = await overHttp(token);
+	const nodes = await tool<{ id: string; name: string; cordoned: boolean }[]>(mcp, 'list_nodes');
+	// the install is shared with other tests: change nothing
+	const node = nodes.find((n) => !n.cordoned)!;
+	expect(await tool<unknown[]>(mcp, 'list_moves', { nodeId: node.id })).toEqual(expect.any(Array));
+	expect(
+		await tool<{ id: string; cordoned: boolean }>(mcp, 'update_node', {
+			nodeId: node.id,
+			cordoned: false
+		})
+	).toMatchObject({ id: node.id, cordoned: false });
+	await mcp.close();
+});
+
+test('only install admins are offered the admin scope', async ({ page }) => {
+	await signUp(page);
+	await page.goto('/settings');
+	const card = page.getByTestId('api-tokens');
+	await expect(card.getByRole('switch', { name: 'Scope deploy' })).toBeVisible();
+	await expect(card.getByRole('switch', { name: 'Scope admin' })).toHaveCount(0);
 });
 
 test('/mcp needs an API token', async ({ request }) => {

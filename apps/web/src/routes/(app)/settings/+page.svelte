@@ -164,7 +164,7 @@
 		<Invites invites={data.invites} />
 	{/if}
 
-	<ApiTokens tokens={data.tokens} />
+	<ApiTokens tokens={data.tokens} installAdmin={data.installAdmin} />
 
 	{#if data.trust}
 		<GithubActions rules={data.trust} audience={data.oidcAudience} />

@@ -491,7 +491,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 
 - OAuth for `/mcp`, so agents can sign in without pasting a token.
 - Requiring 2FA for an organization.
-- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8. `list_nodes`, `restart_node` and `resize_node` are there; the last two need an install admin, so tokens can't use them until node admin has a scope of its own.
+- Tools for nodes and prices (`list_nodes`, `add_node`, `compare_prices`) arrive with Phases 6 to 8. `list_nodes` is there, and so are the node actions (`restart_node`, `resize_node`, `list_node_sizes`, `update_node`, `drain_node`, `move_services`, `list_moves`), with a token that has the `admin` scope (below). `add_node` still needs a person signed in.
 - A one-off command in a service's container (`run_command`), for migrations and checks without a deploy. It needs its own design: an exec relayed through the agent, a scope of its own, and output that may hold secrets.
 
 ### Phase 6: Multi-node + adapter SDK + Proxmox adapter
@@ -501,7 +501,7 @@ Phase 6 is split in three: nodes and scheduling (6a), the mesh (6b), then adapte
 **6a: nodes ✅** (verified on Docker with a second, Docker-in-Docker node; e2e in CI)
 
 - **Enrollment:** an install admin creates a one-time **join token** under Nodes → Add node, optionally starting the node cordoned. The command it shows (`curl … /install.sh | sudo sh -s -- --url … --token …`) checks Docker and runs the agent as a container. The agent trades the join token for its own node token, saved with mode 600. Join tokens are stored as hashes, expire after an hour and work once.
-- **The agent container** has no capabilities, no privilege escalation, a read-only filesystem and a PID limit. It still holds the Docker socket, so it is as powerful as root on the node, which is why nodes are managed only by install admins and never by API tokens. (Admins became an explicit grant in the hardening pass below.) The image is built for amd64 and arm64 and published to GHCR with signed build provenance.
+- **The agent container** has no capabilities, no privilege escalation, a read-only filesystem and a PID limit. It still holds the Docker socket, so it is as powerful as root on the node, which is why nodes are managed only by install admins. (Admins became an explicit grant in the hardening pass below.) Later, the `admin` token scope let an install admin hand node actions to an agent: changing, draining, restarting and resizing nodes and moving services. None of these run a command on the machine. Only install admins can grant it, it lasts at most 90 days, it works only while its creator is still an install admin, and only on endpoints that ask for it. Adding and removing nodes still needs a person signed in. The image is built for amd64 and arm64 and published to GHCR with signed build provenance.
 - **Scheduling:**
   - **Hard rules:** a service with a volume runs where its data is; a service pinned to a node (Settings → Run on) runs only there; cordoned nodes take nothing else; a memory limit needs that much room (CPU and memory requests since 7a).
   - **Preferences:** the node that built the image (anywhere else rebuilds the same commit), then the node already running the environment (its services share one Docker network until the mesh lands), then the least loaded node.

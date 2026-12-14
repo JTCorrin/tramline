@@ -9,21 +9,33 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { reportError } from '#lib/forms.js';
 	import { timeAgo } from '#lib/format.js';
-	import { TOKEN_SCOPES, type ApiToken, type TokenScope } from '@tramline/contracts';
+	import {
+		ADMIN_TOKEN_MAX_DAYS,
+		TOKEN_SCOPES,
+		type ApiToken,
+		type TokenScope
+	} from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
 
-	let { tokens: initial }: { tokens: ApiToken[] } = $props();
+	let { tokens: initial, installAdmin = false }: { tokens: ApiToken[]; installAdmin?: boolean } =
+		$props();
 
 	let tokens = $derived(initial);
 	let name = $state('');
-	let scopes = $state<Record<TokenScope, boolean>>({ read: true, write: false, deploy: false });
+	let scopes = $state<Record<TokenScope, boolean>>({
+		read: true,
+		write: false,
+		deploy: false,
+		admin: false
+	});
 	let expiry = $state('90');
 	let created = $state<string | null>(null);
 
 	const SCOPE_HELP: Record<TokenScope, string> = {
 		read: 'See projects, services, deployments and logs',
 		write: 'Stage changes: services, config and variables',
-		deploy: 'Apply changes and delete: deploy, redeploy, restore, run and delete'
+		deploy: 'Apply changes and delete: deploy, redeploy, restore, run and delete',
+		admin: `Change, drain, restart and resize this install's nodes and move services between them, as you. Lasts at most ${ADMIN_TOKEN_MAX_DAYS} days`
 	};
 	const EXPIRY: Record<string, string> = {
 		'30': '30 days',
@@ -31,6 +43,19 @@
 		'365': '1 year',
 		never: 'Never'
 	};
+	// only install admins can grant it
+	const shownScopes = $derived(TOKEN_SCOPES.filter((s) => s !== 'admin' || installAdmin));
+	const expiries = $derived(
+		Object.entries(EXPIRY).filter(
+			([value]) => !scopes.admin || (value !== 'never' && Number(value) <= ADMIN_TOKEN_MAX_DAYS)
+		)
+	);
+
+	function setScope(scope: TokenScope, on: boolean) {
+		scopes[scope] = on;
+		// admin tokens are short-lived
+		if (scope === 'admin' && on && !expiries.some(([value]) => value === expiry)) expiry = '30';
+	}
 
 	async function create(event: SubmitEvent) {
 		event.preventDefault();
@@ -90,7 +115,7 @@
 					<Select.Root type="single" bind:value={expiry}>
 						<Select.Trigger class="w-full" aria-label="Expires">{EXPIRY[expiry]}</Select.Trigger>
 						<Select.Content>
-							{#each Object.entries(EXPIRY) as [value, label] (value)}
+							{#each expiries as [value, label] (value)}
 								<Select.Item {value}>{label}</Select.Item>
 							{/each}
 						</Select.Content>
@@ -98,9 +123,12 @@
 				</Field.Field>
 			</div>
 			<div class="space-y-2">
-				{#each TOKEN_SCOPES as scope (scope)}
+				{#each shownScopes as scope (scope)}
 					<label class="flex items-center gap-3 text-sm">
-						<Switch bind:checked={scopes[scope]} aria-label="Scope {scope}" />
+						<Switch
+							bind:checked={() => scopes[scope], (on) => setScope(scope, on)}
+							aria-label="Scope {scope}"
+						/>
 						<span class="font-mono">{scope}</span>
 						<span class="text-xs text-muted-foreground">{SCOPE_HELP[scope]}</span>
 					</label>

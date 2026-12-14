@@ -13,6 +13,7 @@ import type { DbOrTx } from '../db/client';
 import { apiToken, auditEvent, member, user } from '../db/schema';
 import { newId } from '../ids';
 import { isManager } from './access';
+import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 
 type Row = typeof apiToken.$inferSelect;
@@ -25,7 +26,7 @@ export const AUDIT_RETENTION_MS = 90 * 24 * 3600_000;
 
 export { hashToken };
 
-/** Whether a token's scopes allow `scope`; write and deploy each include read. */
+/** Whether a token's scopes allow `scope`; write, deploy and admin each include read. */
 export function allows(scopes: TokenScope[], scope: TokenScope) {
 	return scopes.includes(scope) || (scope === 'read' && scopes.length > 0);
 }
@@ -45,6 +46,7 @@ function dto(row: Row, creator: { id: string; name: string }): ApiToken {
 
 /** Creates a token for the caller. The secret is returned now and never again. */
 export function create(ctx: Ctx, input: CreateApiToken, now = new Date()): CreatedApiToken {
+	if (input.scopes.includes('admin')) requireInstallAdmin(ctx, 'create admin tokens');
 	const token = `${TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
 	const row = ctx.db
 		.insert(apiToken)

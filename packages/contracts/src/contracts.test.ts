@@ -473,8 +473,29 @@ describe('contract hardening', () => {
 		expect(
 			CreateApiToken.safeParse({
 				name: 'ci',
-				scopes: ['read', 'write', 'deploy', 'read'],
+				scopes: ['read', 'write', 'deploy', 'admin', 'read'],
 				expiresInDays: 30
+			}).success
+		).toBe(false);
+		// admin tokens are short-lived, and never trusted to a workflow
+		const admin = (expiresInDays: number | null) =>
+			CreateApiToken.safeParse({ name: 'agent', scopes: ['admin'], expiresInDays }).success;
+		expect([admin(30), admin(90), admin(91), admin(365), admin(null)]).toEqual([
+			true,
+			true,
+			false,
+			false,
+			false
+		]);
+		expect(
+			CreateApiToken.safeParse({ name: 'agent', scopes: ['deploy'], expiresInDays: null }).success
+		).toBe(true);
+		expect(
+			CreateOidcTrust.safeParse({
+				repository: 'acme/app',
+				refPattern: null,
+				environment: null,
+				scopes: ['deploy', 'admin']
 			}).success
 		).toBe(false);
 		expect(
