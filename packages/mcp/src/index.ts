@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { ApiError, type TramlineClient } from '@tramline/client';
 import {
+	BACKUP_SCHEDULES,
 	BUCKET_KEY_VARIABLES,
 	BUCKET_OBJECT_MAX_BYTES,
 	BUCKET_VARIABLES,
@@ -577,6 +578,126 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 			run(async () => {
 				await client.services.deleteObjects(serviceId, { environmentId, keys });
 				return { deleted: keys.length };
+			})
+	);
+
+	server.registerTool(
+		'list_backups',
+		{
+			description:
+				"A service's volumes in an environment and their backups, newest first: each volume's schedule (off, daily, weekly), how many scheduled backups it keeps, what a backup holds (a native postgres, mysql or mongo dump, or an archive of the volume), and a warning when backups would be lost with the node. Each backup has its status, size, any error, its latest restore drill (verify_backup) and latest restore. Services without a volume have none.",
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				limit: z
+					.number()
+					.int()
+					.min(1)
+					.max(100)
+					.optional()
+					.describe('Backups per volume, newest first (default 10)')
+			},
+			annotations: readOnly
+		},
+		({ serviceId, environmentId, limit }) =>
+			run(async () => {
+				const volumes = await client.backups.volumes({ serviceId, environmentId });
+				return Promise.all(
+					volumes.map(async (volume) => {
+						const backups = await client.backups.getAll({ volumeId: volume.id });
+						return {
+							...volume,
+							backups: backups.slice(0, limit ?? 10),
+							totalBackups: backups.length
+						};
+					})
+				);
+			})
+	);
+
+	server.registerTool(
+		'back_up_now',
+		{
+			description:
+				"Back up a volume now (volumeId from list_backups), to the organization's backup storage. It runs on the node holding the volume, with no downtime; call list_backups to see it finish. Refused when backup storage isn't set up (a person does that in Settings), the service hasn't been deployed, or a backup or restore of the volume is already running.",
+			inputSchema: { volumeId: EntityId },
+			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true }
+		},
+		({ volumeId }) => run(() => client.backups.create(volumeId))
+	);
+
+	server.registerTool(
+		'verify_backup',
+		{
+			description:
+				"Run a restore drill on a finished backup, without touching the service: it must decrypt and decompress completely, and a Postgres dump is loaded into a throwaway database whose databases and tables are counted. list_backups shows the drill's result on the backup. Use it to check a backup before restoring it.",
+			inputSchema: { backupId: EntityId },
+			annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true }
+		},
+		({ backupId }) => run(() => client.backups.verify(backupId))
+	);
+
+	server.registerTool(
+		'set_backup_schedule',
+		{
+			description:
+				'Change how a volume (volumeId from list_backups) is backed up: schedule off, daily or weekly, and retention, how many scheduled backups to keep (older ones are deleted from storage). Applies at once, without a deploy.',
+			inputSchema: {
+				volumeId: EntityId,
+				schedule: z.enum(BACKUP_SCHEDULES).optional(),
+				retention: z.number().int().min(1).max(90).optional()
+			},
+			annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
+		},
+		({ volumeId, schedule, retention }) =>
+			run(async () => {
+				if (schedule === undefined && retention === undefined) {
+					throw new Error('Give a schedule, a retention, or both');
+				}
+				return client.backups.updateVolume(volumeId, {
+					...(schedule !== undefined ? { backupSchedule: schedule } : {}),
+					...(retention !== undefined ? { backupRetention: retention } : {})
+				});
+			})
+	);
+
+	server.registerTool(
+		'restore_backup',
+		{
+			description:
+				"Restore a backup (from list_backups) into its service's volume, replacing the data there; what's been written since the backup is lost, and it can't be undone. A database dump loads into the running database (connected apps are cut off while it does); any other volume is replaced while the service's containers are held stopped, then they start again. Ask the user first, naming the service and the backup's time, then set confirm to the service's name. Consider back_up_now first, so today's data can be got back, and verify_backup to check the backup. list_backups shows how the restore went. Needs a token with the deploy scope.",
+			inputSchema: {
+				serviceId: EntityId,
+				environmentId: EntityId,
+				backupId: EntityId,
+				confirm: z
+					.string()
+					.max(48)
+					.describe("The service's name, once the user has agreed to replace its data")
+			},
+			annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: true }
+		},
+		({ serviceId, environmentId, backupId, confirm }) =>
+			run(async () => {
+				const service = await client.services.get(serviceId);
+				if (confirm !== service.name) {
+					throw new Error(
+						`Restoring replaces ${service.name}'s data. Once the user has agreed, set confirm to its name.`
+					);
+				}
+				// the backup must be this service's in this environment, so confirm names what's replaced
+				const volumes = await client.backups.volumes({ serviceId, environmentId });
+				const owned = await Promise.all(
+					volumes.map(async (volume) =>
+						(await client.backups.getAll({ volumeId: volume.id })).some((b) => b.id === backupId)
+					)
+				);
+				if (!owned.includes(true)) {
+					throw new Error(
+						`That backup isn't one of ${service.name}'s in this environment; list_backups shows them`
+					);
+				}
+				return client.backups.restore(backupId);
 			})
 	);
 

@@ -456,7 +456,9 @@ Database templates with generated credentials and connection variables, `${{Serv
       - `redeploy`: restarts a service's latest deployment, or rolls back to an older one.
       - `delete_service`: immediate, in every environment.
       - Templates and nodes, with their phases.
-    - **Destructive:** `deploy`, `discard_changes`, `redeploy`, `delete_service` and `remove_domain` carry `destructiveHint`; reads carry `readOnlyHint`.
+      - Backups: `list_backups` (a service's volumes, their schedules and backups), `back_up_now`, `verify_backup` (a restore drill), `set_backup_schedule`, and `restore_backup`. To restore, the agent must name the service in `confirm`, and the backup must be that service's in that environment.
+    - **Destructive:** `deploy`, `discard_changes`, `redeploy`, `delete_service`, `remove_domain` and `restore_backup` carry `destructiveHint`; reads carry `readOnlyHint`.
+    - **Against the real API:** `apps/web/src/routes/mcp/tools.spec.ts` runs every tool in-process against the `/api/v1` route handlers with real tokens. It fails when a tool can't reach the API, when a token that should be able to use it is refused, or when a new tool has no case. It also pins which tools need `deploy` and which need `admin`.
     - **GET `/mcp`:** answers 405, since the server is stateless and pushes nothing. An empty event stream made clients reconnect and give up.
     - API errors (e.g. a missing scope) come back as tool errors the model can act on.
   - **Resources:** `tramline://environment/{id}/canvas` and `tramline://deployment/{id}/logs`.

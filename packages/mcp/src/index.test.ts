@@ -103,6 +103,7 @@ describe('Tramline MCP server', () => {
 		expect(Object.keys(byName).sort()).toEqual([
 			'add_domain',
 			'add_template',
+			'back_up_now',
 			'create_environment',
 			'create_service',
 			'delete_bucket_objects',
@@ -116,6 +117,7 @@ describe('Tramline MCP server', () => {
 			'get_deployment_logs',
 			'get_service_config',
 			'get_staged_changes',
+			'list_backups',
 			'list_bucket_objects',
 			'list_deployments',
 			'list_domains',
@@ -131,11 +133,14 @@ describe('Tramline MCP server', () => {
 			'remove_domain',
 			'resize_node',
 			'restart_node',
+			'restore_backup',
 			'save_environment_as_template',
+			'set_backup_schedule',
 			'set_variables',
 			'update_node',
 			'update_service_config',
 			'upload_bucket_object',
+			'verify_backup',
 			'verify_domain'
 		]);
 		for (const name of [
@@ -146,7 +151,8 @@ describe('Tramline MCP server', () => {
 			'resize_node',
 			'drain_node',
 			'upload_bucket_object',
-			'delete_bucket_objects'
+			'delete_bucket_objects',
+			'restore_backup'
 		]) {
 			expect(byName[name]!.annotations).toMatchObject({ destructiveHint: true });
 		}
@@ -155,7 +161,8 @@ describe('Tramline MCP server', () => {
 			'list_variables',
 			'list_domains',
 			'list_node_sizes',
-			'list_bucket_objects'
+			'list_bucket_objects',
+			'list_backups'
 		]) {
 			expect(byName[name]!.annotations).toMatchObject({ readOnlyHint: true });
 		}
@@ -221,6 +228,22 @@ describe('Tramline MCP server', () => {
 			'DELETE',
 			'/services/svc_1/bucket/objects',
 			{ environmentId: 'env_1', keys: ['a.txt', 'img/b.png'] }
+		],
+		['back_up_now', { volumeId: 'vol_1' }, 'POST', '/backups', { volumeId: 'vol_1' }],
+		['verify_backup', { backupId: 'backup_1' }, 'POST', '/backups/backup_1/verify', {}],
+		[
+			'set_backup_schedule',
+			{ volumeId: 'vol_1', schedule: 'daily', retention: 14 },
+			'PATCH',
+			'/volumes/vol_1',
+			{ backupSchedule: 'daily', backupRetention: 14 }
+		],
+		[
+			'set_backup_schedule',
+			{ volumeId: 'vol_1', retention: 3 },
+			'PATCH',
+			'/volumes/vol_1',
+			{ backupRetention: 3 }
 		],
 		['list_templates', {}, 'GET', '/templates', undefined],
 		[
@@ -447,6 +470,83 @@ describe('Tramline MCP server', () => {
 			keys: ['a', 'b']
 		});
 		expect(JSON.parse(result.text)).toEqual({ deleted: 2 });
+	});
+
+	it('lists backups per volume, newest first, up to the limit', async () => {
+		const backup = (id: string) => ({ id, volumeId: 'vol_1', status: 'succeeded' });
+		const { call } = await connect({
+			'GET /volumes?serviceId=svc_1&environmentId=env_1': [
+				{ id: 'vol_1', serviceId: 'svc_1', backupSchedule: 'daily' }
+			],
+			'GET /backups?volumeId=vol_1': [backup('backup_3'), backup('backup_2'), backup('backup_1')]
+		});
+		const result = await call('list_backups', {
+			serviceId: 'svc_1',
+			environmentId: 'env_1',
+			limit: 2
+		});
+		expect(JSON.parse(result.text)).toEqual([
+			{
+				id: 'vol_1',
+				serviceId: 'svc_1',
+				backupSchedule: 'daily',
+				backups: [backup('backup_3'), backup('backup_2')],
+				totalBackups: 3
+			}
+		]);
+	});
+
+	it('wants a schedule or a retention', async () => {
+		const { call, seen } = await connect();
+		expect(await call('set_backup_schedule', { volumeId: 'vol_1' })).toMatchObject({
+			isError: true,
+			text: 'Give a schedule, a retention, or both'
+		});
+		expect(seen).toEqual([]);
+	});
+
+	describe('restore_backup', () => {
+		const answers = {
+			'GET /services/svc_1': { id: 'svc_1', name: 'Postgres' },
+			'GET /volumes?serviceId=svc_1&environmentId=env_1': [{ id: 'vol_1' }],
+			'GET /backups?volumeId=vol_1': [{ id: 'backup_1', volumeId: 'vol_1' }],
+			'POST /backups/backup_1/restore': { id: 'backup_1', restore: { status: 'pending' } }
+		};
+		const args = { serviceId: 'svc_1', environmentId: 'env_1', backupId: 'backup_1' };
+		const restores = (seen: Seen[]) => seen.filter((r) => r.path.endsWith('/restore'));
+
+		it("restores once confirm is the service's name", async () => {
+			const { call, seen } = await connect(answers);
+			const result = await call('restore_backup', { ...args, confirm: 'Postgres' });
+			expect(result.isError).toBeFalsy();
+			expect(JSON.parse(result.text)).toMatchObject({ restore: { status: 'pending' } });
+			expect(restores(seen)).toEqual([
+				{ method: 'POST', path: '/backups/backup_1/restore', body: {}, auth: 'Bearer tl_test' }
+			]);
+		});
+
+		it('refuses another name', async () => {
+			const { call, seen } = await connect(answers);
+			expect(await call('restore_backup', { ...args, confirm: 'postgres' })).toMatchObject({
+				isError: true,
+				text: "Restoring replaces Postgres's data. Once the user has agreed, set confirm to its name."
+			});
+			expect(restores(seen)).toEqual([]);
+		});
+
+		it("refuses a backup that isn't the service's in that environment", async () => {
+			const { call, seen } = await connect(answers);
+			const result = await call('restore_backup', {
+				...args,
+				backupId: 'backup_other',
+				confirm: 'Postgres'
+			});
+			expect(result).toMatchObject({
+				isError: true,
+				text: "That backup isn't one of Postgres's in this environment; list_backups shows them"
+			});
+			expect(restores(seen)).toEqual([]);
+		});
 	});
 
 	it("says how to reference a bucket's variables", async () => {
