@@ -77,6 +77,8 @@ Proxmox's API can't upload cloud-init user data, so Tramline points each VM at i
 - **Reaching Tramline:** the VM must reach `TRAMLINE_URL`.
 - **The seed's ID** is random, and the seed works only until the VM enrolls or its join token expires (an hour), because the user data holds that token.
 - **Waiting:** adding a node waits for the clone to finish, which takes a while for a full clone of a large disk.
+- **More than one host:** Proxmox can only clone a template onto another host when the template's disk is on shared storage (Ceph, NFS…). With local storage such as `local-lvm`, it refuses, so add nodes on the template's own host.
+- **Warnings:** a Proxmox task that finishes with warnings counts as done, as it does in Proxmox's own task list.
 
 ## Sizes
 

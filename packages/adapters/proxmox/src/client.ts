@@ -116,7 +116,9 @@ export class ProxmoxClient {
 					`nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}/status`
 				);
 				if (task.status !== 'stopped') return null;
-				if (task.exitstatus !== 'OK') {
+				// a task that finished but logged warnings ends with "WARNINGS: <count>"; a
+				// shutdown that had to force the VM off is one
+				if (task.exitstatus !== 'OK' && !/^WARNINGS: \d+$/.test(task.exitstatus ?? '')) {
 					throw new AdapterError(`A Proxmox task failed: ${task.exitstatus ?? 'unknown error'}`);
 				}
 				return true;
