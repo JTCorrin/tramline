@@ -16,6 +16,7 @@ export * as oidc from './oidc';
 export * as open from './open';
 export * as organizations from './organizations';
 export * as pools from './pools';
+export * as previews from './previews';
 export * as projects from './projects';
 export * as publicAccess from './public-access';
 export * as services from './services';

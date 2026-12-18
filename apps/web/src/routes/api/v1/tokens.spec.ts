@@ -12,6 +12,7 @@ import * as deployRoute from './environments/[id]/deploy/+server';
 import * as environmentsRoute from './environments/+server';
 import * as projectsRoute from './projects/+server';
 import * as projectRoute from './projects/[id]/+server';
+import * as previewsRoute from './projects/[id]/previews/+server';
 import * as changesRoute from './environments/[id]/changes/+server';
 import * as tokenRoute from './tokens/[id]/+server';
 import * as tokensRoute from './tokens/+server';
@@ -377,6 +378,16 @@ describe('API tokens', () => {
 		expect(await call(auditRoute.GET, { path: '/audit-log', bearer: all.token })).toMatchObject(
 			forbidden
 		);
+		// previews deploy as whoever turns them on, so a person has to
+		expect(
+			await call(previewsRoute.PUT, {
+				path: '/projects/prj_x/previews',
+				method: 'PUT',
+				params: { id: 'prj_x' },
+				bearer: all.token,
+				body: { baseEnvironmentId: 'env_x' }
+			})
+		).toMatchObject(forbidden);
 	});
 
 	it('stop working when revoked, expired, or their creator leaves', async () => {

@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SERVICE_CONFIG,
 	type CreateEnvironment,
+	type ServiceConfig,
 	type DatabaseEngine,
 	type Environment,
 	type UpdateEnvironment
@@ -32,6 +33,7 @@ const toDto = (row: EnvironmentRow): Environment => ({
 	id: row.id,
 	projectId: row.projectId,
 	name: row.name,
+	pullRequest: row.pullRequest ?? null,
 	createdAt: row.createdAt.toISOString()
 });
 
@@ -64,8 +66,18 @@ export function createDefault(db: DbOrTx, projectId: string) {
  * project's first environment, or a copy of `copyFrom` including its
  * variables. Database services always get new credentials, so environments
  * never share a password. Nothing runs until its changes are deployed.
+ *
+ * A pull request preview passes `preview`: the pull request it previews, and
+ * a change to each service's config (to build the PR's branch).
  */
-export function create(ctx: Ctx, input: CreateEnvironment): Environment {
+export function create(
+	ctx: Ctx,
+	input: CreateEnvironment,
+	preview?: {
+		pullRequest: NonNullable<EnvironmentRow['pullRequest']>;
+		adjust: (config: ServiceConfig) => ServiceConfig;
+	}
+): Environment {
 	requireProject(ctx, input.projectId);
 	const existing = all(ctx.db, input.projectId);
 	if (existing.some((env) => env.name === input.name)) {
@@ -80,7 +92,12 @@ export function create(ctx: Ctx, input: CreateEnvironment): Environment {
 	const created = ctx.db.transaction((tx) => {
 		const row = tx
 			.insert(environment)
-			.values({ id: newId('environment'), projectId: input.projectId, name: input.name })
+			.values({
+				id: newId('environment'),
+				projectId: input.projectId,
+				name: input.name,
+				pullRequest: preview?.pullRequest ?? null
+			})
 			.returning()
 			.get();
 		const services = tx
@@ -90,9 +107,10 @@ export function create(ctx: Ctx, input: CreateEnvironment): Environment {
 			.all();
 		for (const svc of services) {
 			tx.insert(serviceInstance).values({ serviceId: svc.id, environmentId: row.id }).run();
-			const config = source
+			const copied = source
 				? effectiveConfig(appliedConfig(tx, svc.id, source.id), getStaged(tx, source.id, svc.id))
 				: DEFAULT_SERVICE_CONFIG;
+			const config = preview ? preview.adjust(copied) : copied;
 			// a self-hosted bucket's Garage gets a secret of its own, and starts empty
 			const template =
 				svc.kind === 'database'
