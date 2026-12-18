@@ -19,6 +19,9 @@ const script = `#!/bin/sh
 # To move a node's agent to the latest image, keeping its identity and settings:
 #   curl -fsSL <tramline>/install.sh | sudo sh -s -- --update
 # (Agents from November 2026 on can also be updated from the Nodes page.)
+#
+# To enroll it again as the same node after its token was replaced (Replace token):
+#   curl -fsSL <tramline>/install.sh | sudo sh -s -- --url <tramline> --token <replacement token> --replace
 set -eu
 
 URL=""
@@ -27,6 +30,7 @@ ENDPOINT=""
 IMAGE="\${TRAMLINE_AGENT_IMAGE:-}"
 NAME="tramline-agent"
 UPDATE=""
+REPLACE=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -35,6 +39,7 @@ while [ $# -gt 0 ]; do
 		--image) IMAGE="$2"; shift 2 ;;
 		--endpoint) ENDPOINT="$2"; shift 2 ;;
 		--update) UPDATE=1; shift ;;
+		--replace) REPLACE=1; shift ;;
 		*) echo "Unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -120,10 +125,17 @@ fi
 [ -n "$IMAGE" ] || IMAGE="${AGENT_IMAGE}"
 
 if docker inspect "$NAME" >/dev/null 2>&1; then
-	fail "This machine already runs a Tramline agent. To update it: add --update instead of --url and --token. To enroll it again: docker rm -f $NAME && docker volume rm $NAME"
+	[ -n "$REPLACE" ] || fail "This machine already runs a Tramline agent. To update it: add --update instead of --url and --token. To enroll it again with a replacement token (Nodes → the node → Replace token): add --replace"
+	# a replacement token re-enrolls this machine as the same node: keep where the mesh reaches it
+	[ -n "$ENDPOINT" ] || ENDPOINT="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" | sed -n 's/^TRAMLINE_MESH_ENDPOINT=//p' | head -1)"
 fi
 
 pull
+if [ -n "$REPLACE" ]; then
+	# the old agent's volume holds its old token and WireGuard key; the node's workloads keep running
+	docker rm -f "$NAME" >/dev/null 2>&1 || true
+	docker volume rm "$NAME" >/dev/null 2>&1 || true
+fi
 run_agent
 
 # the join token works once; wait to hear whether it did

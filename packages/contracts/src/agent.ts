@@ -1111,6 +1111,17 @@ export const CreatedJoinToken = z.object({
 });
 export type CreatedJoinToken = z.infer<typeof CreatedJoinToken>;
 
+/**
+ * A node's replaced token. `join` enrolls the machine again as the same node
+ * (shown once); the local node has none, as its agent picks its new token up
+ * by itself.
+ */
+export const ReplacedNodeToken = z.object({
+	name: z.string(),
+	join: CreatedJoinToken.nullable()
+});
+export type ReplacedNodeToken = z.infer<typeof ReplacedNodeToken>;
+
 /** Grows the disk of a machine an adapter created; it restarts to use the room. */
 export const ResizeNodeDisk = z.object({ sizeGb: z.number().int().min(10).max(16_384) }).strict();
 export type ResizeNodeDisk = z.infer<typeof ResizeNodeDisk>;

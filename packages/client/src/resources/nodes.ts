@@ -8,6 +8,7 @@ import type {
 	MoveServices,
 	NodeSizes,
 	NodeSummary,
+	ReplacedNodeToken,
 	ResizeNode,
 	ResizeNodeDisk,
 	UpdateNode
@@ -27,6 +28,11 @@ export const nodes = (http: Http) => ({
 	 * a larger size, or a new WireGuard key.
 	 */
 	confirm: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/confirm`),
+	/**
+	 * Replaces the node's token: the old one stops working now. `join.command`
+	 * enrolls the machine again as the same node (the only copy). Session only.
+	 */
+	replaceToken: (id: string) => http.post<ReplacedNodeToken>(`/nodes/${seg(id)}/token`),
 	/** Asks the node's agent to update itself to the latest image. */
 	updateAgent: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/agent-update`),
 	/** Grows the disk of a machine Tramline created; it restarts to use the room. */
