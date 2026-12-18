@@ -177,8 +177,13 @@ export const variables = defineEnvVars({
 	},
 	TRAMLINE_AUTH_RATE_LIMIT: {
 		description:
-			'Rate limit sign-in and sign-up attempts in production (default true). Only disable for automated tests.',
+			'Rate limit sign-in and sign-up attempts (default true). Only disable for automated tests.',
 		schema: (value) => value !== 'false'
+	},
+	TRAMLINE_WEB_PROXIES: {
+		description:
+			"Proxies in front of Tramline itself (its web app and API) whose X-Forwarded-For says who the client is: addresses or CIDR ranges separated by commas, or `none`. Default: loopback and private ranges (Caddy, a tunnel connector or a load balancer beside Tramline). Anyone else's X-Forwarded-For is ignored, so sign-in rate limits can't be dodged.",
+		schema: optional
 	},
 	TRAMLINE_BACKUP_S3_ENDPOINT: {
 		description:
