@@ -33,7 +33,13 @@ import { knowsRegistry, moveRegistry } from '../nodes/image-registry';
 import { meshMembers, routes } from '../nodes/mesh';
 import { heldOn } from '../nodes/gpus';
 import { nodesOf, onNode, reservedOn } from '../nodes/placement';
-import { agentUpdateState, hashToken, meshEndpointFor, nodeStatus } from '../nodes/registry';
+import {
+	agentUpdateState,
+	confirmHello,
+	hashToken,
+	meshEndpointFor,
+	nodeStatus
+} from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
@@ -155,6 +161,15 @@ export function list(ctx: Ctx): NodeSummary[] {
 						? ('replace' as const)
 						: ('managed' as const),
 				machineAction: machineActionSummary(row),
+				unconfirmed: row.unconfirmed
+					? {
+							cpus: row.unconfirmed.capacity?.cpus ?? null,
+							memoryMb: row.unconfirmed.capacity?.memoryMb ?? null,
+							gpus: row.unconfirmed.capacity ? (row.unconfirmed.capacity.gpus?.length ?? 0) : null,
+							meshKey: !!row.unconfirmed.mesh,
+							at: row.unconfirmed.at
+						}
+					: null,
 				mesh: row.meshAddress
 					? {
 							address: row.meshAddress,
@@ -386,6 +401,20 @@ export async function restart(ctx: Ctx, id: string) {
 	refuseWhileBusy(row);
 	const target = await machineToRestart(ctx, row);
 	startMachineAction(ctx, row, { kind: 'restart' }, () => target.restart());
+	return list(ctx).find((n) => n.id === id)!;
+}
+
+/**
+ * Believes what the node's agent reported that was held back: its larger
+ * size, or its new WireGuard key. For an admin who knows why it changed
+ * (the machine was upgraded, or its agent reinstalled).
+ */
+export function confirm(ctx: Ctx, id: string) {
+	requireInstallAdmin(ctx, 'change nodes');
+	const row = requireNode(ctx, id);
+	if (!confirmHello(ctx.db, row.id)) {
+		throw new AppError('conflict', `${row.name} has nothing waiting to be confirmed`);
+	}
 	return list(ctx).find((n) => n.id === id)!;
 }
 

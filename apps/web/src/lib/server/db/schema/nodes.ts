@@ -101,8 +101,36 @@ export const node = sqliteTable('node', {
 	agentUpdate: text('agent_update', { mode: 'json' }).$type<AgentUpdate>(),
 	/** A restart asked for from Tramline: while it's under way, and if it failed. */
 	machineAction: text('machine_action', { mode: 'json' }).$type<MachineAction>(),
+	/**
+	 * The most CPUs, memory and GPUs the node is believed to have: what it had
+	 * when it enrolled, raised by a resize Tramline made or by an admin. A
+	 * hello reporting more (a stolen node token posing as a huge machine, to
+	 * draw every organization's workloads) is held back to this.
+	 */
+	capacity: text('capacity', { mode: 'json' }).$type<NodeCapacity>(),
+	/**
+	 * What the agent reported that wasn't believed, for an admin to accept:
+	 * more than its capacity, or a new WireGuard key. A node's key only
+	 * changes when its agent is reinstalled; a stolen token sending a new one
+	 * would take the node's place in the mesh.
+	 */
+	unconfirmed: text('unconfirmed', { mode: 'json' }).$type<UnconfirmedHello>(),
 	...timestamps
 });
+
+export interface NodeCapacity {
+	cpus: number;
+	memoryMb: number;
+	gpus: number;
+}
+
+export interface UnconfirmedHello {
+	/** What it reported, when that's more than its capacity. */
+	capacity?: { cpus: number; memoryMb: number; gpus: AgentHello['gpus'] };
+	/** The WireGuard key and endpoint it sent in place of the one it has. */
+	mesh?: { publicKey: string; endpoint: string | null };
+	at: string;
+}
 
 /** A machine size's GPUs: `count` of `model`, each with `vramGb` (null when the provider doesn't say). */
 export interface OfferGpu {
