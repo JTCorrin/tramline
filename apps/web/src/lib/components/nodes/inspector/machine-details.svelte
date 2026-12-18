@@ -15,6 +15,7 @@
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import type {
 		Alert,
+		CreatedJoinToken,
 		NodeBuilds,
 		NodeSummary,
 		PublicAccess,
@@ -145,6 +146,34 @@
 			return;
 		try {
 			onupdated(await api().nodes.updateAgent(node.id));
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
+	/** The command that enrolls the machine again after its token was replaced; shown once. */
+	let replacement = $state<CreatedJoinToken | null>(null);
+
+	async function replaceToken() {
+		const local = node.name === 'local';
+		if (
+			!(await confirmAction({
+				title: `Replace ${node.name}'s token?`,
+				description: local
+					? 'Its agent picks up a new token from the data directory within a minute. Anyone holding the old one is shut out.'
+					: "The old token stops working now, so the node goes offline until you run the command you'll get on its machine. It comes back as the same node; its services keep running meanwhile, but nothing new reaches them.",
+				confirmLabel: 'Replace token',
+				destructive: !local
+			}))
+		)
+			return;
+		try {
+			const replaced = await api().nodes.replaceToken(node.id);
+			replacement = replaced.join;
+			toast.success(
+				local ? `Replaced ${node.name}'s token` : `${node.name}'s old token no longer works`
+			);
+			await onrefresh();
 		} catch (error) {
 			reportError(error);
 		}
@@ -458,10 +487,31 @@
 							Change size
 						</Button>
 					{/if}
+					<Button size="sm" variant="ghost" onclick={replaceToken}>Replace token</Button>
 					{#if node.name !== 'local'}
 						<Button size="sm" variant="ghost" onclick={() => act('remove')}>Remove</Button>
 					{/if}
 				</div>
+				{#if replacement}
+					<div
+						class="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
+						data-testid="replacement-command"
+					>
+						<p class="font-medium">
+							Run this on {node.name}. It replaces the agent there and enrolls the machine again as
+							{node.name}; the token works once and expires {timeAgo(replacement.expiresAt)}.
+						</p>
+						<div class="flex items-center gap-2">
+							<code class="flex-1 overflow-x-auto rounded bg-muted px-2 py-1.5 font-mono">
+								{replacement.command}
+							</code>
+							<Button size="sm" variant="outline" onclick={() => copyText(replacement!.command)}>
+								Copy
+							</Button>
+						</div>
+						<p class="text-muted-foreground">This is the only time it's shown.</p>
+					</div>
+				{/if}
 				<NodeMoves nodeId={node.id} refresh={movesShown} />
 				{#if moving}
 					<MoveServicesDialog

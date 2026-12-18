@@ -1,0 +1,1 @@
+ALTER TABLE `join_token` ADD `replaces` text REFERENCES node(id) ON DELETE cascade;

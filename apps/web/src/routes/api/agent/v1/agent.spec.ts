@@ -5,7 +5,9 @@ import { ensureLocalNode } from '#lib/server/nodes/registry.js';
 import { settings } from '#lib/server/settings.server.js';
 import { grantInstallAdmin, seedCtx } from '#lib/server/testing.js';
 import type { RequestEvent } from '@sveltejs/kit';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as deployRoute from '../../v1/environments/[id]/deploy/+server';
 import * as environmentsRoute from '../../v1/environments/+server';
@@ -14,6 +16,7 @@ import * as logsStream from '../../v1/deployments/[id]/logs/+server';
 import * as redeployRoute from '../../v1/deployments/[id]/redeploy/+server';
 import * as removeRoute from '../../v1/deployments/[id]/remove/+server';
 import * as nodesRoute from '../../v1/nodes/+server';
+import * as tokenRoute from '../../v1/nodes/[id]/token/+server';
 import * as projectsRoute from '../../v1/projects/+server';
 import * as configRoute from '../../v1/services/[id]/config/+server';
 import * as servicesRoute from '../../v1/services/+server';
@@ -250,6 +253,33 @@ describe('agent API', () => {
 		expect((await idle).status).toBe(204);
 	});
 
+	it('ends a long-poll whose token was replaced while it waited', async () => {
+		const { user, token, node } = await deployed();
+		const { body: current } = await call(desiredRoute.GET as Handler, {
+			path: '/api/agent/v1/desired',
+			token
+		});
+		const pending = call(desiredRoute.GET as Handler, {
+			path: `/api/agent/v1/desired?revision=${current.revision}`,
+			token
+		});
+		await new Promise((r) => setTimeout(r, 50));
+		const replaced = await call(tokenRoute.POST as Handler, {
+			path: `/api/v1/nodes/${node.id}/token`,
+			method: 'POST',
+			params: { id: node.id },
+			user: grantInstallAdmin(user)
+		});
+		expect(replaced).toMatchObject({ status: 201, body: { name: 'local', join: null } });
+		expect((await pending).status).toBe(401);
+		// the local agent finds its new token where it reads it
+		const fresh = readFileSync(`${settings.dataDir}/local-agent.token`, 'utf8').trim();
+		expect(
+			(await call(desiredRoute.GET as Handler, { path: '/api/agent/v1/desired', token: fresh }))
+				.status
+		).toBe(200);
+	});
+
 	it('stores logs only for deployments on the reporting node and streams them', async () => {
 		const { user, token, dep } = await deployed();
 
@@ -450,5 +480,54 @@ describe('agent API', () => {
 		const checked = spawnSync('sh', ['-n'], { input: script, encoding: 'utf8' });
 		expect(checked.stderr).toBe('');
 		expect(checked.status).toBe(0);
+	});
+
+	it('enrolls a machine again with --replace, keeping its mesh endpoint', async () => {
+		const script = await (
+			await call(installRoute.GET as Handler, { path: '/install.sh' })
+		).response.text();
+		// a docker that has an agent running, and records what it's asked
+		const dir = mkdtempSync(path.join(tmpdir(), 'tl-install-'));
+		const log = path.join(dir, 'calls');
+		writeFileSync(
+			path.join(dir, 'docker'),
+			[
+				'#!/bin/sh',
+				`echo "$*" >> ${log}`,
+				'case "$*" in',
+				'  *Config.Env*) echo TRAMLINE_MESH_ENDPOINT=203.0.113.5:51820 ;;',
+				'  *State.Running*) echo true ;;',
+				"  logs*) echo '[agent] joined as node box' ;;",
+				'esac'
+			].join('\n'),
+			{ mode: 0o755 }
+		);
+		const run = (...args: string[]) =>
+			spawnSync(
+				'sh',
+				['-s', '--', '--url', 'http://tramline.test', '--token', 'tljoin_x', ...args],
+				{
+					input: script,
+					encoding: 'utf8',
+					env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }
+				}
+			);
+
+		// without it, an agent already there is left alone
+		const refused = run();
+		expect(refused.status).toBe(1);
+		expect(refused.stderr).toContain('add --replace');
+
+		writeFileSync(log, '');
+		const replaced = run('--replace');
+		expect(replaced.stdout).toContain('tramline: joined as node box');
+		const calls = readFileSync(log, 'utf8').split('\n');
+		const at = (prefix: string) => calls.findIndex((c) => c.startsWith(prefix));
+		// the old agent and its volume (old token, old WireGuard key) go, then the new one starts
+		expect(at('rm -f tramline-agent')).toBeGreaterThan(-1);
+		expect(at('volume rm tramline-agent')).toBeGreaterThan(at('rm -f tramline-agent'));
+		expect(at('run -d')).toBeGreaterThan(at('volume rm tramline-agent'));
+		expect(calls[at('run -d')]).toContain('TRAMLINE_MESH_ENDPOINT=203.0.113.5:51820');
+		expect(calls[at('run -d')]).toContain('TRAMLINE_JOIN_TOKEN=tljoin_x');
 	});
 });
