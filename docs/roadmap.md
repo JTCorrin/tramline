@@ -473,7 +473,7 @@ Database templates with generated credentials and connection variables, `${{Serv
 
 - **GitHub Actions OIDC** (no CI secrets), in Settings → GitHub Actions, for owners and admins.
   - **Trust rules:** trust a repository, optionally limited to a ref pattern (`refs/heads/main`, `refs/tags/v*`) and a GitHub deployment environment, with chosen scopes.
-  - **The exchange:** a workflow posts its OIDC token, requested with this install's URL as the audience, to `POST /api/v1/oidc/github`.
+  - **The exchange:** a workflow posts its OIDC token, requested with this install's URL as the audience, to `POST /api/v1/oidc/github`. It names its organization (`"organization": "<id>"`), so only that organization's trust rules count; without it, a repository more than one organization trusts is refused.
   - **Verification:** RS256 only (no `none`, no HMAC), against GitHub's published keys, which are refetched when an unknown key appears. Tramline checks the issuer, audience, expiry and not-before, and that the repository, ref and environment match a rule.
   - **Renamed or re-created repos:** the rule pins the repository's numeric ID on first use.
   - **What the workflow gets:** a 15-minute API token with the rule's scopes, acting as the member who created the rule. Each exchange is audited, and expired tokens are cleaned up.

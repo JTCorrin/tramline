@@ -6,5 +6,6 @@ export const oidc = (http: Http) => ({
 	createTrust: (input: CreateOidcTrust) => http.post<OidcTrust>('/oidc/trust', input),
 	removeTrust: (id: string) => http.delete<void>(`/oidc/trust/${seg(id)}`),
 	/** Trades a GitHub Actions OIDC token for a short-lived API token. */
-	exchangeGitHub: (token: string) => http.post<OidcExchange>('/oidc/github', { token })
+	exchangeGitHub: (token: string, organization?: string) =>
+		http.post<OidcExchange>('/oidc/github', { token, organization })
 });
