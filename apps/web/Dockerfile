@@ -43,6 +43,7 @@ WORKDIR /app
 COPY --from=build --chown=node:node /prod/node_modules ./node_modules
 COPY --from=build --chown=node:node /prod/package.json ./package.json
 COPY --from=build --chown=node:node /src/apps/web/server.js ./server.js
+COPY --from=build --chown=node:node /src/apps/web/client-ip.js ./client-ip.js
 COPY --from=build --chown=node:node /src/apps/web/build ./build
 COPY --from=build --chown=node:node /src/apps/web/drizzle ./drizzle
 

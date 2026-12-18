@@ -46,8 +46,13 @@ export const auth = betterAuth({
 	secret: TRAMLINE_SECRET_KEY,
 	database: drizzleAdapter(db, { provider: 'sqlite', schema }),
 	emailAndPassword: { enabled: true },
-	// better-auth enables this in production by default; the e2e suite turns it off
-	rateLimit: TRAMLINE_AUTH_RATE_LIMIT ? undefined : { enabled: false },
+	// on unless TRAMLINE_AUTH_RATE_LIMIT=false (the e2e suite), whatever NODE_ENV says
+	rateLimit: { enabled: TRAMLINE_AUTH_RATE_LIMIT },
+	advanced: {
+		// server.js works out the client's address, believing X-Forwarded-For only from a trusted
+		// proxy, and passes it on in this header: limits can't be dodged by sending a fresh one
+		ipAddress: { ipAddressHeaders: ['x-tramline-client-ip'] }
+	},
 	socialProviders: githubAuthEnabled
 		? { github: { clientId: GITHUB_CLIENT_ID!, clientSecret: GITHUB_CLIENT_SECRET! } }
 		: {},
