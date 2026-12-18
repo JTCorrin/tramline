@@ -16,6 +16,8 @@ printf 'TRAMLINE_SECRET_KEY=%s\nTRAMLINE_URL=http://<this machine>:3000\n' "$(op
 docker compose pull && docker compose up -d
 ```
 
+**Plain HTTP is for private networks.** `http://<this machine>:3000` is fine when the machine is on your LAN, or behind a VPN such as Tailscale. On a machine with a public address, your password, sessions, node tokens and services' secrets would cross the internet unencrypted. Give it HTTPS instead: a reverse proxy with a certificate in front of port 3000, or a Cloudflare tunnel (**Settings → Public access**). Set `TRAMLINE_URL` to the `https://` address. Until then, Tramline logs a warning when it starts, and won't create join commands that send nodes there over plain HTTP. `TRAMLINE_INSECURE_HTTP=true` allows those anyway.
+
 Other settings from [`apps/web/.env.example`](../apps/web/.env.example) go in the same `.env`. Leave `TRAMLINE_IMAGE` and `TRAMLINE_AGENT_IMAGE` unset: the stack then runs the latest release, and stays on whichever one Tramline updates itself to.
 
 The stack runs Tramline and the agent of its `local` node, so a fresh install can deploy services and run the Cloudflare tunnel's connector on this machine straight away. To keep services off it, cordon `local` on the Nodes page.

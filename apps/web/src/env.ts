@@ -71,6 +71,11 @@ export const variables = defineEnvVars({
 			'Where nodes on other machines reach this install, when that isn’t TRAMLINE_URL: e.g. an address that only exposes the agent API. A tunnel set up in Settings takes precedence.',
 		schema: optionalHttpUrl('TRAMLINE_AGENT_URL')
 	},
+	TRAMLINE_INSECURE_HTTP: {
+		description:
+			'Let nodes enroll over plain HTTP when TRAMLINE_AGENT_URL (or TRAMLINE_URL) is a public address. Their tokens, and the secrets of the services they run, then cross the network unencrypted. Off unless set to true; private addresses and names like `nas.lan` never need it.',
+		schema: (value) => value === 'true' || value === '1'
+	},
 	TRAMLINE_SIGNUP: {
 		description:
 			'Who can create an account: `invite` (default; an invite link from an organization, or anyone while the install has no admin yet) or `open` (anyone who can reach the sign-up page).',
