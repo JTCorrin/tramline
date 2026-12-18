@@ -88,11 +88,12 @@ export function manifestForm(
 		callback_urls: [`${url}/api/github/callback`],
 		request_oauth_on_install: true,
 		public: false,
-		default_permissions: { contents: 'read', metadata: 'read' },
+		// pull requests: to preview them
+		default_permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' },
 		...(webhooks
 			? {
 					hook_attributes: { url: `${url}/api/github/webhook`, active: true },
-					default_events: ['push']
+					default_events: ['push', 'pull_request']
 				}
 			: { default_events: [] })
 	};

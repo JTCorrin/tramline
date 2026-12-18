@@ -179,7 +179,7 @@ describe('GitHub App', () => {
 			callback_urls: ['http://localhost:5173/api/github/callback'],
 			request_oauth_on_install: true,
 			public: false,
-			default_permissions: { contents: 'read', metadata: 'read' },
+			default_permissions: { contents: 'read', metadata: 'read', pull_requests: 'read' },
 			default_events: []
 		});
 		expect(manifest).not.toHaveProperty('hook_attributes');
@@ -195,7 +195,7 @@ describe('GitHub App', () => {
 		);
 		expect(JSON.parse(hosted.manifest)).toMatchObject({
 			hook_attributes: { url: 'https://tramline.example.com/api/github/webhook', active: true },
-			default_events: ['push']
+			default_events: ['push', 'pull_request']
 		});
 
 		expect(() => manifestForm(ctx, { ...testSettings, publicUrl: null }, 's')).toThrow(

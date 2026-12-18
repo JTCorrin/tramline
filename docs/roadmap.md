@@ -146,7 +146,7 @@ export interface ComputeAdapter<Creds = unknown> {
 ## Beyond the original brief
 
 - **Staged changes + Deploy button**: a core part of Railway's UX, and a safety net.
-- **Environments** (prod/staging, duplicate env) and later **PR preview environments**.
+- **Environments** (prod/staging, duplicate env) and **PR preview environments**.
 - **Reference variables** `${{Postgres.DATABASE_URL}}`, `${{shared.KEY}}`, plus Tramline-provided vars (`PORT`, `TRAMLINE_PRIVATE_DOMAIN`, `TRAMLINE_PUBLIC_DOMAIN`…). **Canvas edges are drawn from these references**, which is how Railway shows its connection lines.
 - **Secrets encrypted at rest** (master key from `TRAMLINE_SECRET_KEY`) for env vars and cloud credentials.
 - **Zero-downtime deploys** (start new → healthcheck → swap ingress → stop old), **rollback**, restart policies, replicas, **cron services**.
@@ -1043,7 +1043,12 @@ Self-hosted buckets run **Garage**, not MinIO: MinIO's free edition stopped publ
 
 ### Phase 9: Production readiness and ecosystem
 
-- PR preview environments, `tram` CLI (`login`, `link`, `up`, `logs`, `vars`, `run`) on the Phase 5 tokens, RBAC roles, notifications.
+- **PR preview environments ✅:** with previews on for a project, a pull request into a branch its base environment deploys gets `pr-<number>`, a copy of that environment (like **Duplicate an environment**: variables copied, databases with new credentials and empty, new generated domains) whose services build the PR's branch with deploy on push, so pushes to it redeploy it. Closing the pull request deletes it.
+  - **Who it acts as:** previews deploy as whoever turned them on (a signed-in person; tokens can't), and stop if they leave the organization.
+  - **Safety:** pull requests from forks never get a preview, since a preview runs the PR's code with the base's variables. A project runs at most 5 previews by default (up to 20).
+  - **GitHub:** the app asks for **Pull requests: read** and the `pull_request` event. Apps made before previews need both added in their settings on GitHub.
+  - **Later:** a comment on the pull request with the preview's URLs, and GitHub deployment statuses.
+- `tram` CLI (`login`, `link`, `up`, `logs`, `vars`, `run`) on the Phase 5 tokens, RBAC roles, notifications.
 - Config-as-code (`tramline.json`), project templates (export/import), Litestream backups for the control plane, and a one-line installer (compose).
 - Docs site, contribution guide, security review (agent token rotation, rate limits, CSRF, least-privilege IAM docs per cloud).
 

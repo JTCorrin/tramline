@@ -21,10 +21,37 @@ export const environment = sqliteTable(
 			.notNull()
 			.references(() => project.id, { onDelete: 'cascade' }),
 		name: text('name').notNull(),
+		/** Set on a pull request preview: the PR it previews, deleted when the PR closes. */
+		pullRequest: text('pull_request', { mode: 'json' }).$type<{
+			repo: string;
+			number: number;
+			branch: string;
+			url: string;
+		}>(),
 		createdAt: timestamps.createdAt
 	},
 	(table) => [uniqueIndex('environment_project_name_uidx').on(table.projectId, table.name)]
 );
+
+/**
+ * Pull request previews for a project: each pull request against a branch the
+ * base environment deploys gets a copy of that environment, building the PR's
+ * branch. Webhooks act as the user who turned previews on.
+ */
+export const previewSettings = sqliteTable('preview_settings', {
+	projectId: text('project_id')
+		.primaryKey()
+		.references(() => project.id, { onDelete: 'cascade' }),
+	baseEnvironmentId: text('base_environment_id')
+		.notNull()
+		.references(() => environment.id, { onDelete: 'cascade' }),
+	enabledBy: text('enabled_by')
+		.notNull()
+		.references(() => user.id, { onDelete: 'cascade' }),
+	/** How many previews can run at once; pull requests past it get none. */
+	maxPreviews: integer('max_previews').notNull().default(5),
+	createdAt: timestamps.createdAt
+});
 
 export const service = sqliteTable(
 	'service',

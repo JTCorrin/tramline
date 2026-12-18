@@ -12,13 +12,16 @@
 	import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
 	import LayersIcon from '@lucide/svelte/icons/layers';
 	import LayoutTemplateIcon from '@lucide/svelte/icons/layout-template';
+	import GitPullRequestIcon from '@lucide/svelte/icons/git-pull-request';
 	import PlusIcon from '@lucide/svelte/icons/plus';
+	import PreviewsDialog from './previews-dialog.svelte';
 	import SaveTemplateDialog from '#lib/components/templates/save-template-dialog.svelte';
 
 	let { workspace }: { workspace: Workspace } = $props();
 
 	let creating = $state(false);
 	let savingTemplate = $state(false);
+	let previewing = $state(false);
 	let name = $state('');
 	/** An environment to duplicate, or '' to start fresh. */
 	let copyFrom = $state('');
@@ -52,17 +55,38 @@
 		{workspace.environment.name}
 		<ChevronsUpDownIcon class="text-muted-foreground" />
 	</DropdownMenu.Trigger>
+	{#if workspace.environment.pullRequest}
+		<!-- eslint-disable svelte/no-navigation-without-resolve -- the pull request on GitHub -->
+		<a
+			class="text-xs text-muted-foreground underline-offset-4 hover:underline"
+			href={workspace.environment.pullRequest.url}
+			target="_blank"
+			rel="noreferrer"
+		>
+			PR #{workspace.environment.pullRequest.number}
+		</a>
+		<!-- eslint-enable svelte/no-navigation-without-resolve -->
+	{/if}
 	<DropdownMenu.Content align="start" class="w-56">
 		<DropdownMenu.Label>Environments</DropdownMenu.Label>
 		{#each workspace.environments as env (env.id)}
 			<DropdownMenu.Item onSelect={() => workspace.selectEnvironment(env.id)}>
-				{env.name}
+				{#if env.pullRequest}
+					<GitPullRequestIcon class="text-muted-foreground" />
+				{/if}
+				<span class="truncate">{env.name}</span>
+				{#if env.pullRequest}
+					<span class="truncate text-xs text-muted-foreground">{env.pullRequest.branch}</span>
+				{/if}
 				{#if env.id === workspace.environmentId}<CheckIcon class="ml-auto" />{/if}
 			</DropdownMenu.Item>
 		{/each}
 		<DropdownMenu.Separator />
 		<DropdownMenu.Item onSelect={() => (creating = true)}>
 			<PlusIcon /> New environment
+		</DropdownMenu.Item>
+		<DropdownMenu.Item onSelect={() => (previewing = true)}>
+			<GitPullRequestIcon /> Pull request previews…
 		</DropdownMenu.Item>
 		<DropdownMenu.Item onSelect={() => (savingTemplate = true)}>
 			<LayoutTemplateIcon /> Save as template…
@@ -109,6 +133,8 @@
 		</form>
 	</Dialog.Content>
 </Dialog.Root>
+
+<PreviewsDialog bind:open={previewing} {workspace} />
 
 <SaveTemplateDialog
 	bind:open={savingTemplate}

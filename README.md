@@ -90,7 +90,7 @@ Reference one service from another with `${{Postgres.DATABASE_URL}}` and the can
 <td width="50%" valign="top">
 
 **Push to deploy**<br>
-Connect GitHub once, then every push to your branch ships. Watch paths skip rebuilds that don't matter, and changes are staged so you review them before they go out. A change to variables alone runs the image already built, in seconds, unless it's a variable frameworks bake into a build (`NEXT_PUBLIC_…`, `VITE_…`) or the service is set to **Rebuild when variables change**; **Rebuild** on a deployment builds its commit again.
+Connect GitHub once, then every push to your branch ships. Watch paths skip rebuilds that don't matter, and changes are staged so you review them before they go out. A change to variables alone runs the image already built, in seconds, unless it's a variable frameworks bake into a build (`NEXT_PUBLIC_…`, `VITE_…`) or the service is set to **Rebuild when variables change**; **Rebuild** on a deployment builds its commit again. With **Pull request previews** on (the environment menu), every pull request gets its own copy of an environment, building its branch at its own URL, until it closes.
 
 <img src="docs/images/source.png" alt="Service settings: GitHub source, deploy on push, builder and watch paths">
 
@@ -922,7 +922,7 @@ Tramline is being built in phases. The [full roadmap](docs/roadmap.md) has the d
 - [ ] **Templates**: one-click stacks from a gallery, starting with Supabase, mailcow and an AI sandbox
 - [ ] **Price engine**: compare providers and place each workload where it's cheapest
 - [ ] **Storage**: S3-compatible buckets on the canvas with a key per service, self-hosted on Garage ✅, on AWS ✅, on Google Cloud ✅, on DigitalOcean ✅, on Linode ✅, on Lightsail (one key shared per bucket) ✅, on Hetzner (one key shared per account) ✅
-- [ ] **Production ready**: a `tram` CLI, PR environments, a one-line installer
+- [ ] **Production ready**: PR preview environments ✅; next, a `tram` CLI and a one-line installer
 
 ## Contributing
 

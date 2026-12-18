@@ -188,6 +188,27 @@ describe('webhook', () => {
 		).toBeUndefined();
 	});
 
+	it('hands pull request events to previews, and refuses malformed ones', async () => {
+		seedApp();
+		const post = (body: { body: string; headers: Record<string, string> }) =>
+			call(webhook.POST as Handler, { path: '/api/github/webhook', method: 'POST', ...body });
+		const opened = signed(
+			{
+				action: 'opened',
+				number: 4,
+				pull_request: {
+					html_url: 'https://github.com/nobody/nothing/pull/4',
+					head: { ref: 'feature', repo: { full_name: 'nobody/nothing' } },
+					base: { ref: 'main', repo: { full_name: 'nobody/nothing' } }
+				},
+				installation: { id: 1 }
+			},
+			'pull_request'
+		);
+		expect(await post(opened)).toMatchObject({ status: 202, body: { previews: [] } });
+		expect((await post(signed({ action: 'opened' }, 'pull_request'))).status).toBe(400);
+	});
+
 	it('deduplicates replayed deliveries and returns 400 for malformed signed payloads', async () => {
 		seedApp();
 		const push = signed(
