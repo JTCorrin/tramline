@@ -84,7 +84,13 @@ export const TemplateService = z.object({
 	/** A registry image, pinned by digest: `supabase/gotrue:v2.197.0@sha256:…`. */
 	image: z.string().regex(/^[^\s@]+@sha256:[0-9a-f]{64}$/, 'Pin the image by digest'),
 	/** Deploy, networking and volume settings, as a hand-built service has them. */
-	config: ServiceConfigPatch.omit({ source: true, build: true }).default({}),
+	config: ServiceConfigPatch.omit({ source: true, build: true })
+		// opening private networks past containment is for an install admin, after installing
+		.refine((config) => !config.networking?.privateNetworks?.length, {
+			message: "A template can't open private networks; an admin opens them after installing",
+			path: ['networking', 'privateNetworks']
+		})
+		.default({}),
 	variables: z.record(VariableKey, z.union([z.string().max(4096), GeneratedValue])).default({}),
 	/** Where it sits on the canvas, relative to the template's first service. */
 	position: z.object({ x: z.number(), y: z.number() }).default({ x: 0, y: 0 })

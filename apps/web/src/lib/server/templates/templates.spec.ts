@@ -16,7 +16,7 @@ import { buildDesiredState } from '../nodes/desired';
 import { containerName } from '../nodes/names';
 import { reconcile } from '../nodes/reconciler';
 import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
-import { seedCtx, testSecrets } from '../testing';
+import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as templates from './index';
 
 const DIGEST = `@sha256:${'a'.repeat(64)}`;
@@ -430,5 +430,34 @@ describe('the gallery', () => {
 			expect(t.requests.memoryMb, t.id).toBeGreaterThan(0);
 		}
 		expect(templates.list(ctx).find((t) => t.id === 'supabase')!.requests.diskGb).toBe(6);
+	});
+});
+
+describe('private networks', () => {
+	// one saved before templates refused them, so it never went through the contract
+	const opening = (): Template => {
+		const parsed = Template.parse(stack);
+		return {
+			...parsed,
+			services: parsed.services.map((s, i) =>
+				i === 0
+					? { ...s, config: { ...s.config, networking: { privateNetworks: ['10.0.0.0/8'] } } }
+					: s
+			)
+		};
+	};
+	const answers = { SITE_URL: 'https://shop.example' };
+
+	it('are opened by a template only for an install admin', () => {
+		const { ctx, project } = setup();
+		expect(() =>
+			templates.installTemplate(ctx, project.id, opening(), { template: 'stack', answers })
+		).toThrow("Only this install's admins can open private networks past containment");
+		expect(services.list(ctx, project.id)).toEqual([]);
+
+		grantInstallAdmin(ctx);
+		expect(
+			templates.installTemplate(ctx, project.id, opening(), { template: 'stack', answers }).services
+		).not.toHaveLength(0);
 	});
 });

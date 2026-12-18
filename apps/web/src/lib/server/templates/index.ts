@@ -19,6 +19,7 @@ import { createHmac, randomInt } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
 import { environment, node, sealedVariable, service, serviceInstance } from '../db/schema';
 import { requireEnvironment, requireProject } from '../domain/access';
+import { requireInstallAdmin } from '../domain/admins';
 import * as changes from '../domain/changes';
 import type { Ctx } from '../domain/context';
 import { sealsChanged } from '../nodes/seals';
@@ -275,6 +276,10 @@ export function installTemplate(
 ): InstalledTemplate {
 	requireProject(ctx, projectId);
 	const parsed = InstallSchema.parse(input);
+	// a template saved before templates refused them: only an install admin opens private networks
+	if (template.services.some((s) => s.config.networking?.privateNetworks?.length)) {
+		requireInstallAdmin(ctx, 'open private networks past containment');
+	}
 	if (parsed.deploy) {
 		const env = requireEnvironment(ctx, parsed.deploy);
 		if (env.projectId !== projectId) throw notFound('Environment');

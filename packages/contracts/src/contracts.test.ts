@@ -313,6 +313,19 @@ describe('templates', () => {
 		services: [{ key: 'api', name: 'api', image: `acme/api:1${digest}` }]
 	};
 
+	it("can't open private networks, which is for an install admin", () => {
+		const open = (privateNetworks: string[]) =>
+			Template.safeParse({
+				...base,
+				services: [{ ...base.services[0], config: { networking: { privateNetworks } } }]
+			});
+		expect(open(['10.0.0.0/8']).error?.issues[0]).toMatchObject({
+			message: "A template can't open private networks; an admin opens them after installing",
+			path: ['services', 0, 'config', 'networking', 'privateNetworks']
+		});
+		expect(open([]).success).toBe(true);
+	});
+
 	it('fills in defaults, and generated values say how they are made', () => {
 		const parsed = Template.parse({
 			...base,
