@@ -22,6 +22,11 @@ export const nodes = (http: Http) => ({
 	/** Cordons the node and moves its stateless work; with `moveTo`, what's left (data, pins) moves there. */
 	drain: (id: string, input?: DrainNode) =>
 		http.post<DrainResult>(`/nodes/${seg(id)}/drain`, input),
+	/**
+	 * Believes what the node's agent reported that was held back (`unconfirmed`):
+	 * a larger size, or a new WireGuard key.
+	 */
+	confirm: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/confirm`),
 	/** Asks the node's agent to update itself to the latest image. */
 	updateAgent: (id: string) => http.post<NodeSummary>(`/nodes/${seg(id)}/agent-update`),
 	/** Grows the disk of a machine Tramline created; it restarts to use the room. */

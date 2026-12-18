@@ -15,7 +15,7 @@ import {
 	node,
 	securityEvent
 } from '../db/schema';
-import type { AgentUpdate } from '../db/schema/nodes';
+import type { AgentUpdate, NodeCapacity, UnconfirmedHello } from '../db/schema/nodes';
 import { newId } from '../ids';
 import { notifyNodes } from './bus';
 import { runContainerName, runningRuns } from './cron';
@@ -154,20 +154,69 @@ export function authenticate(db: DbOrTx, token: string | null) {
 		.get();
 }
 
+/** Memory a machine reports drifts a little between boots; this much more isn't news. */
+const MEMORY_SLACK = 1.05;
+
+const exceeds = (hello: AgentHello, capacity: NodeCapacity) =>
+	hello.cpus > capacity.cpus ||
+	hello.memoryMb > capacity.memoryMb * MEMORY_SLACK ||
+	(hello.gpus?.length ?? 0) > capacity.gpus;
+
+const capacityOf = (hello: Pick<AgentHello, 'cpus' | 'memoryMb' | 'gpus'>): NodeCapacity => ({
+	cpus: hello.cpus,
+	memoryMb: hello.memoryMb,
+	gpus: hello.gpus?.length ?? 0
+});
+
+/**
+ * Records what an agent says about its machine. Two things are only
+ * believed within what's known, because anyone holding the node's token
+ * could send them: more CPUs, memory or GPUs than the node's capacity (to
+ * draw workloads, and their secrets, from every organization), and a new
+ * WireGuard key (to take the node's place in the mesh). Those wait in
+ * `unconfirmed` for an admin; see `confirmHello`.
+ */
 export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 	const row = db.select().from(node).where(eq(node.id, nodeId)).get();
-	const mesh = hello.mesh;
 	// the agent connecting again after its provider restarted the machine means it's back
 	const action = row?.machineAction;
 	const back =
 		action?.state === 'waiting' && action.sentAt && Date.parse(action.sentAt) <= Date.now();
+	const now = new Date().toISOString();
+	const unconfirmed: UnconfirmedHello = { at: now };
+
+	// a resize Tramline made changes the machine's size; anything else growing it is held back
+	let capacity = row?.capacity ?? capacityOf(hello);
+	let info = hello;
+	if (back && action?.kind === 'resize') capacity = capacityOf(hello);
+	else if (exceeds(hello, capacity)) {
+		unconfirmed.capacity = { cpus: hello.cpus, memoryMb: hello.memoryMb, gpus: hello.gpus };
+		info = {
+			...hello,
+			cpus: Math.min(hello.cpus, capacity.cpus),
+			memoryMb: Math.min(hello.memoryMb, Math.floor(capacity.memoryMb * MEMORY_SLACK)),
+			...(hello.gpus ? { gpus: hello.gpus.slice(0, capacity.gpus) } : {})
+		};
+	}
+
+	// a node keeps its first WireGuard key
+	const mesh = hello.mesh;
+	const keyChanged = !!mesh && !!row?.meshPublicKey && mesh.publicKey !== row.meshPublicKey;
+	if (keyChanged) {
+		unconfirmed.mesh = { publicKey: mesh.publicKey, endpoint: mesh.endpoint ?? null };
+		// what's kept of the agent's mesh is what it had
+		info = { ...info, mesh: row?.info?.mesh ?? null };
+	}
+
 	db.update(node)
 		.set({
-			info: hello,
+			info,
+			capacity,
+			unconfirmed: unconfirmed.capacity || unconfirmed.mesh ? unconfirmed : null,
 			error: hello.docker ? null : (hello.dockerError ?? 'Docker is unavailable'),
 			lastSeenAt: new Date(),
 			...(back ? { machineAction: null } : {}),
-			...(mesh
+			...(mesh && !keyChanged
 				? {
 						meshPublicKey: mesh.publicKey,
 						meshAddress: row?.meshAddress ?? nextMeshAddress(db),
@@ -178,6 +227,38 @@ export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 		.where(eq(node.id, nodeId))
 		.run();
 	notifyNodes();
+}
+
+/**
+ * An admin believes what the agent reported: its larger size becomes its
+ * capacity, and its new WireGuard key replaces the old one.
+ */
+export function confirmHello(db: DbOrTx, nodeId: string) {
+	const row = db.select().from(node).where(eq(node.id, nodeId)).get();
+	const pending = row?.unconfirmed;
+	if (!row || !pending) return false;
+	const reported = pending.capacity;
+	db.update(node)
+		.set({
+			unconfirmed: null,
+			...(reported && row.info
+				? {
+						capacity: capacityOf(reported),
+						info: { ...row.info, ...reported }
+					}
+				: {}),
+			...(pending.mesh
+				? {
+						meshPublicKey: pending.mesh.publicKey,
+						meshAddress: row.meshAddress ?? nextMeshAddress(db),
+						meshEndpoint: meshEndpointFor(row, pending.mesh.endpoint)
+					}
+				: {})
+		})
+		.where(eq(node.id, nodeId))
+		.run();
+	notifyNodes();
+	return true;
 }
 
 const IPV4_ENDPOINT = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/;

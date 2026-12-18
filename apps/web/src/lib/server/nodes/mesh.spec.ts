@@ -494,3 +494,114 @@ describe('meshEndpointFor', () => {
 		expect(meshEndpointFor(undefined, null)).toBeNull();
 	});
 });
+
+describe('what a node token can claim', () => {
+	const row = (ctx: Ctx, id: string) => ctx.db.select().from(node).where(eq(node.id, id)).get()!;
+	const summary = (ctx: Ctx, id: string) => nodes.list(ctx).find((n) => n.id === id)!;
+
+	it("keeps a node's WireGuard key until an admin confirms a new one", () => {
+		const { ctx, remote } = cluster();
+		grantInstallAdmin(ctx);
+		// someone with the node's token sends their own key, to take its place in the mesh
+		recordHello(ctx.db, remote, hello({ publicKey: KEY(9), endpoint: 'evil.test:51820' }));
+		expect(row(ctx, remote)).toMatchObject({
+			meshPublicKey: KEY(2),
+			meshEndpoint: 'remote.test:51820'
+		});
+		expect(meshMembers(ctx.db).find((m) => m.id === remote)).toMatchObject({
+			publicKey: KEY(2),
+			endpoint: 'remote.test:51820'
+		});
+		expect(row(ctx, remote).info!.mesh).toEqual({
+			publicKey: KEY(2),
+			endpoint: 'remote.test:51820'
+		});
+		expect(summary(ctx, remote).unconfirmed).toMatchObject({
+			meshKey: true,
+			cpus: null,
+			memoryMb: null
+		});
+
+		// the same key again is nothing new
+		recordHello(ctx.db, remote, hello({ publicKey: KEY(2), endpoint: 'remote.test:51820' }));
+		expect(summary(ctx, remote).unconfirmed).toBeNull();
+
+		// an admin who reinstalled its agent confirms the new key
+		recordHello(ctx.db, remote, hello({ publicKey: KEY(9), endpoint: 'new.test:51820' }));
+		expect(nodes.confirm(ctx, remote).unconfirmed).toBeNull();
+		expect(row(ctx, remote)).toMatchObject({
+			meshPublicKey: KEY(9),
+			meshEndpoint: 'new.test:51820',
+			meshAddress: '10.231.0.2'
+		});
+		expect(() => nodes.confirm(ctx, remote)).toThrow('has nothing waiting to be confirmed');
+	});
+
+	it('places workloads by the size it enrolled with, not a bigger one it claims', () => {
+		const { ctx, remote } = cluster();
+		grantInstallAdmin(ctx);
+		const mesh = { publicKey: KEY(2), endpoint: 'remote.test:51820' };
+		const huge = {
+			...hello(mesh),
+			cpus: 1_000_000,
+			memoryMb: 1_000_000_000,
+			gpus: [{ model: 'H100', vramMb: 81_920 }]
+		};
+		recordHello(ctx.db, remote, huge);
+		expect(row(ctx, remote).info).toMatchObject({ cpus: 4, memoryMb: 8601, gpus: [] });
+		expect(summary(ctx, remote)).toMatchObject({
+			cpus: 4,
+			unconfirmed: { cpus: 1_000_000, memoryMb: 1_000_000_000, gpus: 1, meshKey: false }
+		});
+		// a little more memory than before is just drift
+		recordHello(ctx.db, remote, { ...hello(mesh), memoryMb: 8300 });
+		expect(summary(ctx, remote)).toMatchObject({ memoryMb: 8300, unconfirmed: null });
+		// less is believed, and so is the size it had
+		recordHello(ctx.db, remote, { ...hello(mesh), cpus: 2 });
+		expect(summary(ctx, remote)).toMatchObject({ cpus: 2, unconfirmed: null });
+		recordHello(ctx.db, remote, hello(mesh));
+		expect(summary(ctx, remote)).toMatchObject({ cpus: 4, unconfirmed: null });
+
+		// an admin who upgraded the machine confirms it
+		recordHello(ctx.db, remote, { ...hello(mesh), cpus: 16, memoryMb: 65_536 });
+		expect(nodes.confirm(ctx, remote)).toMatchObject({
+			cpus: 16,
+			memoryMb: 65_536,
+			unconfirmed: null
+		});
+		recordHello(ctx.db, remote, { ...hello(mesh), cpus: 16, memoryMb: 65_536 });
+		expect(summary(ctx, remote).unconfirmed).toBeNull();
+
+		// a resize Tramline made is believed when the machine comes back
+		ctx.db
+			.update(node)
+			.set({
+				machineAction: {
+					kind: 'resize',
+					offer: 'xl',
+					state: 'waiting',
+					error: null,
+					requestedBy: null,
+					requestedAt: new Date().toISOString(),
+					sentAt: new Date(Date.now() - 1000).toISOString()
+				}
+			})
+			.where(eq(node.id, remote))
+			.run();
+		recordHello(ctx.db, remote, { ...hello(mesh), cpus: 32, memoryMb: 131_072 });
+		expect(summary(ctx, remote)).toMatchObject({
+			cpus: 32,
+			unconfirmed: null,
+			machineAction: null
+		});
+	});
+
+	it('only lets install admins confirm', () => {
+		const { ctx, remote } = cluster();
+		recordHello(ctx.db, remote, hello({ publicKey: KEY(9), endpoint: null }));
+		const member = { ...ctx, userId: seedCtx(ctx.db).userId };
+		expect(() => nodes.confirm(member, remote)).toThrow(
+			"Only this install's admins can change nodes"
+		);
+	});
+});

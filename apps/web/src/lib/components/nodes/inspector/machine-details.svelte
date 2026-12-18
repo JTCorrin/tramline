@@ -25,6 +25,7 @@
 	import MoveServicesDialog from '../dialogs/move-services-dialog.svelte';
 	import NodeMoves from '../node-moves.svelte';
 	import ResizeMachineDialog from '../dialogs/resize-machine-dialog.svelte';
+	import UnconfirmedHello from '../unconfirmed-hello.svelte';
 	import MachineRestart, {
 		machineBadge,
 		restartMachine,
@@ -271,6 +272,7 @@
 			{/if}
 
 			<MachineRestart {node} {canManage} {onupdated} />
+			<UnconfirmedHello {node} {canManage} {onupdated} />
 
 			{#if alerts.length}
 				<ul class="space-y-2">
