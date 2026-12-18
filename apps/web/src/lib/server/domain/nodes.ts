@@ -35,6 +35,7 @@ import { heldOn } from '../nodes/gpus';
 import { nodesOf, onNode, reservedOn } from '../nodes/placement';
 import { agentUpdateState, hashToken, meshEndpointFor, nodeStatus } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
+import { requireSafeAgentUrl } from '../plain-http';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
 import {
@@ -241,6 +242,8 @@ export function issueJoinToken(
 	if (nameTaken(ctx.db, input.name, now)) {
 		throw new AppError('conflict', `There is already a node called ${input.name}`);
 	}
+	const url = agentUrl(ctx.db, ctx.settings) ?? origin.replace(/\/$/, '');
+	requireSafeAgentUrl(ctx.settings, url);
 	const token = `tljoin_${randomBytes(24).toString('base64url')}`;
 	const expiresAt = new Date(now.getTime() + JOIN_TOKEN_TTL_MS);
 	const id = newId('join');
@@ -256,7 +259,6 @@ export function issueJoinToken(
 			...adapter
 		})
 		.run();
-	const url = agentUrl(ctx.db, ctx.settings) ?? origin.replace(/\/$/, '');
 	return {
 		id,
 		url,

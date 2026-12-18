@@ -8,6 +8,7 @@ import { reconcile } from '#lib/server/nodes/reconciler.js';
 import { autoUpdateAgents } from '#lib/server/nodes/auto-update.js';
 import { syncPrices } from '#lib/server/prices/catalog.js';
 import { accrueSpend, SPEND_INTERVAL_MS } from '#lib/server/prices/costs.js';
+import { publicPlainHttp } from '#lib/server/plain-http.js';
 import { ensureLocalNode, join } from '#lib/server/nodes/registry.js';
 import type { NodeSpec } from '@tramline/adapter-sdk';
 import { ensureSetupToken } from '#lib/server/domain/admins.js';
@@ -141,6 +142,12 @@ export const init: ServerInit = () => {
 		});
 	}
 	ensureLocalNode(db, settings.dataDir);
+	const exposed = publicPlainHttp(settings.publicUrl);
+	if (exposed) {
+		console.warn(
+			`[tramline] TRAMLINE_URL is plain HTTP to a public address (${exposed}): passwords and sessions cross the network unencrypted. Put HTTPS in front of Tramline, or reach it through a Cloudflare tunnel.`
+		);
+	}
 	const setup = ensureSetupToken(db, settings.dataDir);
 	if (setup) {
 		console.log(
