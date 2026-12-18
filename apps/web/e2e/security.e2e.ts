@@ -131,6 +131,8 @@ test('GitHub Actions: trust a repository, and the exchange refuses anything but 
 	await expect(card.getByTestId('trust-rules')).toContainText('deploy · never used');
 	await card.getByText('Example workflow step').click();
 	await expect(card).toContainText('audience=http://localhost:4173');
+	// the step names the organization, so only its trust rules count
+	await expect(card).toContainText('organization');
 
 	const forged = await request.post('/api/v1/oidc/github', {
 		data: { token: 'eyJhbGciOiJub25lIn0.eyJyZXBvc2l0b3J5IjoiYWNtZS9hcGkifQ.' }

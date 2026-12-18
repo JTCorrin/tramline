@@ -219,31 +219,52 @@ function refMatches(pattern: string | null, ref: string) {
 /**
  * Exchanges a GitHub Actions OIDC token for a short-lived API token, if a
  * trust rule allows the workflow's repository, ref and environment.
+ *
+ * Any organization can add a rule for any repository, so the workflow says
+ * which organization it deploys to (`organizationId`), and only that one's
+ * rules count. Without it, the rule has to be the only organization's to
+ * match: a second organization trusting the same repository (to receive its
+ * tokens, or just to break its deploys) makes the exchange refuse.
  */
 export async function exchange(
 	db: DbOrTx,
 	settings: PlatformSettings,
 	jwt: string,
-	{ fetcher = fetch, now = new Date() }: { fetcher?: typeof fetch; now?: Date } = {}
+	{
+		fetcher = fetch,
+		now = new Date(),
+		organizationId
+	}: { fetcher?: typeof fetch; now?: Date; organizationId?: string } = {}
 ): Promise<OidcExchange> {
 	const claims = await verifyGitHubToken(jwt, audience(settings), { fetcher, now: now.getTime() });
 	const repository = claims.repository.toLowerCase();
-	const rule = db
+	const matching = db
 		.select()
 		.from(oidcTrust)
-		.where(eq(oidcTrust.repository, repository))
+		.where(
+			organizationId
+				? and(eq(oidcTrust.repository, repository), eq(oidcTrust.organizationId, organizationId))
+				: eq(oidcTrust.repository, repository)
+		)
 		.orderBy(oidcTrust.createdAt)
 		.all()
-		.find(
+		.filter(
 			(r) =>
 				(!r.repositoryId || r.repositoryId === String(claims.repository_id)) &&
 				refMatches(r.refPattern, claims.ref) &&
 				(!r.environment || r.environment === claims.environment)
 		);
+	const rule = matching[0];
 	if (!rule) {
 		throw new AppError(
 			'forbidden',
 			`No trust rule lets ${claims.repository} (${claims.ref}${claims.environment ? `, environment ${claims.environment}` : ''}) deploy`
+		);
+	}
+	if (new Set(matching.map((r) => r.organizationId)).size > 1) {
+		throw new AppError(
+			'conflict',
+			`More than one organization trusts ${claims.repository}: send "organization" with yours, as Settings → GitHub Actions shows`
 		);
 	}
 

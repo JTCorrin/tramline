@@ -202,6 +202,50 @@ describe('GitHub Actions OIDC', () => {
 		);
 	});
 
+	it("only counts the named organization's rules, and refuses to guess between two", async () => {
+		const victim = setup();
+		// another organization on the same install trusts the victim's repository first
+		const squatter = { ...seedCtx(victim.db), settings: victim.settings };
+		const rule = { repository: 'acme/api', refPattern: null, environment: null };
+		oidc.createTrust(squatter, { ...rule, scopes: ['read', 'write', 'deploy'] });
+		oidc.createTrust(victim, { ...rule, scopes: ['deploy'] });
+		const tokenOf = async (result: Promise<{ token: string }>) =>
+			victim.db
+				.select()
+				.from(apiToken)
+				.where(eq(apiToken.tokenHash, tokens.hashToken((await result).token)))
+				.get()!;
+
+		// without saying which, it doesn't pick one
+		await expect(exchange(victim, jwt())).rejects.toThrow(
+			'More than one organization trusts Acme/API'
+		);
+		// the workflow names its organization, and gets a token for it alone
+		const exchanged = await tokenOf(
+			oidc.exchange(victim.db, victim.settings, jwt(), {
+				fetcher,
+				now: NOW,
+				organizationId: victim.organizationId
+			})
+		);
+		expect(exchanged).toMatchObject({ organizationId: victim.organizationId, scopes: ['deploy'] });
+		// an organization with no rule for it gets nothing
+		const stranger = seedCtx(victim.db);
+		await expect(
+			oidc.exchange(victim.db, victim.settings, jwt(), {
+				fetcher,
+				now: NOW,
+				organizationId: stranger.organizationId
+			})
+		).rejects.toThrow('No trust rule');
+
+		// with one organization trusting it, saying which is optional
+		oidc.removeTrust(squatter, oidc.listTrust(squatter)[0]!.id);
+		expect(await tokenOf(exchange(victim, jwt()))).toMatchObject({
+			organizationId: victim.organizationId
+		});
+	});
+
 	it('needs the install’s URL as the audience', async () => {
 		const ctx = setup();
 		ctx.settings = { ...ctx.settings, publicUrl: null };
