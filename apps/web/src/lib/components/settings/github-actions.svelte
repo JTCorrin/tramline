@@ -12,7 +12,11 @@
 
 	type TrustScope = (typeof OIDC_TRUST_SCOPES)[number];
 
-	let { rules: initial, audience }: { rules: OidcTrust[]; audience: string | null } = $props();
+	let {
+		rules: initial,
+		audience,
+		organizationId
+	}: { rules: OidcTrust[]; audience: string | null; organizationId: string } = $props();
 
 	let rules = $derived(initial);
 	let repository = $state('');
@@ -28,7 +32,7 @@ steps:
       JWT=$(curl -sSfH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\
         "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${audience ?? 'https://<tramline>'}" | jq -r .value)
       TOKEN=$(curl -sSf -X POST ${audience ?? 'https://<tramline>'}/api/v1/oidc/github \\
-        -H 'content-type: application/json' -d "{\\"token\\":\\"$JWT\\"}" | jq -r .token)
+        -H 'content-type: application/json' -d "{\\"token\\":\\"$JWT\\",\\"organization\\":\\"${organizationId}\\"}" | jq -r .token)
       curl -sSf -X POST ${audience ?? 'https://<tramline>'}/api/v1/services/<service id>/deploy \\
         -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \\
         -d "{\\"environmentId\\":\\"<environment id>\\",\\"commit\\":\\"$GITHUB_SHA\\"}"`);

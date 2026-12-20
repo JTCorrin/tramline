@@ -167,7 +167,11 @@
 	<ApiTokens tokens={data.tokens} installAdmin={data.installAdmin} />
 
 	{#if data.trust}
-		<GithubActions rules={data.trust} audience={data.oidcAudience} />
+		<GithubActions
+			rules={data.trust}
+			audience={data.oidcAudience}
+			organizationId={data.activeOrganization.id}
+		/>
 	{/if}
 
 	<BackupStorage
