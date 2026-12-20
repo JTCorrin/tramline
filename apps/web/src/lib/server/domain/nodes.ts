@@ -6,6 +6,7 @@ import type {
 	NodeSizes,
 	NodeSummary,
 	ResizeNode,
+	ReplacedNodeToken,
 	ResizeNodeDisk,
 	UpdateNode
 } from '@tramline/contracts';
@@ -38,7 +39,9 @@ import {
 	confirmHello,
 	hashToken,
 	meshEndpointFor,
-	nodeStatus
+	nodeStatus,
+	revokeToken,
+	rotateLocalToken
 } from '../nodes/registry';
 import { requireInstallAdmin } from './admins';
 import { requireSafeAgentUrl } from '../plain-http';
@@ -418,6 +421,57 @@ export function confirm(ctx: Ctx, id: string) {
 		throw new AppError('conflict', `${row.name} has nothing waiting to be confirmed`);
 	}
 	return list(ctx).find((n) => n.id === id)!;
+}
+
+/**
+ * Replaces a node's token, for when it may have leaked. The old one stops
+ * working at once, so the machine drops off until it enrolls again, with the
+ * one-time replacement token in the returned command; it comes back as the
+ * same node, with its workloads. The local node's agent reads its new token
+ * from the data directory by itself.
+ */
+export function replaceToken(
+	ctx: Ctx,
+	id: string,
+	origin: string,
+	now = new Date()
+): ReplacedNodeToken {
+	requireInstallAdmin(ctx, 'change nodes');
+	const row = requireNode(ctx, id);
+	if (row.name === 'local') {
+		rotateLocalToken(ctx.db, ctx.settings.dataDir, row.id);
+		return { name: row.name, join: null };
+	}
+	return ctx.db.transaction((tx) => {
+		revokeToken(tx, row.id);
+		// an earlier replacement token that wasn't used goes too
+		tx.delete(joinToken)
+			.where(and(eq(joinToken.replaces, row.id), isNull(joinToken.usedAt)))
+			.run();
+		const token = `tljoin_${randomBytes(24).toString('base64url')}`;
+		const expiresAt = new Date(now.getTime() + JOIN_TOKEN_TTL_MS);
+		tx.insert(joinToken)
+			.values({
+				id: newId('join'),
+				tokenHash: hashToken(token),
+				name: row.name,
+				replaces: row.id,
+				createdBy: ctx.userId,
+				expiresAt
+			})
+			.run();
+		const url = agentUrl(tx, ctx.settings) ?? origin.replace(/\/$/, '');
+		return {
+			name: row.name,
+			join: {
+				name: row.name,
+				token,
+				expiresAt: expiresAt.toISOString(),
+				// --replace: the agent there, and its volume with the old token and WireGuard key, go first
+				command: `curl -fsSL ${url}/install.sh | sudo sh -s -- --url ${url} --token ${token} --replace`
+			}
+		};
+	});
 }
 
 function refuseWhileBusy(row: typeof node.$inferSelect) {

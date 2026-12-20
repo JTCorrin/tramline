@@ -407,6 +407,13 @@
       "when": 1797592237030,
       "tag": "0057_node_trust",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1797593306179,
+      "tag": "0058_node_token_replacement",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,6 @@
 import type { AgentHello, ServiceConfigPatch } from '@tramline/contracts';
 import { eq } from 'drizzle-orm';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -149,6 +149,71 @@ describe('joining', () => {
 	it('can start cordoned', () => {
 		const { ctx } = setup();
 		expect(enroll(ctx, 'quiet', { cordoned: true }).cordoned).toBe(true);
+	});
+});
+
+describe('replacing a node token', () => {
+	const withMesh = (publicKey: string, memoryMb = 8192): AgentHello => ({
+		...hello(memoryMb),
+		mesh: { publicKey, endpoint: null }
+	});
+
+	it('stops the old token at once, and enrolls the machine again as the same node', () => {
+		const { ctx } = setup();
+		const created = nodes.createJoinToken(ctx, { name: 'box' }, 'http://x');
+		const first = join(ctx.db, created.token, withMesh(`${'A'.repeat(43)}=`));
+		const box = authenticate(ctx.db, first.token)!;
+
+		const replaced = nodes.replaceToken(ctx, box.id, 'http://x');
+		expect(replaced.join!.command).toMatch(
+			new RegExp(
+				`/install\\.sh \\| sudo sh -s -- --url \\S+ --token ${replaced.join!.token} --replace$`
+			)
+		);
+		// the old token is refused from now on
+		expect(authenticate(ctx.db, first.token)).toBeUndefined();
+
+		// a second replacement makes the first one's token useless too
+		const again = nodes.replaceToken(ctx, box.id, 'http://x');
+		expect(() => join(ctx.db, replaced.join!.token, hello())).toThrow('invalid or has expired');
+
+		// the reinstalled agent comes with a new WireGuard key and a bigger machine: believed
+		const joined = join(ctx.db, again.join!.token, withMesh(`${'B'.repeat(43)}=`, 16384));
+		expect(joined).toMatchObject({ nodeId: box.id, name: 'box' });
+		expect(authenticate(ctx.db, joined.token)?.id).toBe(box.id);
+		const after = ctx.db.select().from(node).where(eq(node.id, box.id)).get()!;
+		expect(after).toMatchObject({
+			meshPublicKey: `${'B'.repeat(43)}=`,
+			meshAddress: box.meshAddress,
+			capacity: { cpus: 4, memoryMb: 16384, gpus: 0 },
+			unconfirmed: null
+		});
+		expect(nodes.list(ctx).filter((n) => n.name === 'box')).toHaveLength(1);
+		// it works once
+		expect(() => join(ctx.db, again.join!.token, hello())).toThrow('invalid or has expired');
+	});
+
+	it("writes the local node's new token where its agent reads it", () => {
+		const { ctx, local } = setup();
+		const file = path.join(ctx.settings.dataDir, 'local-agent.token');
+		const before = readFileSync(file, 'utf8').trim();
+		expect(nodes.replaceToken(ctx, local.id, 'http://x')).toEqual({ name: 'local', join: null });
+		const after = readFileSync(file, 'utf8').trim();
+		expect(after).not.toBe(before);
+		expect(authenticate(ctx.db, before)).toBeUndefined();
+		expect(authenticate(ctx.db, after)?.id).toBe(local.id);
+	});
+
+	it('is for install admins, and goes with its node', () => {
+		const { ctx } = setup();
+		const box = enroll(ctx, 'box');
+		const member = { ...ctx, userId: 'someone-else' };
+		expect(() => nodes.replaceToken(member, box.id, 'http://x')).toThrow(
+			"Only this install's admins can change nodes"
+		);
+		const replaced = nodes.replaceToken(ctx, box.id, 'http://x');
+		ctx.db.delete(node).where(eq(node.id, box.id)).run();
+		expect(() => join(ctx.db, replaced.join!.token, hello())).toThrow('invalid or has expired');
 	});
 });
 

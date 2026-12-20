@@ -1,10 +1,12 @@
 import { agentEndpoint } from '#lib/server/api/agent.js';
+import { AppError } from '#lib/server/api/errors.js';
 import { secrets } from '#lib/server/api/handler.js';
 import { db } from '#lib/server/db/index.js';
 import { nextChange } from '#lib/server/nodes/bus.js';
 import { attachBackupUrls } from '#lib/server/domain/backups.js';
 import { attachBuildTokens } from '#lib/server/github/app.js';
 import { buildDesiredState } from '#lib/server/nodes/desired.js';
+import { stillValid } from '#lib/server/nodes/registry.js';
 import { settings } from '#lib/server/settings.server.js';
 
 const LONG_POLL_MS = 25_000;
@@ -24,5 +26,7 @@ export const GET = agentEndpoint(async (node, event) => {
 		const remaining = deadline - Date.now();
 		if (remaining <= 0 || event.request.signal.aborted) return undefined;
 		await nextChange(remaining, event.request.signal);
+		// a token replaced while this request waited gets nothing more
+		if (!stillValid(db, node)) throw new AppError('unauthenticated', 'Unknown agent token');
 	}
 });

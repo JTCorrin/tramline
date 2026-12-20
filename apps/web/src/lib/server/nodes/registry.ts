@@ -55,6 +55,32 @@ export function nodeStatus(row: NodeRow, now = Date.now()) {
  * runs next to the control plane. Its token is written to
  * `<dataDir>/local-agent.token` (mode 600) for that agent to read.
  */
+/** A new token for the local node, written where its agent reads it (which it does on a 401). */
+export function rotateLocalToken(db: DbOrTx, dataDir: string, nodeId: string) {
+	const token = newNodeToken();
+	mkdirSync(dataDir, { recursive: true });
+	writeFileSync(path.join(dataDir, 'local-agent.token'), token + '\n', { mode: 0o600 });
+	db.update(node)
+		.set({ tokenHash: hashToken(token) })
+		.where(eq(node.id, nodeId))
+		.run();
+	// a long-poll waiting with the old token ends
+	notifyNodes();
+}
+
+/**
+ * Revokes a node's token: from now on nothing it held is accepted, and the
+ * machine has to enroll again (see `join` with a replacement token).
+ */
+export function revokeToken(db: DbOrTx, nodeId: string) {
+	// the hash of a token nobody has
+	db.update(node)
+		.set({ tokenHash: hashToken(newNodeToken()) })
+		.where(eq(node.id, nodeId))
+		.run();
+	notifyNodes();
+}
+
 export function ensureLocalNode(db: DbOrTx, dataDir: string) {
 	const tokenFile = path.join(dataDir, 'local-agent.token');
 	const existing = db.select().from(node).where(eq(node.name, 'local')).get();
@@ -101,6 +127,7 @@ export function join(db: DbOrTx, token: string, hello: AgentHello, now = new Dat
 			.get();
 		// one message for unknown, used and expired tokens alike
 		if (!invite) throw new AppError('unauthenticated', 'This join token is invalid or has expired');
+		if (invite.replaces) return rejoin(tx, invite, hello, now);
 		if (tx.select({ id: node.id }).from(node).where(eq(node.name, invite.name)).get()) {
 			throw new AppError('conflict', `There is already a node called ${invite.name}`);
 		}
@@ -138,6 +165,40 @@ export function join(db: DbOrTx, token: string, hello: AgentHello, now = new Dat
 	});
 }
 
+/**
+ * Enrolls a machine as an existing node again, with a new node token. An
+ * admin asked for it, so what the machine says now is believed: its size,
+ * and the WireGuard key its new agent made. The node keeps its name,
+ * address in the mesh and workloads.
+ */
+function rejoin(
+	tx: DbOrTx,
+	invite: typeof joinToken.$inferSelect,
+	hello: AgentHello,
+	now: Date
+): AgentJoined {
+	const nodeToken = newNodeToken();
+	const row = tx
+		.update(node)
+		.set({
+			tokenHash: hashToken(nodeToken),
+			capacity: null,
+			unconfirmed: null,
+			meshPublicKey: null
+		})
+		.where(eq(node.id, invite.replaces!))
+		.returning()
+		.get();
+	// the node's removal took its replacement tokens with it, so this can't happen; still
+	if (!row) throw new AppError('unauthenticated', 'This join token is invalid or has expired');
+	tx.update(joinToken)
+		.set({ usedAt: now, nodeId: row.id })
+		.where(eq(joinToken.id, invite.id))
+		.run();
+	recordHello(tx, row.id, hello);
+	return { nodeId: row.id, name: row.name, token: nodeToken };
+}
+
 const accountAdapter = (db: DbOrTx, id: string) =>
 	db
 		.select({ adapter: adapterAccount.adapter })
@@ -152,6 +213,14 @@ export function authenticate(db: DbOrTx, token: string | null) {
 		.from(node)
 		.where(eq(node.tokenHash, hashToken(token)))
 		.get();
+}
+
+/** Whether the token `row` was authenticated with is still the node's. */
+export function stillValid(db: DbOrTx, row: NodeRow) {
+	return (
+		db.select({ tokenHash: node.tokenHash }).from(node).where(eq(node.id, row.id)).get()
+			?.tokenHash === row.tokenHash
+	);
 }
 
 /** Memory a machine reports drifts a little between boots; this much more isn't news. */

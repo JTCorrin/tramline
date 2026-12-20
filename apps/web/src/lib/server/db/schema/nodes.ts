@@ -198,6 +198,11 @@ export const joinToken = sqliteTable('join_token', {
 	usedAt: integer('used_at', { mode: 'timestamp_ms' }),
 	/** The node it enrolled. */
 	nodeId: text('node_id').references(() => node.id, { onDelete: 'set null' }),
+	/**
+	 * A replacement token: the existing node it enrolls the machine as again,
+	 * with a new node token, keeping the node's name and workloads.
+	 */
+	replaces: text('replaces').references((): AnySQLiteColumn => node.id, { onDelete: 'cascade' }),
 	...timestamps
 });
 

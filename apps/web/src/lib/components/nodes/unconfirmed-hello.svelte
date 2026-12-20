@@ -63,7 +63,7 @@
 			{/if}
 			<p class="text-muted-foreground">
 				If you didn't reinstall its agent or upgrade the machine, someone may have its node token:
-				remove the node and add it again.
+				replace its token instead.
 			</p>
 		</div>
 		{#if canManage}
