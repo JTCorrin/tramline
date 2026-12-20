@@ -442,6 +442,9 @@ export function replaceToken(
 		rotateLocalToken(ctx.db, ctx.settings.dataDir, row.id);
 		return { name: row.name, join: null };
 	}
+	// checked first: a refused replacement leaves the current token working
+	const url = agentUrl(ctx.db, ctx.settings) ?? origin.replace(/\/$/, '');
+	requireSafeAgentUrl(ctx.settings, url);
 	return ctx.db.transaction((tx) => {
 		revokeToken(tx, row.id);
 		// an earlier replacement token that wasn't used goes too
@@ -460,7 +463,6 @@ export function replaceToken(
 				expiresAt
 			})
 			.run();
-		const url = agentUrl(tx, ctx.settings) ?? origin.replace(/\/$/, '');
 		return {
 			name: row.name,
 			join: {

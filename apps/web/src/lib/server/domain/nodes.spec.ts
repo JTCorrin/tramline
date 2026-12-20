@@ -204,6 +204,18 @@ describe('replacing a node token', () => {
 		expect(authenticate(ctx.db, after)?.id).toBe(local.id);
 	});
 
+	it('needs HTTPS to reach this install from a public address, and keeps the old token if refused', () => {
+		const { ctx } = setup();
+		const created = nodes.createJoinToken(ctx, { name: 'box' }, 'http://x');
+		const first = join(ctx.db, created.token, hello());
+		const box = authenticate(ctx.db, first.token)!;
+		const exposed = { ...ctx, settings: { ...ctx.settings, publicUrl: 'http://203.0.113.5:3000' } };
+		expect(() => nodes.replaceToken(exposed, box.id, 'http://x')).toThrow(
+			'Nodes would reach this install at http://203.0.113.5:3000 over plain HTTP'
+		);
+		expect(authenticate(ctx.db, first.token)?.id).toBe(box.id);
+	});
+
 	it('is for install admins, and goes with its node', () => {
 		const { ctx } = setup();
 		const box = enroll(ctx, 'box');
