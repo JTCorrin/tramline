@@ -132,6 +132,20 @@ describe('joining', () => {
 		nodes.createJoinToken(ctx, { name: 'old' }, 'http://x');
 	});
 
+	it('needs HTTPS to reach this install from a public address', () => {
+		const { ctx } = setup();
+		const exposed = { ...ctx, settings: { ...ctx.settings, publicUrl: 'http://203.0.113.5:3000' } };
+		expect(() => nodes.createJoinToken(exposed, { name: 'far' }, 'http://x')).toThrow(
+			'Nodes would reach this install at http://203.0.113.5:3000 over plain HTTP'
+		);
+		// nothing was made
+		expect(() => nodes.createJoinToken(ctx, { name: 'far' }, 'http://x')).not.toThrow();
+		const allowed = { ...exposed, settings: { ...exposed.settings, insecureHttp: true } };
+		expect(nodes.createJoinToken(allowed, { name: 'far-2' }, 'http://x').command).toContain(
+			'--url http://203.0.113.5:3000'
+		);
+	});
+
 	it('can start cordoned', () => {
 		const { ctx } = setup();
 		expect(enroll(ctx, 'quiet', { cordoned: true }).cordoned).toBe(true);

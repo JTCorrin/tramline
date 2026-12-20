@@ -10,6 +10,8 @@ export interface PlatformSettings {
 	publicUrl: string | null;
 	/** Where nodes reach this install (TRAMLINE_AGENT_URL), when not `publicUrl`. */
 	agentUrl?: string | null;
+	/** TRAMLINE_INSECURE_HTTP: nodes may enroll over plain HTTP to a public address. */
+	insecureHttp?: boolean;
 	/** Who may create an account (TRAMLINE_SIGNUP): anyone, or only people with an invite. */
 	signup?: 'open' | 'invite';
 	/** TRAMLINE_AGENT_UPDATE_HOURS: how often agents are updated; 0 or absent: never automatically. */
