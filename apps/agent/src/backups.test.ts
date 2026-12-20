@@ -212,7 +212,9 @@ describe('Backups.backup', () => {
 		});
 
 		runtime.onExec = () => 0;
-		fetcher.mockResolvedValueOnce(new Response('AccessDenied', { status: 403 }));
+		fetcher.mockResolvedValueOnce(
+			new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 })
+		);
 		expect(await backups.backup(backupJob())).toMatchObject({
 			state: 'failed',
 			error: 'Upload failed: HTTP 403 AccessDenied'
@@ -369,7 +371,9 @@ describe('Backups.restore', () => {
 			state: 'failed',
 			error: 'No download URL for this backup'
 		});
-		fetcher.mockResolvedValueOnce(new Response('NoSuchKey', { status: 404 }));
+		fetcher.mockResolvedValueOnce(
+			new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 })
+		);
 		expect(await backups.restore(restoreJob())).toMatchObject({
 			state: 'failed',
 			error: 'Download failed: HTTP 404 NoSuchKey'
@@ -531,8 +535,9 @@ describe('Backups.drill', () => {
 		expect(
 			(await unchecked.backups.drill(drillJob({ kind: 'postgres', image: 'postgres:17' }))).error
 		).toBe('psql: error: connection refused');
-		broken.fetcher.mockResolvedValueOnce(new Response('gone', { status: 404 }));
-		expect((await broken.backups.drill(drillJob())).error).toBe('Download failed: HTTP 404 gone');
+		// whatever else answered isn't repeated: the URL comes from an organization's settings
+		broken.fetcher.mockResolvedValueOnce(new Response('root:x:0:0:root:/root', { status: 404 }));
+		expect((await broken.backups.drill(drillJob())).error).toBe('Download failed: HTTP 404');
 	});
 });
 

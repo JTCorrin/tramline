@@ -253,7 +253,7 @@ export class Backups {
 			duplex: 'half'
 		} as RequestInit);
 		if (!response.ok) {
-			throw new Error(`Upload failed: HTTP ${response.status} ${await bodyText(response)}`);
+			throw new Error(`Upload failed: ${await failure(response)}`);
 		}
 	}
 
@@ -264,7 +264,7 @@ export class Backups {
 			signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
 		});
 		if (!response.ok || !response.body) {
-			throw new Error(`Download failed: HTTP ${response.status} ${await bodyText(response)}`);
+			throw new Error(`Download failed: ${await failure(response)}`);
 		}
 		await pipeline(
 			Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
@@ -534,5 +534,15 @@ export function tarOf(name: string, file: string) {
 const ignore = () => {};
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const lastLines = (lines: string[]) => lines.slice(-3).join(' ').slice(0, 500);
-const bodyText = async (response: Response) =>
-	(await response.text().catch(() => '')).slice(0, 200);
+/**
+ * What a failed upload or download says: its status and S3's error code (`AccessDenied`), and
+ * nothing else of the response. The URL comes from an organization's backup
+ * storage settings; echoing what answered would let them read whatever their
+ * endpoint's name resolves to from this node.
+ */
+async function failure(response: Response) {
+	const code = (await response.text().catch(() => '')).match(
+		/<Code>([A-Za-z0-9.]{1,64})<\/Code>/
+	)?.[1];
+	return `HTTP ${response.status}${code ? ` ${code}` : ''}`;
+}

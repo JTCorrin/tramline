@@ -333,7 +333,8 @@ export async function testStorage(ctx: Ctx, fetcher: typeof fetch = fetch) {
 	const key = [target.prefix, 'tramline', '.connection-test'].filter(Boolean).join('/');
 	const allowPrivate = isInstallAdmin(ctx) || isLocal(ctx.settings.baseDomain);
 	try {
-		await assertSafeS3Destination(target.endpoint, {
+		// the host each request goes to: with virtual-hosted buckets, `<bucket>.<endpoint host>`
+		await assertSafeS3Destination(objectUrl(target, key).origin, {
 			allowPrivate,
 			allowLoopback: isLocal(ctx.settings.baseDomain),
 			resolve: fetcher === fetch
@@ -384,7 +385,7 @@ export async function deleteObject(
 	if (!target) throw new AppError('conflict', 'Backup storage is not set up any more');
 	// Allow private LAN here since saveStorage already gated non-admin private IPs,
 	// while still enforcing loopback/metadata/mesh SSRF blocking.
-	await assertSafeS3Destination(target.endpoint, {
+	await assertSafeS3Destination(objectUrl(target, row.objectKey).origin, {
 		allowPrivate: true,
 		allowLoopback,
 		resolve: fetcher === fetch
