@@ -1052,6 +1052,21 @@ export const NodeSummary = z.object({
 			offer: z.string().nullable()
 		})
 		.nullable(),
+	/**
+	 * What its agent reported that isn't believed until an install admin
+	 * confirms it: more CPUs, memory or GPUs than it enrolled with, or a new
+	 * WireGuard key. Either can mean its node token was stolen.
+	 */
+	unconfirmed: z
+		.object({
+			cpus: z.number().int().nullable(),
+			memoryMb: z.number().int().nullable(),
+			gpus: z.number().int().nullable(),
+			/** It sent a new WireGuard key; the mesh still uses the old one. */
+			meshKey: z.boolean(),
+			at: z.iso.datetime()
+		})
+		.nullable(),
 	mesh: z
 		.object({
 			address: z.string(),
