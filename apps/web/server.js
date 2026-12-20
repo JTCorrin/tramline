@@ -6,6 +6,7 @@
 // every sign-in and form post, because each request looks like it came from https://.
 import http from 'node:http';
 import process from 'node:process';
+import { CLIENT_IP_HEADER, clientIp, trustedProxies } from './client-ip.js';
 
 const HEADER = 'x-tramline-protocol';
 const own =
@@ -19,11 +20,17 @@ if (own) process.env.PROTOCOL_HEADER = HEADER;
 // BODY_SIZE_LIMIT to change it.
 process.env.BODY_SIZE_LIMIT ??= '12M';
 
+// the client's address, from X-Forwarded-For only when a trusted proxy sent it (see client-ip.js)
+const proxies = trustedProxies(process.env.TRAMLINE_WEB_PROXIES);
+process.env.ADDRESS_HEADER = CLIENT_IP_HEADER;
+
 const { handler } = await import('./build/handler.js');
 
 const server = http.createServer((req, res) => {
 	// set, never passed through: the client doesn't get to choose
 	if (own) req.headers[HEADER] = own;
+	req.headers[CLIENT_IP_HEADER] =
+		clientIp(req.socket.remoteAddress, req.headers['x-forwarded-for'], proxies) ?? '';
 	handler(req, res, () => {
 		res.statusCode = 404;
 		res.end();
