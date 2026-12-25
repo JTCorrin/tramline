@@ -62,7 +62,7 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"dependencies": {
-		"@better-auth/passkey": "1.7.14",
+		"@better-auth/passkey": "1.7.19",
 		"@modelcontextprotocol/sdk": "1.32.2",
 		"@tramline/adapter-aws": "workspace:*",
 		"@tramline/adapter-azure": "workspace:*",
@@ -80,7 +80,7 @@
 		"@tramline/contracts": "workspace:*",
 		"@tramline/mcp": "workspace:*",
 		"@xyflow/svelte": "^1.7.0",
-		"better-auth": "^1.7.14",
+		"better-auth": "^1.7.19",
 		"better-sqlite3": "^13.0.3",
 		"drizzle-orm": "^0.45.4",
 		"mode-watcher": "^1.1.0",
