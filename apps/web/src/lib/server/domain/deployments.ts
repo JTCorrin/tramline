@@ -143,17 +143,19 @@ export function copyDeployment(
 	source: DeploymentRow,
 	options: { createdBy: string | null; dataDir: string; log: string; rebuild?: boolean }
 ) {
-	// snapshots from before volumes existed take the service's volume, so a
-	// database never goes back to keeping its data in the container
-	const config =
-		source.config.volume === undefined
-			? {
-					...source.config,
-					volume: appliedConfig(db, source.serviceId, source.environmentId)?.volume ?? {
-						mountPath: null
-					}
-				}
-			: source.config;
+	const applied = appliedConfig(db, source.serviceId, source.environmentId);
+	const config = {
+		...source.config,
+		// what an install admin lets the service reach now: a copy of an older
+		// deployment doesn't bring back access that was taken away since
+		networking: {
+			...source.config.networking,
+			privateNetworks: applied?.networking.privateNetworks ?? []
+		},
+		// snapshots from before volumes existed take the service's volume, so a
+		// database never goes back to keeping its data in the container
+		volume: source.config.volume ?? applied?.volume ?? { mountPath: null }
+	};
 	const rebuild = options.rebuild && source.config.source?.type === 'repo';
 	// the exact image again: the built one, or the digest the original pulled
 	const image = rebuild ? null : (source.image ?? source.resolvedImage);
