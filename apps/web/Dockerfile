@@ -29,8 +29,9 @@ COPY packages/adapters/vultr/package.json packages/adapters/vultr/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @tramline/web...
 
-# Build the SvelteKit adapter-node server bundle. SvelteKit validates env schemas while analysing routes; the placeholder is scoped to
-# this build step and never baked into the bundle or runtime environment.
+# Build the SvelteKit adapter-node server bundle. SvelteKit validates env schemas while
+# analysing routes; the placeholder is scoped to this build step and never baked into the
+# bundle or runtime environment.
 COPY packages packages
 COPY apps/web apps/web
 RUN TRAMLINE_SECRET_KEY=build-time-placeholder-not-used-at-runtime pnpm --filter @tramline/web build
