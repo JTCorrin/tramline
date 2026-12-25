@@ -198,12 +198,53 @@ describe('control-plane snapshots', () => {
 			fetcher
 		});
 		expect(snapshot).toBe(snapshotName(BUCKET, at(1)));
-		expect(readFileSync(kept, 'utf8')).toBe('the broken database');
+		expect(readFileSync(kept!, 'utf8')).toBe('the broken database');
 		expect(readFileSync(`${kept}-wal`, 'utf8')).toBe('stale wal');
 		expect(existsSync(`${file}-wal`)).toBe(false);
 		const restored = new Database(file, { readonly: true });
 		expect(restored.prepare('select name from organization').get()).toEqual({ name: 'Acme' });
 		restored.close();
+	});
+
+	it('refuses to restore while Tramline has the database open', async () => {
+		const { fetcher } = fakeS3();
+		const source = createTestDb();
+		await snapshotControlPlane(source.$client, {
+			bucket: BUCKET,
+			key: KEY,
+			keep: 5,
+			now: at(1),
+			fetcher
+		});
+		const file = path.join(mkdtempSync(path.join(tmpdir(), 'tramline-test-')), 'tramline.db');
+		const running = new Database(file);
+		running.pragma('journal_mode = WAL');
+		running.exec('create table live (a); insert into live values (1)');
+
+		const restore = () => restoreControlPlane(BUCKET, KEY, file, { now: at(5), fetcher });
+		await expect(restore()).rejects.toThrow('Tramline is still running');
+		expect(running.prepare('select a from live').get()).toEqual({ a: 1 });
+
+		running.close();
+		const { kept } = await restore();
+		const old = new Database(kept!, { readonly: true });
+		expect(old.prepare('select a from live').get()).toEqual({ a: 1 });
+		old.close();
+	});
+
+	it('restores where there was no database, as on a new server', async () => {
+		const { fetcher } = fakeS3();
+		const db = createTestDb();
+		await snapshotControlPlane(db.$client, {
+			bucket: BUCKET,
+			key: KEY,
+			keep: 5,
+			now: at(1),
+			fetcher
+		});
+		const file = path.join(mkdtempSync(path.join(tmpdir(), 'tramline-test-')), 'tramline.db');
+		expect((await restoreControlPlane(BUCKET, KEY, file, { fetcher })).kept).toBeNull();
+		expect(existsSync(file)).toBe(true);
 	});
 
 	it('fails cleanly when the upload is refused', async () => {

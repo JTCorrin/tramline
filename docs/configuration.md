@@ -52,7 +52,7 @@ Encrypted snapshots of Tramline's own database, sent to an S3-compatible bucket.
 | `TRAMLINE_BACKUP_INTERVAL_MINUTES`     | How often to snapshot this install’s database (default 60; 0 turns it off).                                                                                                               |
 | `TRAMLINE_BACKUP_KEEP`                 | Control-plane snapshots kept in the bucket (default 72).                                                                                                                                  |
 
-**Restoring one** needs a copy of Tramline's repository and Node 24 for now, as the release image doesn't include the command. With the same `TRAMLINE_SECRET_KEY` and `TRAMLINE_BACKUP_S3_*` settings, `pnpm --filter @tramline/web restore-control-plane` takes `--list` to show the snapshots, `--check` to test that one can be restored, and `--yes` to restore it to `TRAMLINE_DATABASE_PATH` while Tramline is stopped.
+To restore one, see [Recover Tramline](recovery.md).
 
 ## Docker Compose
 

@@ -1,10 +1,13 @@
 import Database from 'better-sqlite3';
 import { hkdfSync } from 'node:crypto';
 import {
+	closeSync,
 	createReadStream,
 	createWriteStream,
 	existsSync,
 	mkdtempSync,
+	openSync,
+	readSync,
 	renameSync,
 	rmSync,
 	statSync
@@ -257,6 +260,40 @@ export async function drillControlPlane(
 	}
 }
 
+function isDatabase(file: string) {
+	if (!existsSync(file)) return false;
+	const header = Buffer.alloc(16);
+	const fd = openSync(file, 'r');
+	try {
+		readSync(fd, header, 0, header.length, 0);
+	} finally {
+		closeSync(fd);
+	}
+	return header.toString('latin1') === 'SQLite format 3\0';
+}
+
+/**
+ * Refuses while anything has the database open, by asking SQLite for the lock
+ * every open connection shares. It works between containers on one machine too.
+ */
+function assertNotInUse(databasePath: string) {
+	// opening a file that isn't a database would delete its WAL, which may be all that's left
+	if (!isDatabase(databasePath)) return;
+	let db: Database.Database | undefined;
+	try {
+		db = new Database(databasePath, { timeout: 1000 });
+		db.pragma('locking_mode = EXCLUSIVE');
+		db.exec('BEGIN EXCLUSIVE; ROLLBACK');
+	} catch (error) {
+		if ((error as { code?: string }).code?.startsWith('SQLITE_BUSY')) {
+			throw new Error('Tramline is still running. Stop it first, then restore.', { cause: error });
+		}
+		// a damaged database is a reason to restore, not to refuse
+	} finally {
+		db?.close();
+	}
+}
+
 /**
  * Replaces the database file with a snapshot. Only while Tramline is stopped:
  * the current file is kept next to it, and the WAL files are moved aside so
@@ -272,6 +309,7 @@ export async function restoreControlPlane(
 		fetcher = fetch
 	}: { name?: string; now?: Date; fetcher?: typeof fetch } = {}
 ) {
+	assertNotInUse(databasePath);
 	const staging = `${databasePath}.restoring`;
 	const snapshot = await fetchSnapshot(bucket, key, staging, { name, fetcher });
 	const check = new Database(staging, { readonly: true });
@@ -281,10 +319,13 @@ export async function restoreControlPlane(
 	} finally {
 		check.close();
 	}
+	// it may have been started again during the download
+	assertNotInUse(databasePath);
 	const kept = `${databasePath}.before-restore-${now.toISOString().replace(/[:.]/g, '-')}`;
+	const hadOne = existsSync(databasePath);
 	for (const suffix of ['', '-wal', '-shm']) {
 		if (existsSync(databasePath + suffix)) renameSync(databasePath + suffix, kept + suffix);
 	}
 	renameSync(staging, databasePath);
-	return { snapshot, kept };
+	return { snapshot, kept: hadOne ? kept : null };
 }

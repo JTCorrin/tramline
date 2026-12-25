@@ -33,6 +33,7 @@
 
 ## Run it
 
+- [Recover Tramline](recovery.md) if its server is lost
 - [Logs, metrics and alerts](monitoring.md)
 - [People and accounts](team.md)
 
