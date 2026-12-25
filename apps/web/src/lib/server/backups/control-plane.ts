@@ -261,9 +261,14 @@ export async function drillControlPlane(
 }
 
 function isDatabase(file: string) {
-	if (!existsSync(file)) return false;
 	const header = Buffer.alloc(16);
-	const fd = openSync(file, 'r');
+	let fd: number;
+	try {
+		fd = openSync(file, 'r');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
+	}
 	try {
 		readSync(fd, header, 0, header.length, 0);
 	} finally {
