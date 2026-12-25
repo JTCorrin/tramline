@@ -10,7 +10,7 @@ import {
 	type ServiceConfig,
 	type TransferReport
 } from '@tramline/contracts';
-import { and, desc, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
 import type { Secrets } from '../crypto';
@@ -40,6 +40,7 @@ import { servesEnvironment } from '../nodes/reconciler/schedule';
 import { volumeName } from '../nodes/volumes';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
+import { hasActiveJob } from './backups/records';
 import { copyDeployment } from './deployments';
 import { drain } from './nodes';
 import { appliedConfig, getStaged, saveStaged } from './staging';
@@ -280,6 +281,9 @@ function planFor(
 			itemProblems.push("Its data isn't on this node");
 		}
 		if (data && meshProblem) itemProblems.push(meshProblem);
+		if (data && hasActiveJob(db, vol.id)) {
+			itemProblems.push('A backup or restore of its data is running; move it once that finishes');
+		}
 		if (data && to.spot)
 			itemProblems.push(`${to.name} is a spot machine, and data stays off those`);
 		if (!data && to.spot && !mayUseSpot(dep.config)) {
@@ -751,6 +755,17 @@ function advance(db: DbOrTx, settings: Ctx['settings'], m: MoveRow, now: number)
 	const next = m.deploymentId
 		? db.select().from(deployment).where(eq(deployment.id, m.deploymentId)).get()
 		: undefined;
+	// someone deployed the service meanwhile, and that took over: it's what has to come up now.
+	// Going back to the source would undo it, and lose what it has written on the target
+	if (next && (next.status === 'failed' || next.status === 'removed')) {
+		const newer = newestAfter(db, next);
+		if (newer) {
+			const following = { deploymentId: newer.id, progressAt: new Date(now) };
+			db.update(serviceMove).set(following).where(eq(serviceMove.id, m.id)).run();
+			advance(db, settings, { ...m, ...following }, now);
+			return true;
+		}
+	}
 	if (next && (next.status === 'active' || next.status === 'crashed')) {
 		db.update(serviceMove)
 			.set({
@@ -773,7 +788,18 @@ function advance(db: DbOrTx, settings: Ctx['settings'], m: MoveRow, now: number)
 		);
 		return true;
 	}
-	if (now - (m.progressAt ?? m.createdAt).getTime() > SWITCH_TIMEOUT_MS) {
+	const waited = now - (m.progressAt ?? m.createdAt).getTime();
+	// a build has a time limit of its own, and says so if it fails
+	if (next.status === 'building') {
+		if (waited > 60_000) {
+			db.update(serviceMove)
+				.set({ progressAt: new Date(now) })
+				.where(eq(serviceMove.id, m.id))
+				.run();
+		}
+		return false;
+	}
+	if (waited > SWITCH_TIMEOUT_MS) {
 		fail(
 			db,
 			settings,
@@ -783,6 +809,24 @@ function advance(db: DbOrTx, settings: Ctx['settings'], m: MoveRow, now: number)
 		return true;
 	}
 	return false;
+}
+
+/** The service's newest deployment since `dep` that runs or is on its way to. */
+function newestAfter(db: DbOrTx, dep: DeploymentRow) {
+	return db
+		.select()
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, dep.serviceId),
+				eq(deployment.environmentId, dep.environmentId),
+				ne(deployment.id, dep.id),
+				gte(deployment.createdAt, dep.createdAt),
+				inArray(deployment.status, ['queued', ...LIVE])
+			)
+		)
+		.orderBy(desc(deployment.createdAt), desc(deployment.id))
+		.get();
 }
 
 /** The data is on the target: its home moves there, and a new deployment starts there. */
@@ -802,6 +846,31 @@ function switchOver(db: DbOrTx, settings: Ctx['settings'], m: MoveRow) {
 		m.createdBy,
 		`Moved from ${m.fromNodeName} to ${m.toNodeName}: its data was copied (${m.sentBytes} bytes, checked)`
 	);
+	// deploys that waited for the copy go to the target too, and come after this one, which
+	// only brings back what ran before; otherwise it would replace them
+	const waiting = db
+		.select()
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, m.serviceId!),
+				eq(deployment.environmentId, m.environmentId!),
+				eq(deployment.status, 'queued'),
+				ne(deployment.id, next.id)
+			)
+		)
+		.orderBy(asc(deployment.createdAt))
+		.all();
+	for (const d of waiting) {
+		const config = { ...d.config, deploy: { ...d.config.deploy, node: m.toNodeId } };
+		db.update(deployment).set({ config }).where(eq(deployment.id, d.id)).run();
+	}
+	if (waiting[0]) {
+		db.update(deployment)
+			.set({ createdAt: new Date(waiting[0].createdAt.getTime() - 1) })
+			.where(eq(deployment.id, next.id))
+			.run();
+	}
 	db.update(serviceMove)
 		.set({
 			status: 'switching',
