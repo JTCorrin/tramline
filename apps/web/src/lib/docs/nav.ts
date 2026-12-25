@@ -8,7 +8,8 @@ export const DOCS_NAV = [
 		pages: [
 			{ slug: 'install', title: 'Install Tramline' },
 			{ slug: 'agent-install', title: 'Install with an AI agent' },
-			{ slug: 'first-deploy', title: 'Your first deploy' }
+			{ slug: 'first-deploy', title: 'Your first deploy' },
+			{ slug: 'guides', title: 'Guides on the canvas' }
 		]
 	},
 	{

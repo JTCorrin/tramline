@@ -6,6 +6,7 @@ import { publicUrl, tcpProxyHost } from '../settings';
 import { requireEnvironment } from './access';
 import type { Ctx } from './context';
 import { latestStatuses } from './deployments';
+import { onCanvas } from './guides';
 import { referencedServices } from './resolve';
 import { sourceLabel } from './staging';
 import { hasStaged, loadEnvironmentState } from './state';
@@ -71,6 +72,7 @@ export function get(ctx: Ctx, environmentId: string): Canvas {
 					: null,
 			nodes: placedOn.get(svc.service.id) ?? []
 		})),
-		edges
+		edges,
+		guides: onCanvas(ctx, env, state, statuses)
 	};
 }

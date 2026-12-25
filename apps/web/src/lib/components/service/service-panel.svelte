@@ -9,6 +9,7 @@
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import XIcon from '@lucide/svelte/icons/x';
 	import type { CanvasService, ServiceConfigPatch, ServiceConfigView } from '@tramline/contracts';
+	import { tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import BackupsPanel from './backups-panel.svelte';
 	import BucketPanel from './bucket-panel.svelte';
@@ -24,11 +25,19 @@
 	let {
 		workspace,
 		service,
+		tab = $bindable('deployments'),
+		section = $bindable(),
 		onclose
-	}: { workspace: Workspace; service: CanvasService; onclose: () => void } = $props();
+	}: {
+		workspace: Workspace;
+		service: CanvasService;
+		tab?: string;
+		/** A part of the tab to scroll to, once: `networking` in Settings. */
+		section?: string;
+		onclose: () => void;
+	} = $props();
 
 	const client = api();
-	let tab = $state('deployments');
 	let view = $state<ServiceConfigView>();
 	let suggestions = $state<string[]>([]);
 
@@ -53,6 +62,13 @@
 			if (current) suggestions = s;
 		}, reportError);
 		return () => (current = false);
+	});
+
+	$effect(() => {
+		if (!section || !view) return;
+		const id = `settings-${section}`;
+		section = undefined;
+		tick().then(() => document.getElementById(id)?.scrollIntoView({ block: 'start' }));
 	});
 
 	async function stage(patch: ServiceConfigPatch) {

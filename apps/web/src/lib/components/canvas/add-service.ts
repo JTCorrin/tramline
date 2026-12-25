@@ -8,6 +8,8 @@ export type AddServiceAction =
 	/** A self-hosted bucket: S3-compatible storage, run on a node. */
 	| { kind: 'bucket' }
 	| { kind: 'empty' }
+	/** The guide picker, or one guide. */
+	| { kind: 'guide'; guide?: string }
 	/** The template gallery, or one template in it. */
 	| { kind: 'template'; template?: string };
 

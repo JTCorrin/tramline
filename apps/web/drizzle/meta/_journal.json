@@ -428,6 +428,13 @@
       "when": 1798222454807,
       "tag": "0060_backup_storage_private",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1798234726184,
+      "tag": "0061_canvas_guides",
+      "breakpoints": true
     }
   ]
 }

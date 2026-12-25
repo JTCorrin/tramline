@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import DocsGuide from '#lib/components/guides/docs-guide.svelte';
 	import { copyText } from '#lib/clipboard.js';
 	import type { Attachment } from 'svelte/attachments';
 	import type { PageProps } from './$types';
@@ -26,6 +27,9 @@
 
 <div class="mx-auto flex w-full max-w-6xl gap-10 px-6 py-10">
 	<main class="min-w-0 flex-1">
+		{#if data.guide}
+			{#key data.guide.id}<DocsGuide guide={data.guide} />{/key}
+		{/if}
 		{#key data.doc.slug}
 			<article
 				class="docs prose max-w-3xl prose-zinc dark:prose-invert"

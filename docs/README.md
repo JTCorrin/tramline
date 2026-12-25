@@ -4,6 +4,7 @@
 
 - [Install Tramline](install.md), or [point an AI agent at the install guide](agent-install.md)
 - [Your first deploy](first-deploy.md)
+- [Guides on the canvas](guides.md)
 - [Settings](configuration.md)
 - [Update Tramline](updating.md)
 

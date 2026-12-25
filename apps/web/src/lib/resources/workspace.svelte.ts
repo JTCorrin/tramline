@@ -99,7 +99,8 @@ export class Workspace {
 	}
 
 	#onEvent(event: ProjectEvent) {
-		this.version++;
+		// a guide is only on the canvas: nothing in the panels changed
+		if (event.type !== 'guides') this.version++;
 		if (event.type === 'environments') this.refreshEnvironments();
 		if (event.environmentId && event.environmentId !== this.environmentId) return;
 		// coalesce bursts (e.g. a deploy publishes several events)

@@ -9,6 +9,7 @@ export * from './domains';
 export * from './environments';
 export * from './errors';
 export * from './github';
+export * from './guides';
 export * from './ids';
 export * from './metrics';
 export * from './moves';

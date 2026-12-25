@@ -38,7 +38,7 @@
 			.filter(Boolean);
 </script>
 
-<section class="space-y-4">
+<section class="scroll-mt-4 space-y-4" id="settings-networking">
 	<div class="flex items-center justify-between">
 		<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Networking</h3>
 		<DocsLink page="networking">Ways to reach a service</DocsLink>

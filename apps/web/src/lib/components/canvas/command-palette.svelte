@@ -10,7 +10,8 @@
 	import { api } from '#lib/api.js';
 	import TemplateIcon from '#lib/components/templates/template-icon.svelte';
 	import LayoutTemplateIcon from '@lucide/svelte/icons/layout-template';
-	import type { TemplateSummary } from '@tramline/contracts';
+	import ListChecksIcon from '@lucide/svelte/icons/list-checks';
+	import type { GuideSummary, TemplateSummary } from '@tramline/contracts';
 	import { DATABASES, type AddServiceAction } from './add-service';
 	import ServiceIcon from './service-icon.svelte';
 
@@ -39,6 +40,20 @@
 			);
 	});
 
+	// guides are found by typing, not listed: the palette is long enough
+	let query = $state('');
+	let guides = $state<GuideSummary[]>([]);
+	$effect(() => {
+		if (!open) return;
+		query = '';
+		api()
+			.guides.list()
+			.then(
+				(list) => (guides = list),
+				() => {}
+			);
+	});
+
 	function run(fn: () => void) {
 		open = false;
 		// let the palette finish closing so a dialog opened by `fn` doesn't treat this click as outside it
@@ -56,7 +71,10 @@
 />
 
 <Command.Dialog bind:open title="Command palette" description="Add services or jump around">
-	<Command.Input placeholder="Add a service, open a service, switch environment…" />
+	<Command.Input
+		placeholder="Add a service, open a service, switch environment…"
+		bind:value={query}
+	/>
 	<Command.List>
 		<Command.Empty>No results.</Command.Empty>
 		<Command.Group heading="Add">
@@ -84,7 +102,28 @@
 			<Command.Item onSelect={() => run(() => onadd({ kind: 'empty' }))}>
 				<SquareDashedIcon /> Empty Service
 			</Command.Item>
+			<Command.Item
+				value="guide step by step help how to docs"
+				onSelect={() => run(() => onadd({ kind: 'guide' }))}
+			>
+				<ListChecksIcon /> Guide…
+				<span class="ml-auto text-xs text-muted-foreground">Step-by-step help</span>
+			</Command.Item>
 		</Command.Group>
+		{#if query.trim()}
+			<Command.Group heading="Guides">
+				{#each guides as guide (guide.id)}
+					<Command.Item
+						value="guide {guide.title}"
+						keywords={guide.keywords}
+						onSelect={() => run(() => onadd({ kind: 'guide', guide: guide.id }))}
+					>
+						<ListChecksIcon />
+						{guide.title}
+					</Command.Item>
+				{/each}
+			</Command.Group>
+		{/if}
 		<Command.Separator />
 		<Command.Group heading="Templates">
 			{#each templates as t (t.id)}

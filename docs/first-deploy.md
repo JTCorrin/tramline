@@ -2,6 +2,8 @@
 
 This takes about ten minutes. You'll run a web app and a database, connect them, and see how changes work in Tramline. You need [Tramline installed](install.md) and an account.
 
+**Prefer to follow along in Tramline?** On a project's canvas, choose **Show me how**, or press <kbd>⌘K</kbd> and choose **Guide…**. See [Guides on the canvas](guides.md).
+
 ## 1. Create a project
 
 On **Projects**, create one and name it, say, `Shop`. A project opens on its canvas, with one environment called `production`.
@@ -12,7 +14,7 @@ On **Projects**, create one and name it, say, `Shop`. A project opens on its can
 2. Choose **Docker Image** and enter `traefik/whoami`, a tiny web server that prints each request it gets.
 3. Open the service and go to **Settings → Networking**. Set **Port** to `80` and turn on **Public domain**.
 
-Nothing is running yet. The bar at the bottom of the canvas shows your staged changes.
+Nothing is running yet. The bar at the top of the canvas shows your staged changes.
 
 ## 3. Deploy
 
