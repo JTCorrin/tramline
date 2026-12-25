@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { pack } from 'tar-stream';
 import type {
 	ContainerRuntime,
 	ContainerStats,
@@ -12,6 +14,15 @@ import type {
 	RegistryAuth,
 	RunSpec
 } from './runtime';
+
+/** What BuildKit writes for an image, as small as it gets. */
+export function imageArchive(...names: string[]) {
+	const tar = pack();
+	tar.entry({ name: 'manifest.json' }, JSON.stringify([{ RepoTags: names }]));
+	tar.finalize();
+	return buffer(tar as unknown as NodeJS.ReadableStream);
+}
+export const IMAGE_ARCHIVE = await imageArchive('tramline/svc_1:dep_1');
 
 /** In-memory ContainerRuntime for tests. */
 export class FakeRuntime implements ContainerRuntime {

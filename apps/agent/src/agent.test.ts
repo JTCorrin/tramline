@@ -11,7 +11,7 @@ import { Agent } from './agent';
 import { encrypt } from './backups';
 import { ControlPlane, ControlPlaneError } from './client';
 import { HELPER_NAME, SelfUpdater } from './self-update';
-import { desiredState, FakeRuntime, fakeTools, stateDirWithTools } from './testing';
+import { desiredState, FakeRuntime, imageArchive, fakeTools, stateDirWithTools } from './testing';
 
 function fakeClient(desired: (DesiredState | null)[] = []) {
 	const calls = {
@@ -359,12 +359,13 @@ describe('Agent builds', () => {
 	function setup(desired: DesiredState[]) {
 		const runtime = new FakeRuntime();
 		const stateDir = stateDirWithTools();
-		runtime.onExec = (cmd, { onLine }) => {
+		runtime.onExec = async (cmd, { onLine, stdout }) => {
 			if (cmd[0] === 'sh') onLine('stdout', 'c'.repeat(40));
 			if (cmd[0] === 'test') return 1;
 			if (cmd[0] === 'buildctl' && cmd[1] === 'build') {
 				const name = cmd.at(-1)!.replace('type=docker,name=', '');
 				runtime.images.set(name, { id: `sha256:${name.split(':')[1]}`, created: Date.now() });
+				stdout?.write(await imageArchive(name));
 			}
 			return 0;
 		};

@@ -96,7 +96,21 @@ export const outOfMemoryError = (limitMb: number) =>
 /** Maximum Trivy JSON report buffered in memory. */
 export const MAX_SCAN_JSON_BYTES = 50 * 1024 * 1024;
 export const MAX_DB_UPDATE_LINES = 100;
-export const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * A build's variables under names of Tramline's own, for the environment of
+ * the builder's tools. Under their own names, a service's variables would
+ * configure those tools: `BUILDKIT_HOST` picks who builds the image, and
+ * `PATH` which program `buildctl` is.
+ */
+export function secretEnvironment(secrets: Record<string, string>) {
+	const names = Object.keys(secrets).map((key, i) => [key, `TRAMLINE_SECRET_${i}`] as const);
+	return {
+		/** Each variable's key, and the name its value goes by. */
+		names,
+		env: Object.fromEntries(names.map(([key, name]) => [name, secrets[key]!]))
+	};
+}
 
 /** A signal that never aborts, for callers without a deadline. */
 export const NEVER = new AbortController().signal;
@@ -154,15 +168,16 @@ export const CLONE_SCRIPT = [
 
 /**
  * Invokes `railpack prepare` reading secret values from the container environment so
- * Docker's exec command line never carries secret values.
+ * Docker's exec command line never carries secret values. Each key is given as
+ * `KEY=VARIABLE`, the environment variable its value is in.
  */
 export const RAILPACK_PREPARE_SCRIPT = [
 	'set -e',
 	'bin="$1"; shift',
 	'keys="$1"; shift',
 	'for k in $keys; do',
-	'  eval "v=\\${$k}"',
-	'  set -- "$@" --env "$k=$v"',
+	'  eval "v=\\${${k#*=}}"',
+	'  set -- "$@" --env "${k%%=*}=$v"',
 	'done',
 	'exec "$bin" "$@"'
 ].join('\n');

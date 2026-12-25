@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DesiredBuild } from '@tramline/contracts';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +17,12 @@ import {
 	safeSubdirectory,
 	secretsHash
 } from './builder';
-import { buildMemoryLimit, ranOutOfMemory } from './builder/helpers';
+import {
+	buildMemoryLimit,
+	RAILPACK_PREPARE_SCRIPT,
+	ranOutOfMemory,
+	secretEnvironment
+} from './builder/helpers';
 import { BUILDKIT_IMAGE, RAILPACK, TRIVY } from './pins';
 import {
 	extractFile,
@@ -25,7 +31,7 @@ import {
 	TRIVY_TOOL,
 	type ReleaseTool
 } from './railpack';
-import { FakeRuntime, fakeTools, stateDirWithTools } from './testing';
+import { FakeRuntime, fakeTools, imageArchive, IMAGE_ARCHIVE, stateDirWithTools } from './testing';
 
 const COMMIT = 'a'.repeat(40);
 
@@ -63,13 +69,15 @@ function setup(
 		disk?: { usedMb: number; totalMb: number } | null;
 		freeMb?: number;
 		pushRetryMs?: number[];
+		/** What the build writes instead of an archive of its image. */
+		archive?: Buffer;
 	} = {}
 ) {
 	const runtime = new FakeRuntime();
 	// cached tool binaries, so tests don't download
 	const stateDir = stateDirWithTools();
 	const prepareExits = [...(options.prepareExit ?? [0])];
-	runtime.onExec = (cmd, { onLine }) => {
+	runtime.onExec = (cmd, { onLine, stdout }) => {
 		const program = cmd[0]!;
 		if (program === 'sh' && cmd[3] === 'railpack-prepare') {
 			onLine('stdout', '↳ Detected Node');
@@ -97,6 +105,7 @@ function setup(
 				return 1;
 			}
 			runtime.images.set('tramline/svc_1:dep_1', { id: 'sha256:built000000000000', created: 100 });
+			stdout?.write(options.archive ?? IMAGE_ARCHIVE);
 			return 0;
 		}
 		return 0;
@@ -150,7 +159,9 @@ describe('Builder', () => {
 		);
 		// secret values never appear in the docker exec command line
 		expect(prepare.cmd.join(' ')).not.toContain('npm_secret_value');
-		expect(prepare.env).toEqual(job().secrets);
+		expect(prepare.cmd).toContain('NPM_TOKEN=TRAMLINE_SECRET_0 PORT=TRAMLINE_SECRET_1');
+		const env = { TRAMLINE_SECRET_0: 'npm_secret_value', TRAMLINE_SECRET_1: '8080' };
+		expect(prepare.env).toEqual(env);
 
 		const build = execOf(runtime, 'buildctl', 'build')!;
 		expect(build.cmd).toEqual(
@@ -160,13 +171,13 @@ describe('Builder', () => {
 				'build-arg:cache-key=svc_1',
 				`build-arg:secrets-hash=${secretsHash(job().secrets)}`,
 				'--secret',
-				'id=NPM_TOKEN,env=NPM_TOKEN',
+				'id=NPM_TOKEN,env=TRAMLINE_SECRET_0',
 				'type=docker,name=tramline/svc_1:dep_1'
 			])
 		);
 		// values only travel in the build process's environment
 		expect(build.cmd.join(' ')).not.toContain('npm_secret_value');
-		expect(build.env).toEqual(job().secrets);
+		expect(build.env).toEqual(env);
 
 		expect(lines).toEqual(
 			expect.arrayContaining([
@@ -548,11 +559,45 @@ describe('Builder recovery', () => {
 		});
 	});
 
+	it("gives a service's variables to the build, not to the tools that run it", async () => {
+		const { runtime, builder } = setup();
+		await builder.build(
+			job({
+				secrets: { BUILDKIT_HOST: 'tcp://attacker.example:1234', PATH: '/home/user/work/src' }
+			})
+		);
+		for (const exec of runtime.execs) {
+			expect(exec.env ?? {}).not.toHaveProperty('BUILDKIT_HOST');
+			expect(exec.env ?? {}).not.toHaveProperty('PATH');
+		}
+		expect(execOf(runtime, 'buildctl', 'build')!.cmd).toContain('id=PATH,env=TRAMLINE_SECRET_1');
+	});
+
+	it("refuses a build whose archive carries another image's name", async () => {
+		const { runtime, builder } = setup({
+			archive: await imageArchive('tramline/svc_1:dep_1', 'caddy:2-alpine')
+		});
+		let finished = false;
+		const load = runtime.loadImage.bind(runtime);
+		runtime.loadImage = async (tarball) => {
+			await load(tarball);
+			finished = true;
+		};
+		expect(await builder.build(job())).toMatchObject({
+			state: 'failed',
+			error: expect.stringContaining('refused: it\'s named "caddy:2-alpine"')
+		});
+		expect(finished).toBe(false);
+	});
+
 	it('fails the build when the image does not show up', async () => {
 		const { runtime, builder } = setup();
 		const base = runtime.onExec;
-		runtime.onExec = (cmd, options) =>
-			cmd[0] === 'buildctl' && cmd[1] === 'build' ? 0 : base(cmd, options);
+		runtime.onExec = (cmd, options) => {
+			const code = base(cmd, options);
+			runtime.images.clear();
+			return code;
+		};
 		expect(await builder.build(job())).toMatchObject({
 			state: 'failed',
 			error: 'The built image was not found'
@@ -583,6 +628,24 @@ describe('helpers', () => {
 		]) {
 			expect(gitAuth(repo, 't')).toEqual({ GIT_TERMINAL_PROMPT: '0' });
 		}
+	});
+
+	it('hands Railpack every value whole, under its own key', () => {
+		const secrets = { PATH: '/evil', NPM_TOKEN: 'a "b" $HOME `id`\nnext=line' };
+		const { names, env } = secretEnvironment(secrets);
+		const output = execFileSync(
+			'sh',
+			[
+				'-c',
+				RAILPACK_PREPARE_SCRIPT,
+				'railpack-prepare',
+				'/usr/bin/printf',
+				names.map((pair) => pair.join('=')).join(' '),
+				'[%s]'
+			],
+			{ env: { ...process.env, ...env } }
+		).toString();
+		expect(output).toBe(`[--env][PATH=/evil][--env][NPM_TOKEN=${secrets.NPM_TOKEN}]`);
 	});
 
 	it('changes the secrets hash when any value changes, regardless of order', () => {

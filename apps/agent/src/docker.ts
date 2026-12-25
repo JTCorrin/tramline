@@ -1,6 +1,6 @@
 import Docker from 'dockerode';
 import readline from 'node:readline';
-import { PassThrough, type Readable } from 'node:stream';
+import { finished, PassThrough, type Readable } from 'node:stream';
 import { pack } from 'tar-stream';
 import {
 	LABELS,
@@ -360,8 +360,14 @@ export class DockerRuntime implements ContainerRuntime {
 	}
 
 	async loadImage(tarball: NodeJS.ReadableStream) {
-		const stream = await this.docker.loadImage(tarball);
+		// a tarball cut short never ends the request by itself
+		const cut = new AbortController();
+		const unwatch = finished(tarball, { writable: false }, (error) => {
+			if (error) cut.abort(error);
+		});
+		const stream = await this.docker.loadImage(tarball, { abortSignal: cut.signal });
 		await follow(this.docker, stream);
+		unwatch();
 	}
 
 	async repoDigest(reference: string) {

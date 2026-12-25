@@ -10,7 +10,6 @@ import {
 	cacheVolume,
 	cancelled,
 	CLONE_SCRIPT,
-	ENV_KEY,
 	failure,
 	gitAuth,
 	jobContainerName,
@@ -27,12 +26,14 @@ import {
 	runTrivyScan,
 	safeSubdirectory,
 	SCAN_SCOPE,
+	secretEnvironment,
 	secretsHash,
 	TOOLS,
 	TRIVY_CACHE,
 	TRIVY_PATH,
 	WORK
 } from './builder/helpers';
+import { copyImageArchive, RefusedImage } from './builder/image-archive';
 import { BUILDKIT_IMAGE, RAILPACK } from './pins';
 import { RAILPACK_TOOL, releaseBinary, TRIVY_TOOL, type ReleaseTool } from './railpack';
 import { LABELS, type ContainerRuntime, type RegistryAuth } from './runtime';
@@ -183,9 +184,10 @@ export class Builder {
 				job.builder === 'dockerfile' || (await run(['test', '-f', dockerfile])) === 0;
 
 			// secrets are named on the command line, but their values only ever travel in the build's environment
-			const secretFlags = Object.keys(job.secrets).flatMap((key) => [
+			const secrets = secretEnvironment(job.secrets);
+			const secretFlags = secrets.names.flatMap(([key, variable]) => [
 				'--secret',
-				`id=${key},env=${key}`
+				`id=${key},env=${variable}`
 			]);
 			const scanning = job.scan !== 'off';
 			const tarball = `${work}/image.tar`;
@@ -215,12 +217,6 @@ export class Builder {
 				];
 			} else {
 				say(`Building with Railpack ${RAILPACK.version}`);
-				const envKeys: string[] = [];
-				const literalEnvFlags: string[] = [];
-				for (const [key, value] of Object.entries(job.secrets)) {
-					if (ENV_KEY.test(key)) envKeys.push(key);
-					else literalEnvFlags.push('--env', `${key}=${value}`);
-				}
 				const prepareArgs = [
 					'prepare',
 					context,
@@ -229,22 +225,21 @@ export class Builder {
 					'--info-out',
 					`${work}/plan/railpack-info.json`,
 					...(job.buildCommand ? ['--build-cmd', job.buildCommand] : []),
-					...(job.startCommand ? ['--start-cmd', job.startCommand] : []),
-					...literalEnvFlags
+					...(job.startCommand ? ['--start-cmd', job.startCommand] : [])
 				];
 				// Keep secret values out of docker exec's command line: pass them in env and
-				// expand valid identifiers into `--env KEY=VALUE` inside the builder container.
+				// expand them into `--env KEY=VALUE` inside the builder container.
 				const prepare = [
 					'sh',
 					'-c',
 					RAILPACK_PREPARE_SCRIPT,
 					'railpack-prepare',
 					RAILPACK_PATH,
-					envKeys.join(' '),
+					secrets.names.map((pair) => pair.join('=')).join(' '),
 					...prepareArgs
 				];
-				let planned = await run(prepare, job.secrets);
-				if (planned === 75) planned = await run(prepare, job.secrets); // transient, e.g. a download failed
+				let planned = await run(prepare, secrets.env);
+				if (planned === 75) planned = await run(prepare, secrets.env); // transient, e.g. a download failed
 				if (planned !== 0) return failed('Railpack could not plan this app');
 				buildctl = [
 					'buildctl',
@@ -270,15 +265,17 @@ export class Builder {
 			// so one that's refused never reaches Docker
 			let scan: ScanResult | null = null;
 			if (scanning) {
-				if ((await run(buildctl, job.secrets)) !== 0)
+				if ((await run(buildctl, secrets.env)) !== 0)
 					return failed('The build failed; see the build log');
 				scan = await runTrivyScan(this.runtime, name, ['--input', tarball], job.scan, work, say);
 				if (refused(scan, job.scan))
 					return report('failed', { commit, scan, error: refusal(scan) });
-				if ((await this.#load((stdout) => run(['cat', tarball], undefined, stdout))) !== 0)
+				if (
+					(await this.#load(job.image, (stdout) => run(['cat', tarball], undefined, stdout))) !== 0
+				)
 					throw new Error('Could not load the built image');
 			} else {
-				const built = await this.#load((stdout) => run(buildctl, job.secrets, stdout));
+				const built = await this.#load(job.image, (stdout) => run(buildctl, secrets.env, stdout));
 				if (built !== 0) return failed('The build failed; see the build log');
 			}
 
@@ -415,15 +412,25 @@ export class Builder {
 
 	/**
 	 * Streams an image tarball written by a builder command into Docker, and
-	 * returns the command's exit code.
+	 * returns the command's exit code. Only `image` gets in, whatever names the
+	 * tarball asks for: see `copyImageArchive`.
 	 */
-	async #load(produce: (stdout: NodeJS.WritableStream) => Promise<number>) {
+	async #load(image: string, produce: (stdout: NodeJS.WritableStream) => Promise<number>) {
 		const tarball = new PassThrough();
-		const loaded = this.runtime.loadImage(tarball);
+		const checked = new PassThrough();
+		const loaded = this.runtime.loadImage(checked);
+		const copied = copyImageArchive(tarball, checked, image);
+		// Docker's own error says more than the copy it cut off; a refusal comes before both
+		const done = Promise.allSettled([copied, loaded]).then(([copy, load]) => {
+			if (copy.status === 'rejected' && copy.reason instanceof RefusedImage) throw copy.reason;
+			if (load.status === 'rejected') throw load.reason;
+			if (copy.status === 'rejected') throw copy.reason;
+		});
+		done.catch(() => {}); // handled below, once the command has finished
 		// the exec's output stream ends `tarball` once everything is flushed; ending it here
 		// instead would cut off data still buffered for a slower `docker load`
 		const code = await produce(tarball);
-		await loaded.catch((error) => {
+		await done.catch((error) => {
 			if (code === 0) throw error;
 		});
 		return code;
