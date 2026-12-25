@@ -1,9 +1,12 @@
 import { NetworkingConfig } from '@tramline/contracts';
+import { eq } from 'drizzle-orm';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { deployment } from '../db/schema';
 import * as changes from '../domain/changes';
+import * as deployments from '../domain/deployments';
 import * as environments from '../domain/environments';
 import * as metrics from '../domain/metrics';
 import * as nodes from '../domain/nodes';
@@ -50,6 +53,23 @@ function setup() {
 }
 
 describe('containment', () => {
+	it('does not bring back private ranges by rolling back', () => {
+		const { ctx, env, add } = setup();
+		const nas = add(['10.0.0.0/8', '192.168.1.20']);
+		changes.deploy(ctx, env.id);
+		const before = ctx.db.select().from(deployment).where(eq(deployment.serviceId, nas.id)).get();
+		const ranges = (id: string) =>
+			ctx.db.select().from(deployment).where(eq(deployment.id, id)).get()!.config.networking
+				.privateNetworks;
+		expect(ranges(before!.id)).toEqual(['10.0.0.0/8', '192.168.1.20']);
+		// an admin narrows it, then takes it away
+		for (const now of [['10.0.5.0/24'], []]) {
+			services.stageConfig(ctx, nas.id, env.id, { networking: { privateNetworks: now } });
+			changes.deploy(ctx, env.id);
+			expect(ranges(deployments.redeploy(ctx, before!.id).id)).toEqual(now);
+		}
+	});
+
 	it("tells the agent a service's private ranges, and nothing for the rest", () => {
 		const { ctx, local, env, add } = setup();
 		const nas = add(['192.168.1.20', '10.0.5.0/24']);

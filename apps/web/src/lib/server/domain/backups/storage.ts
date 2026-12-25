@@ -195,6 +195,7 @@ export function saveStorage(ctx: Ctx, input: SaveAnyBackupStorage): BackupStorag
 			accessKeyId: '',
 			secretAccessKey: '',
 			pathStyle: false,
+			allowPrivate: false,
 			bucketId: row.id
 		};
 		ctx.db
@@ -217,7 +218,12 @@ export function saveStorage(ctx: Ctx, input: SaveAnyBackupStorage): BackupStorag
 		);
 	}
 	const existing = ctx.db
-		.select({ secret: backupStorage.secretAccessKey, bucketId: backupStorage.bucketId })
+		.select({
+			secret: backupStorage.secretAccessKey,
+			bucketId: backupStorage.bucketId,
+			endpoint: backupStorage.endpoint,
+			allowPrivate: backupStorage.allowPrivate
+		})
 		.from(backupStorage)
 		.where(eq(backupStorage.organizationId, ctx.organizationId))
 		.get();
@@ -226,7 +232,13 @@ export function saveStorage(ctx: Ctx, input: SaveAnyBackupStorage): BackupStorag
 	if (!parsed.secretAccessKey && !kept) {
 		throw new AppError('validation_failed', 'Secret access key is required');
 	}
-	const { secretAccessKey, ...values } = parsed;
+	const { secretAccessKey, ...rest } = parsed;
+	const values = {
+		...rest,
+		// an admin's approval lasts while the endpoint stays the same
+		allowPrivate:
+			allowPrivate || (!!existing?.allowPrivate && existing.endpoint === parsed.endpoint)
+	};
 	const secret = secretAccessKey ? ctx.secrets.encrypt(secretAccessKey) : kept!;
 	ctx.db
 		.insert(backupStorage)
@@ -383,13 +395,21 @@ export async function deleteObject(
 	}
 	const target = loadTarget(db, secrets, row.organizationId);
 	if (!target) throw new AppError('conflict', 'Backup storage is not set up any more');
-	// Allow private LAN here since saveStorage already gated non-admin private IPs,
-	// while still enforcing loopback/metadata/mesh SSRF blocking.
-	await assertSafeS3Destination(objectUrl(target, row.objectKey).origin, {
-		allowPrivate: true,
-		allowLoopback,
-		resolve: fetcher === fetch
-	});
+	// a name saved as a public address can point somewhere else by now, so where it goes is
+	// checked again, and only an install admin's endpoint may be on the LAN
+	try {
+		await assertSafeS3Destination(objectUrl(target, row.objectKey).origin, {
+			allowPrivate: storage?.allowPrivate || allowLoopback,
+			allowLoopback,
+			resolve: fetcher === fetch
+		});
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		throw new AppError(
+			'conflict',
+			`Couldn't delete the backup from its storage: ${reason}. If the storage is on your own network, an install admin has to save its settings once more.`
+		);
+	}
 	const response = await fetcher(presign(target, 'DELETE', row.objectKey, { expiresIn: 60 }), {
 		method: 'DELETE',
 		redirect: 'error',

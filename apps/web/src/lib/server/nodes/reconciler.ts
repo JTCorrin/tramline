@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray, or } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { build, container, deployment, node, nodePool } from '../db/schema';
 import type { PlatformSettings } from '../settings';
@@ -124,7 +124,8 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 		.orderBy(asc(deployment.createdAt), asc(deployment.id))
 		.all();
 	// only what each replica's node says counts (recordReport already enforces it). Every
-	// deployment, not just live ones: a stopping one's containers hold back its replacement
+	// deployment with a container or build, not just live ones: a stopping one's containers hold
+	// back its replacement. Not the whole history, which only grows
 	const placement = new Map(
 		db
 			.select({
@@ -133,6 +134,12 @@ export function reconcile(db: Db, settings: PlatformSettings, now = Date.now()) 
 				replicaNodes: deployment.replicaNodes
 			})
 			.from(deployment)
+			.where(
+				or(
+					inArray(deployment.id, db.select({ id: container.deploymentId }).from(container)),
+					inArray(deployment.id, db.select({ id: build.deploymentId }).from(build))
+				)
+			)
 			.all()
 			.map((d) => [d.id, d])
 	);

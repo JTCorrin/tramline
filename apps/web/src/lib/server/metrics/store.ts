@@ -133,12 +133,20 @@ export function recordMetrics(db: DbOrTx, nodeId: string, batch: MetricsBatch, n
 	});
 }
 
+/** When each database was last rolled up, in this process. */
+const rolledUp = new WeakMap<DbOrTx, number>();
+
 /**
- * Rolls minutes up into hours, resuming each series at its last saved hour.
- * The last two hours are recomputed, so an hour still filling stays current.
+ * Rolls minutes up into hours. The last two hours are recomputed each time, so
+ * an hour still filling stays current. After a gap (Tramline was down, or has
+ * just started) each series resumes at its last saved hour instead, which
+ * reads all the minutes there are.
  */
 export function rollUp(db: DbOrTx, now = Date.now()) {
 	const from = bucketOf(now, HOUR) - HOUR * 1000;
+	const last = rolledUp.get(db);
+	const recent = last !== undefined && now >= last && now - last < HOUR * 1000;
+	rolledUp.set(db, now);
 	// Never replace an older complete hour with a partially pruned minute window.
 	const retainedFrom = Math.ceil((now - KEEP_MS[MINUTE]) / (HOUR * 1000)) * HOUR * 1000;
 	// bound numbers are floats to SQLite, so the division is cast back to a whole hour
@@ -148,9 +156,13 @@ export function rollUp(db: DbOrTx, now = Date.now()) {
 			memory_used_max, memory_total, disk_used, disk_total)
 		select ${HOUR}, ${hour}, node_id, sum(samples), sum(cpu_sum), max(cpu_max), sum(memory_used_sum),
 			max(memory_used_max), max(memory_total), max(disk_used), max(disk_total)
-		from node_metric where step = ${MINUTE} and bucket >= ${retainedFrom}
+		from node_metric where step = ${MINUTE} and ${
+			recent
+				? sql`bucket >= ${from}`
+				: sql`bucket >= ${retainedFrom}
 			and (bucket >= ${from} or bucket >= coalesce((select max(h.bucket) from node_metric h
-				where h.step = ${HOUR} and h.node_id = node_metric.node_id), ${retainedFrom}))
+				where h.step = ${HOUR} and h.node_id = node_metric.node_id), ${retainedFrom}))`
+		}
 		group by node_id, ${hour}
 		on conflict (step, node_id, bucket) do update set samples = excluded.samples,
 			cpu_sum = excluded.cpu_sum, cpu_max = excluded.cpu_max,
@@ -163,10 +175,14 @@ export function rollUp(db: DbOrTx, now = Date.now()) {
 		select ${HOUR}, ${hour}, deployment_id, replica, max(service_id), max(environment_id),
 			sum(samples), sum(cpu_sum), max(cpu_max), sum(memory_sum), max(memory_max),
 			max(memory_limit), sum(rx_bytes), sum(tx_bytes)
-		from container_metric where step = ${MINUTE} and bucket >= ${retainedFrom}
+		from container_metric where step = ${MINUTE} and ${
+			recent
+				? sql`bucket >= ${from}`
+				: sql`bucket >= ${retainedFrom}
 			and (bucket >= ${from} or bucket >= coalesce((select max(h.bucket) from container_metric h
 				where h.step = ${HOUR} and h.deployment_id = container_metric.deployment_id
-				and h.replica = container_metric.replica), ${retainedFrom}))
+				and h.replica = container_metric.replica), ${retainedFrom}))`
+		}
 		group by deployment_id, replica, ${hour}
 		on conflict (step, deployment_id, replica, bucket) do update set samples = excluded.samples,
 			cpu_sum = excluded.cpu_sum, cpu_max = excluded.cpu_max, memory_sum = excluded.memory_sum,

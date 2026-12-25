@@ -4,6 +4,7 @@ import {
 	mapConcurrent,
 	pollUntil,
 	ProviderError,
+	resizeStopped,
 	sanitizeMachineName,
 	TtlCache
 } from './helpers';
@@ -69,6 +70,54 @@ describe('adapter-sdk helpers', () => {
 		await expect(
 			pollUntil(async () => null, { pollMs: 1, timeoutMs: 5, timeoutMessage: 'timed out' })
 		).rejects.toThrow('timed out');
+	});
+
+	describe('resizing a machine that has to be off', () => {
+		const run = (fails: Partial<Record<'stop' | 'change' | 'undo' | 'start', number>> = {}) => {
+			const steps: string[] = [];
+			const step = (name: 'stop' | 'change' | 'undo' | 'start') => async () => {
+				steps.push(name);
+				if ((fails[name] ?? 0) > 0) {
+					fails[name]!--;
+					throw new Error(`no ${name}`);
+				}
+			};
+			const done = resizeStopped({
+				name: 'box',
+				stop: step('stop'),
+				change: step('change'),
+				undo: step('undo'),
+				start: step('start'),
+				retryMs: 1
+			});
+			return { steps, done };
+		};
+
+		it('stops, changes and starts it, asking again when it does not start', async () => {
+			const { steps, done } = run({ start: 2 });
+			await done;
+			expect(steps).toEqual(['stop', 'change', 'start', 'start', 'start']);
+		});
+
+		it('starts it again whichever step fails', async () => {
+			const stop = run({ stop: 1 });
+			await expect(stop.done).rejects.toThrow('no stop. box is running at its old size.');
+			expect(stop.steps).toEqual(['stop', 'start']);
+			const change = run({ change: 1 });
+			await expect(change.done).rejects.toThrow('no change. box is running at its old size.');
+			expect(change.steps).toEqual(['stop', 'change', 'start']);
+		});
+
+		it('goes back to the old size when it will not start at the new one', async () => {
+			const { steps, done } = run({ start: 3 });
+			await expect(done).rejects.toThrow('no start. box is running at its old size.');
+			expect(steps.slice(-2)).toEqual(['undo', 'start']);
+		});
+
+		it('says so when it may be off, or its size is unknown', async () => {
+			await expect(run({ change: 1, start: 9 }).done).rejects.toThrow(/may be switched off/);
+			await expect(run({ start: 3, undo: 1 }).done).rejects.toThrow(/may have its new size/);
+		});
 	});
 
 	it('evicts oldest entries in TtlCache and deduplicates in-flight loads', async () => {

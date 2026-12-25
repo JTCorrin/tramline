@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { build, container, deployment, node, service, serviceMove } from '../../db/schema';
 import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from '../gpus';
-import { mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
+import { isLeaving, mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
 import { ONLINE_WINDOW_MS } from '../registry';
 import { volumeFor } from '../volumes';
 import {
@@ -94,7 +94,8 @@ export function servesEnvironment(
  * loaded by its requests.
  */
 export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: number): Transition {
-	const { online, all, placed, pools, registry } = cluster;
+	const { all, placed, pools, registry } = cluster;
+	const online = cluster.online.filter((n) => !isLeaving(n.id));
 	const named = (id: string) => all.find((n) => n.id === id)?.name ?? 'the node';
 
 	// a service with a volume runs where its data is

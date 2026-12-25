@@ -26,7 +26,8 @@ import {
 	PRICES_EVERY_MS,
 	PRICES_RETRY_MS,
 	RETRY_FIRST_MS,
-	runBucketJobs,
+	runBucketJobs as runKeyJobs,
+	runBucketUpkeep,
 	USAGE_EVERY_MS
 } from './buckets/jobs';
 import { accrueSpend, environmentCosts } from '../prices/costs';
@@ -93,6 +94,13 @@ registerAdapter({
 	meta: { ...fake.adapter.meta, id: 'fake-compute' },
 	storage: undefined
 } as never);
+
+/** Both bucket jobs in turn; the scheduler runs each on its own. */
+async function runBucketJobs(...args: Parameters<typeof runKeyJobs>) {
+	const changed = await runKeyJobs(...args);
+	await runBucketUpkeep(...args);
+	return changed;
+}
 
 /** A project with a self-hosted bucket, Files, and an app that references it. */
 function setup() {
@@ -598,6 +606,23 @@ describe('a bucket on a compute account', () => {
 		await runBucketJobs(ctx.db, testSecrets);
 		expect(fake.buckets.has(name)).toBe(false);
 		expect(ctx.db.select().from(bucket).all()).toEqual([]);
+	});
+
+	it('leaves deleting a bucket, which can take long, to the upkeep job', async () => {
+		const { ctx, env, files } = onProvider();
+		changes.deploy(ctx, env.id);
+		reconcile(ctx.db, ctx.settings);
+		await runBucketJobs(ctx.db, testSecrets);
+		const name = bucketName(files.id, env.id);
+		ctx.db.delete(environment).where(eq(environment.id, env.id)).run();
+
+		// the job deploys wait on revokes the key, and goes no further
+		await runKeyJobs(ctx.db, testSecrets);
+		expect(ctx.db.select().from(bucketKey).all()).toEqual([]);
+		expect(ctx.db.select().from(bucket).get()!.status).toBe('deleting');
+		expect(fake.buckets.has(name)).toBe(true);
+		await runBucketUpkeep(ctx.db, testSecrets);
+		expect(fake.buckets.has(name)).toBe(false);
 	});
 
 	it('fails when its account is gone', async () => {

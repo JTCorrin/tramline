@@ -37,7 +37,7 @@ import {
 } from '$app/env/private';
 import { registerFakeAdapter } from '#lib/server/adapters/registry.js';
 import { checkForUpdates, RELEASE_CHECK_INTERVAL_MS } from '#lib/server/updates/index.js';
-import { runBucketJobs } from '#lib/server/domain/buckets/jobs.js';
+import { runBucketJobs, runBucketUpkeep } from '#lib/server/domain/buckets/jobs.js';
 import { createInitialModeExpression } from 'mode-watcher';
 
 const RECONCILE_INTERVAL_MS = 2_000;
@@ -222,6 +222,8 @@ export const init: ServerInit = () => {
 		),
 		scheduleJob('pools', AUTOSCALE_INTERVAL_MS, () => autoscale(db, secrets, settings)),
 		scheduleJob('buckets', BUCKETS_INTERVAL_MS, () => runBucketJobs(db, secrets)),
+		// emptying a big bucket takes a while, and deploys wait on the job above
+		scheduleJob('bucket-upkeep', BUCKETS_INTERVAL_MS, () => runBucketUpkeep(db, secrets)),
 		scheduleJob('releases', settings.releases ? RELEASE_CHECK_INTERVAL_MS : 0, () =>
 			checkForUpdates(settings)
 		),

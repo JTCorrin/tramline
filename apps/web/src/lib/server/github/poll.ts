@@ -81,12 +81,19 @@ export async function pollRepositories(
 			const head = await branchHead(repo, branch, { token, etag: previous?.etag, fetcher });
 			const sha = head.changed ? head.sha! : previous!.sha;
 			heads.set(key, { etag: head.etag, sha });
-			reported.delete(key);
 
+			// one service that can't be looked at now doesn't hold back the others on its branch
+			let failure: unknown;
 			for (const target of targets) {
-				const id = await consider(target, sha, repo, token);
-				if (id) deployed.push(id);
+				try {
+					const id = await consider(target, sha, repo, token);
+					if (id) deployed.push(id);
+				} catch (error) {
+					failure ??= error;
+				}
 			}
+			if (failure) throw failure;
+			reported.delete(key);
 		} catch (error) {
 			const hint =
 				error instanceof GitHubError && error.status === 404
@@ -119,14 +126,32 @@ export async function pollRepositories(
 	) {
 		const key = `${target.serviceId}:${target.environmentId}`;
 		const baseline = seen.get(key) ?? target.latestCommit;
+		const id = await decide(target, baseline, sha, repo, token);
+		// only now: a commit that couldn't be looked at or deployed is tried on the next poll
 		seen.set(key, sha);
+		return id;
+	}
+
+	async function decide(
+		target: TrackedInstance,
+		baseline: string | null | undefined,
+		sha: string,
+		repo: string,
+		token: string | null
+	) {
 		if (!baseline || baseline === sha) return null;
 		const filtered =
 			target.config.source.rootDirectory.replace(/\//g, '') ||
 			(target.config.build.watchPaths ?? []).length;
 		if (filtered) {
-			const files = await changedFiles(repo, baseline, sha, { token, fetcher });
-			if (!wantsDeploy(files, target.config)) return null;
+			const files = await changedFiles(repo, baseline, sha, { token, fetcher }).catch(
+				(error: unknown) => {
+					// the old commit is gone (a force-push), so what changed can't be known
+					if (error instanceof GitHubError && [404, 422].includes(error.status)) return null;
+					throw error;
+				}
+			);
+			if (files && !wantsDeploy(files, target.config)) return null;
 		}
 		return deployCommit(
 			db,

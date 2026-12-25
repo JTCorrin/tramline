@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { container, deployment, node } from '../db/schema';
+import { container, deployment, node, serviceMove } from '../db/schema';
 import { buildDesiredState } from '../nodes/desired';
+import { whileLeaving } from '../nodes/placement';
 import { reconcile } from '../nodes/reconciler';
 import { authenticate, ensureLocalNode, join, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
@@ -613,6 +614,40 @@ describe('draining and removing', () => {
 		await nodes.remove(ctx, joined.nodeId);
 		expect(authenticate(ctx.db, joined.token)).toBeUndefined();
 		expect(nodes.list(ctx).map((n) => n.name)).toEqual(['local']);
+	});
+
+	it('places nothing on a node while its machine is being destroyed', async () => {
+		const { ctx, project, env } = setup();
+		const box = enroll(ctx, 'box');
+		const pinned = addService(ctx, project.id, env.id, { deploy: { node: box.id } });
+		await whileLeaving(box.id, async () => {
+			const placed = deployAll(ctx, env.id);
+			expect(placed[pinned.id]).toMatchObject({ nodeId: null, status: 'queued' });
+			await expect(nodes.remove(ctx, box.id)).rejects.toThrow('box is already being removed');
+		});
+		reconcile(ctx.db, ctx.settings);
+		const row = ctx.db.select().from(deployment).where(eq(deployment.serviceId, pinned.id)).get();
+		expect(row!.nodeId).toBe(box.id);
+	});
+
+	it('will not remove a node a service is moving to', async () => {
+		const { ctx, local } = setup();
+		const box = enroll(ctx, 'box');
+		ctx.db
+			.insert(serviceMove)
+			.values({
+				id: 'mov_1',
+				serviceName: 'Postgres',
+				environmentName: 'production',
+				fromNodeId: local.id,
+				toNodeId: box.id,
+				fromNodeName: 'local',
+				toNodeName: 'box',
+				kind: 'data',
+				status: 'copying'
+			})
+			.run();
+		await expect(nodes.remove(ctx, box.id)).rejects.toThrow('Postgres is moving to box');
 	});
 
 	it('will not remove a node holding a service’s data', async () => {

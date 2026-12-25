@@ -844,6 +844,71 @@ describe('GCP adapter', () => {
 		expect(resets).toEqual(['gcp-node']);
 	});
 
+	/** An adapter whose requests `fail` can drop, before or after Google does them. */
+	const flaky = (fail: (method: string, path: string) => 'before' | 'after' | null) =>
+		fresh({
+			fetch: (async (input: string | URL, init: RequestInit = {}) => {
+				const url = new URL(String(input));
+				const when = fail(init.method ?? 'GET', url.pathname);
+				if (when === 'before') throw new TypeError('socket hang up');
+				const response = await handle(url, init);
+				if (when === 'after') throw new TypeError('socket hang up');
+				return response;
+			}) as typeof fetch
+		});
+
+	it('asks for the same VM again when the answer is lost', async () => {
+		const ids: (string | null)[] = [];
+		const a = fresh({
+			fetch: (async (input: string | URL, init: RequestInit = {}) => {
+				const url = new URL(String(input));
+				if (init.method === 'POST' && url.pathname.endsWith('/instances')) {
+					ids.push(url.searchParams.get('requestId'));
+					if (ids.length === 1) throw new TypeError('socket hang up');
+				}
+				return handle(url, init);
+			}) as typeof fetch
+		});
+		await a.createNode(creds(), spec());
+		expect(ids).toHaveLength(2);
+		expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+		expect(ids[1]).toBe(ids[0]);
+	});
+
+	it('deletes a VM whose creation it can no longer follow', async () => {
+		const polling = (path: string) => path.includes('/operations/');
+		const a = flaky((_method, path) => (polling(path) ? 'before' : null));
+		await expect(a.createNode(creds(), spec())).rejects.toThrow(/Google/);
+		expect(vms.some((v) => v.name === 'gcp-node')).toBe(false);
+
+		// one it can't delete either is said to be there
+		const b = flaky((method, path) => (polling(path) || method === 'DELETE' ? 'before' : null));
+		await expect(b.createNode(creds(), spec())).rejects.toThrow(
+			/gcp-node may have been created all the same/
+		);
+		expect(vms.some((v) => v.name === 'gcp-node')).toBe(true);
+	});
+
+	it('follows an operation through a dropped request or two', async () => {
+		let drops = 2;
+		const a = flaky((_method, path) =>
+			path.includes('/operations/') && drops-- > 0 ? 'before' : null
+		);
+		await a.createNode(creds(), spec());
+		expect(vms.some((v) => v.name === 'gcp-node')).toBe(true);
+	});
+
+	it('starts a VM again when its machine type cannot change', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.name === 'gcp-node')!;
+		vm.status = 'RUNNING';
+		const a = flaky((_method, path) => (path.endsWith('/setMachineType') ? 'before' : null));
+		await expect(a.resize!(creds(), node.id, 'e2-standard-2')).rejects.toThrow(
+			/gcp-node is running at its old size/
+		);
+		expect(vm.status).toBe('RUNNING');
+	});
+
 	it('changes the machine type of a VM it created: stopped, set, started', async () => {
 		const node = await adapter.createNode(creds(), spec());
 		const vm = vms.find((v) => v.name === 'gcp-node')!;

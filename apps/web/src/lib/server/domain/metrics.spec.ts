@@ -243,6 +243,27 @@ describe('rollups and retention', () => {
 		).toBe(2);
 	});
 
+	it('rolls up the same hours minute by minute as it does all at once', () => {
+		const run = (every: number) => {
+			const { ctx, local, dep } = setup();
+			for (let minute = 0; minute <= 200; minute += 10) {
+				const at = T0 + minute * 60_000;
+				recordMetrics(ctx.db, local.id, batch(nodeSample(), [containerSample(dep.id)]), at);
+				if (minute % every === 0) rollUp(ctx.db, at);
+			}
+			return ctx.db
+				.select({ bucket: containerMetric.bucket, samples: containerMetric.samples })
+				.from(containerMetric)
+				.where(eq(containerMetric.step, HOUR))
+				.orderBy(containerMetric.bucket)
+				.all();
+		};
+		const often = run(10);
+		expect(often.map((h) => h.samples)).toEqual([6, 6, 6, 3]);
+		// with gaps longer than it looks back, too
+		expect(run(200)).toEqual(often);
+	});
+
 	it('keeps minutes for two days and hours for a month', () => {
 		const { ctx, local, dep } = setup();
 		const day = 86_400_000;
