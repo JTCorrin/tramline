@@ -936,7 +936,7 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - On a canvas: **Template…** in the right-click menu, each template by name in ⌘K, and **Start from a template** on an empty canvas.
     - The dialog shows the services (which ones are public or have a volume), what they reserve, the questions, and **Add to canvas** or **Deploy**, warning when deploying also sends other staged changes.
   - **API and MCP:** `GET /templates`, `POST /projects/:id/templates`, and the `list_templates` and `add_template` tools.
-  - **In the gallery:** Supabase, Convex (with an admin key issued without SSH), n8n (with its own Postgres) and Uptime Kuma.
+  - **In the gallery:** Supabase, Convex (with an admin key issued without SSH), n8n (with its own Postgres), Forgejo (with its own Postgres and an Actions runner) and Uptime Kuma.
   - **Start order ✅:** a service lists the ones it starts after (`deploy.dependsOn`). It's placed once they're online, and one that crash-loops while they finish starting gets a grace period rather than counting as failed.
   - **Private dashboards ✅** (#77): a service with a port and no public domain, like Supabase's Studio, has an **Open** button. It gets an address of its own (through the tunnel, or under the base domain), and the edge lets in only people still in the organization, each with a key of their own for 12 hours.
   - **Pre-deploy command ✅** (#78): runs once, before a deploy's replicas start, e.g. migrations.

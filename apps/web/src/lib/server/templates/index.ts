@@ -29,14 +29,15 @@ import { newId } from '../ids';
 import { replicaRequest } from '../nodes/placement';
 import { convex } from './convex';
 import { issueConvexAdminKey } from './convex-key';
+import { forgejo } from './forgejo';
 import { n8n } from './n8n';
 import { supabase } from './supabase';
 import * as own from './organization';
 import { uptimeKuma } from './uptime-kuma';
 
 /** Tramline's gallery, in the order it's shown. Each one is checked when Tramline starts. */
-export const TEMPLATES: Template[] = [supabase, convex, n8n, uptimeKuma].map((t: TemplateInput) =>
-	TemplateSchema.parse(t)
+export const TEMPLATES: Template[] = [supabase, convex, n8n, forgejo, uptimeKuma].map(
+	(t: TemplateInput) => TemplateSchema.parse(t)
 );
 
 const GALLERY_IDS = new Set(TEMPLATES.map((t) => t.id));

@@ -122,7 +122,7 @@ claude mcp add tramline --transport http https://tramline.example.com/mcp \
 | **Deploys**    | Docker images or builds from Git (Railpack or Dockerfile), zero-downtime swaps, rollbacks, pre-deploy commands, cron services                          |
 | **Networking** | Automatic URLs through a Caddy ingress, custom domains with verified ownership and automatic HTTPS                                                     |
 | **Data**       | Postgres, MySQL, Redis and MongoDB templates, persistent volumes, a read-only Postgres data browser, S3-compatible buckets with a key for each service |
-| **Templates**  | Whole stacks in one go (Supabase, n8n, Uptime Kuma, or your own saved from an environment), wired up with generated secrets                            |
+| **Templates**  | Whole stacks in one go (Supabase, n8n, Forgejo, Uptime Kuma, or your own saved from an environment), wired up with generated secrets                   |
 | **Backups**    | Encrypted backups to a bucket on the canvas or any S3-compatible bucket, with restore drills, including Tramline's own database                        |
 | **Security**   | Encrypted secrets, hardened containers, rootless builds, Trivy image scanning, CSP, 2FA and passkeys                                                   |
 | **Automation** | REST API, scoped API tokens, an audit log, an MCP server, and GitHub Actions deploys with no stored secrets (OIDC)                                     |
@@ -167,6 +167,7 @@ The gallery today:
 | **Supabase**    | Postgres, Auth, the REST API, Realtime, Storage, Edge Functions and Studio, behind its API gateway on one public domain |
 | **Convex**      | Self-hosted reactive backend, HTTP actions and dashboard                                                                |
 | **n8n**         | Workflow automation, with its own Postgres                                                                              |
+| **Forgejo**     | Git hosting with its own Postgres and a CI runner that needs no Docker                                                  |
 | **Uptime Kuma** | Uptime monitoring with a status page                                                                                    |
 
 Every image is pinned by digest and scanned like any other. Generated secrets (passwords, keys, signed JWTs) are new in each environment and sealed, so they're never shown, only used. A template can't ask for anything a service you build by hand couldn't: no host mounts and no privileges. Templates can also write config files into a container (Supabase's gateway config and its database setup, say), with `${{ KEY }}` in them filled in from the service's variables when it deploys.
