@@ -4,7 +4,32 @@ Tramline creates nodes as Linodes. Each Linode boots Ubuntu, installs Docker, an
 
 You need two things: a personal access token with Read/Write for Linodes and Firewalls, and a Tramline URL the Linodes can reach.
 
-## 1. A personal access token
+## Quick start
+
+**You need:** a Linode account with a payment method. There's no free tier, but a Nanode (1 vCPU, 1 GB) costs $5 a month, billed by the hour, with 1 TB of traffic out included.
+
+**1. Create a token.** In [Cloud Manager](https://cloud.linode.com/), open your profile menu (top right) → **API Tokens** → **Create a Personal Access Token**. Name it `tramline`, pick an expiry, set **Linodes** and **Firewalls** to **Read/Write** and everything else to **No Access**, then **Create Token** and copy it. It's shown once.
+
+**2. Let the Linodes reach Tramline.** Linodes join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Linode**, and paste the token.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Linode provider group on the canvas, name it, pick a region such as **us-east (Newark, NJ)** and a size such as **Nanode 1GB**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+The node shows _Waiting to enroll_ for a few minutes while the Linode boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In Cloud Manager it appears under **Linodes** with the tag `tramline`, behind the Cloud Firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Its root password is random, never kept, and locked, and password sign-in over SSH is off.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Linode, and billing stops. The firewalls `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the personal access token":_ copy the whole token again, or create a new one; check it hasn't expired.
+- _"needs Read/Write for Linodes and Firewalls":_ create a token with both scopes, and edit the account.
+- _"needs configuration-profile interfaces":_ under **Account → Settings**, let new Linodes use configuration-profile interfaces, not only Linode interfaces.
+- _A region is missing:_ only regions with the Metadata service (which cloud-init needs) and Cloud Firewalls are listed.
+
+## A personal access token
 
 1. Sign in to [Cloud Manager](https://cloud.linode.com/), open your profile menu (top right) and choose **API Tokens** → **Create a Personal Access Token**.
 2. Give it a label, e.g. `tramline`, and pick when it expires. Tramline stops being able to create or remove machines once it does, so pick **Never** or put a reminder in your calendar.
@@ -34,9 +59,9 @@ A Linode account can also hold buckets in Object Storage: pick it under **Where 
 
 Object Storage has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.
 
-## 2. Reaching Tramline
+## Reaching Tramline
 
-Linodes enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Linodes enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## Regions and sizes
 

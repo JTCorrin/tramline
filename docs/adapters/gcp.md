@@ -4,13 +4,46 @@ Tramline creates nodes as Compute Engine VMs. Each VM boots Ubuntu, installs Doc
 
 You need three things: a project with the Compute Engine API on (and the Cloud Billing API, for prices), a service account key, and a Tramline URL the VMs can reach.
 
-## 1. The project
+## Quick start
+
+**You need:** a Google Cloud project with billing turned on. One `e2-micro` in `us-central1`, `us-east1` or `us-west1` is free.
+
+**1. Turn on Compute Engine.** In the console, go to **APIs & Services → Library**, search for _Compute Engine API_, and click **Enable**. Then do the same for the _Cloud Billing API_, which Tramline reads sizes' prices from. Without it everything else works, but prices show as unknown.
+
+**2. Create a service account key.**
+
+1. Go to **IAM & Admin → Service Accounts → Create service account** and name it `tramline`.
+2. Give it two roles: **Compute Instance Admin (v1)** and **Compute Security Admin**.
+3. Open the account, then **Keys → Add key → Create new key → JSON**. A file downloads.
+
+**3. Let the VMs reach Tramline.** VMs in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Google Cloud**. Load the JSON file into **Service account key (JSON)**. That's the only field you need:
+
+- **Project ID**, **Network**, **Image** and **Disk size** can stay empty or as they are. Tramline takes the project from the key, and uses the `default` network, Ubuntu 24.04 and a 20 GB disk.
+- Leave **Open the mesh port** on. It lets your nodes reach each other over Tramline's encrypted WireGuard network (UDP 51820), and opens nothing else.
+
+Click **Connect**, then **Test connection**. Then delete the downloaded file.
+
+**5. Add a node.** Click **+** (or **Add machine**) inside your Google Cloud provider group on the canvas, name it, pick **us-central1** and **e2-micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **Compute Engine → VM instances** with the label `tramline=node`.
+
+**6. Clean up.** Click **Remove** on the node. Tramline deletes the VM and its disk. The firewall rule `tramline-mesh-default` stays; it costs nothing.
+
+**If it goes wrong**
+
+- _"Compute Engine API has not been used":_ do step 1, then wait a minute.
+- _Key creation is blocked:_ your organization enforces `iam.disableServiceAccountKeyCreation`. An organization admin can lift it for the project.
+- _A zone is out of capacity:_ Tramline tries the region's other zones. If they're all full, pick another region.
+
+## The project
 
 - **Billing:** the project needs a billing account, even for the free tier. An `e2-micro` in `us-central1`, `us-east1` or `us-west1` is free for one VM a month.
 - **The APIs:** turn on the Compute Engine API (`compute.googleapis.com`) under APIs & Services → Library. A project that has never used it says so when you test the account.
 - **Prices:** also turn on the Cloud Billing API (`cloudbilling.googleapis.com`). Tramline reads each size's hourly price from Google's public price catalog through it, which needs no extra role. Without it, sizes still list and machines still work, but their prices show as unknown. Tramline checks again every 10 minutes, so turning it on later is enough.
 
-## 2. A service account key
+## A service account key
 
 1. Under IAM & Admin → Service Accounts, create an account, e.g. `tramline`.
 2. Give it these roles on the project:
@@ -41,9 +74,9 @@ A Google Cloud account can also hold buckets: pick it under **Where it lives** w
 - **Its cost:** Standard storage's price in the region ($0.02 per GiB-month in us-central1, us-east1, us-west1 and europe-west1; other regions are shown as an estimate at $0.023), times what the bucket holds. Traffic out is priced at $0.12/GB but not counted.
 - **Deleting it:** Tramline deletes every object and noncurrent version, then the bucket.
 
-## 3. Reaching Tramline
+## Reaching Tramline
 
-VMs enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+VMs enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 

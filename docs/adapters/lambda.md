@@ -6,22 +6,49 @@ GPU instances are expensive: from about $0.50 to well over $20 an hour, billed w
 
 You need three things: a Lambda Cloud account with a payment method, an API key, and a Tramline URL the instances can reach.
 
-## 1. The account
+## Quick start
+
+**You need:** a Lambda Cloud account with a payment method. There's no free tier: GPU instances cost from about $0.50 to over $20 an hour while they run, and Tramline shows the price of each size.
+
+**1. Create an API key.** In the Lambda Cloud dashboard, go to **API keys**, create a key named `tramline`, and copy it. It's shown once.
+
+**2. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Lambda**, and paste the key. That's all you need:
+
+- Leave **Open the mesh port** on. It adds one rule to your Lambda firewall allowing UDP 51820, so your nodes can reach each other over Tramline's encrypted WireGuard network. Lambda's firewall rules apply to all your instances; the rules you already have stay.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Lambda provider group on the canvas, name it, pick a region, and pick a size such as **gpu_1x_a10**. Only sizes Lambda has free in that region right now are listed, with their GPU and hourly price. Then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+The node shows _Waiting to enroll_ while the instance boots, and moves to the node list once it joins. GPU instances can take longer to boot than small VMs, but Lambda's image already has the NVIDIA driver, Docker and the NVIDIA container toolkit, so nothing big is installed. If it's still waiting after 15 minutes, check that the tunnel says **Connected**. In the Lambda dashboard it appears under **Instances** with the node's name.
+
+**5. Clean up.** Click **Remove** on the node. Tramline terminates the instance, and billing stops. The SSH key `tramline-no-login` and the firewall rule stay; they cost nothing.
+
+**If it goes wrong**
+
+- _No sizes listed:_ Lambda has nothing free in that region right now. Try another region, or later.
+- _"none of that size free":_ the size filled up between listing and launching. Pick another size or region.
+- _Billing address or account inactive:_ finish setting up billing in the Lambda dashboard.
+- _"can't change firewall rules":_ the key's role can't manage the firewall. Use a key that can, or turn off **Open the mesh port**.
+
+## The account
 
 - **Billing:** Lambda won't launch instances until the account has a valid billing address and payment method.
 - **Capacity:** Lambda only has some sizes free in some regions at any moment. Tramline only offers the sizes Lambda says have room in the region you pick, so the list changes. If a launch is refused for lack of capacity, try another size or region, or try again later.
 - **Quota:** new accounts may be limited in how many instances they run. Ask Lambda support for more if a launch is refused for quota.
 
-## 2. An API key
+## An API key
 
 1. In the Lambda Cloud dashboard, go to **API keys** and create a key. Name it, e.g. `tramline`.
 2. Copy the key. It's shown once.
 
 Enter it under Nodes → Compute accounts → Lambda. Tramline stores it encrypted and never shows it again. The key can launch and terminate instances on the account, so treat it like a password. If your account uses roles, the key needs to manage instances, SSH keys and firewall rules.
 
-## 3. Reaching Tramline
+## Reaching Tramline
 
-Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 

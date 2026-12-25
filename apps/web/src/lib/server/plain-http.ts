@@ -58,6 +58,6 @@ export function requireSafeAgentUrl(settings: PlatformSettings, url: string) {
 	if (!host || settings.insecureHttp) return;
 	throw new AppError(
 		'conflict',
-		`Nodes would reach this install at ${url} over plain HTTP, so their tokens and your services' secrets would cross the network unencrypted. Give TRAMLINE_AGENT_URL or TRAMLINE_URL an https:// address, or connect a Cloudflare tunnel (Settings → Public access). To allow it anyway, set TRAMLINE_INSECURE_HTTP=true.`
+		`Nodes would reach this install at ${url} over plain HTTP, so their tokens and your services' secrets would cross the network unencrypted. Give TRAMLINE_AGENT_URL or TRAMLINE_URL an https:// address, or connect a Cloudflare tunnel (Nodes → + Add → Public Access Tunnel). To allow it anyway, set TRAMLINE_INSECURE_HTTP=true.`
 	);
 }

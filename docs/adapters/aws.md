@@ -4,7 +4,41 @@ Tramline creates nodes as EC2 instances. Each instance boots Ubuntu, installs Do
 
 You need three things: an account, an IAM user's access key with the policy below, and a Tramline URL the instances can reach. Buckets on AWS need a little more, described under [Buckets](#buckets-optional).
 
-## 1. The account
+## Quick start
+
+**You need:** an AWS account. A `t3.micro` is free-tier eligible.
+
+**1. Create a policy.** Go to **IAM → Policies → Create policy → JSON**. Paste [this policy](#an-access-key) and name it `tramline-nodes`. It lets the key start and terminate only instances tagged `tramline=node`, and read AWS's price list and spot prices (without `pricing:GetProducts`, sizes show no price; without `ec2:DescribeSpotPriceHistory`, no spot price). For spot instances, the account also needs the `AWSServiceRoleForEC2Spot` role once ([how](#an-access-key)).
+
+**2. Create a user and key.**
+
+1. Go to **IAM → Users → Create user**, name it `tramline`, give it no console access, and attach `tramline-nodes`.
+2. Open the user, then **Security credentials → Create access key → Application running outside AWS**.
+3. Copy the **access key ID** and the **secret access key**. The secret is shown once.
+
+**3. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Amazon Web Services**, and enter the key ID and secret. That's all you need:
+
+- **Disk size** can stay at 20 GB.
+- Leave **Open the mesh port** on. It lets your nodes reach each other over Tramline's encrypted WireGuard network (UDP 51820), and opens nothing else.
+
+Click **Connect**, then **Test connection**.
+
+**5. Add a node.** Click **+** (or **Add machine**) inside your AWS provider group on the canvas, name it, pick a region such as **us-east-1** and **t3.micro**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **EC2 → Instances** with the tag `tramline=node`.
+
+**6. Clean up.** Click **Remove** on the node. Tramline terminates the instance, which deletes its disk. The security group `tramline-mesh` stays; it costs nothing.
+
+**If it goes wrong**
+
+- _"isn't authorized" (UnauthorizedOperation):_ the policy isn't attached to the user, or was changed.
+- _Region not offered:_ only regions enabled for the account appear. Enable more under **Account → AWS Regions**.
+- _vCPU limit exceeded:_ new accounts have a small quota. Pick a smaller size, or request more under **Service Quotas → Amazon EC2**.
+- _No default VPC:_ recreate it under **VPC → Your VPCs → Actions → Create default VPC**.
+
+## The account
 
 - **Free tier:** `t3.micro` is free-tier eligible.
 - **Default VPC:** Tramline uses each region's default VPC. Accounts have one unless it was deleted; recreate it under VPC → Your VPCs → Actions → Create default VPC.
@@ -12,7 +46,7 @@ You need three things: an account, an IAM user's access key with the policy belo
 - **Quota:** new accounts have a small vCPU quota per region. Request more under Service Quotas → Amazon EC2 if a size is refused. Spot instances have a vCPU quota of their own, separate from the on-demand one ("All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests"), so a size that runs on demand can still be refused as spot.
 - **Spot:** EC2 launches spot instances through a service-linked role, `AWSServiceRoleForEC2Spot`, which the API doesn't create. If the account has never launched a spot instance from the console, create it once before asking for spot nodes: `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`, or IAM → Roles → Create role → EC2 → EC2 - Spot Instances.
 
-## 2. An access key
+## An access key
 
 1. Under IAM → Policies, create a policy from this JSON, e.g. `tramline-nodes`:
 
@@ -204,9 +238,9 @@ An AWS account can also hold buckets: pick it under **Where it lives** when addi
 - **Its cost:** S3 Standard's price in the region (e.g. $0.023 per GB-month in us-east-1), from AWS's price list and kept in the adapter's table, times what the bucket holds; a region not in the table is priced as us-east-1 and shown as an estimate. Traffic out is priced at $0.09/GB but not counted.
 - **Deleting it:** Tramline deletes every object and version, then the bucket.
 
-## 3. Reaching Tramline
+## Reaching Tramline
 
-Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 

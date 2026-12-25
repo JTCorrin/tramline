@@ -4,7 +4,29 @@ Tramline creates nodes as Vultr Cloud Compute instances. Each instance boots Ubu
 
 You need two things: a Vultr API key, and a Tramline URL the instances can reach.
 
-## 1. An API key
+## Quick start
+
+**You need:** a Vultr account with a payment method. Sizes with a public IPv4 address start at a few dollars a month, billed by the hour up to that.
+
+**1. Create an API key.** In the [Vultr customer portal](https://my.vultr.com/), open **Account → API**, enable the API, and copy the key. Under **Access Control** on the same page, allow only the public address Tramline connects from (e.g. `198.51.100.7/32`): a Vultr key can do anything your account can, so this is how you keep it from working anywhere else.
+
+**2. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Vultr**, and paste the key. Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Vultr provider group on the canvas, name it, pick a region such as **ewr (New Jersey)** and a size such as **vc2-1c-1gb**, then **Create machine**. Sizes show their hourly price and the traffic they include a month; the IPv6-only sizes aren't offered, because nodes need IPv4. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes up to a minute while Vultr creates the instance. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the portal it appears under **Compute** with the tag `tramline`, in the firewall group `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Vultr gives it a root password, as it does every instance; Tramline doesn't keep it, and the instance locks it as it boots.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the instance, and billing stops. The firewall groups `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API key":_ copy the whole key again, and check **Access Control** lets in the address Tramline connects from.
+- _"reached a Vultr limit":_ new accounts have a spending limit and a cap on instances. Pick a smaller size, or ask Vultr to raise the limit.
+- _"firewall group … wasn't created by Tramline":_ you have a group with that name already. Rename it, then try again.
+
+## An API key
 
 1. In the [Vultr customer portal](https://my.vultr.com/), open **Account → API** and enable the API if it isn't already. Copy the **API key**.
 2. Still on that page, set **Access Control**. A Vultr key can't be limited to some products: it can do anything your account can. What you can limit is where it's used from, so add only the public address Tramline reaches the internet from (e.g. `198.51.100.7/32`) and remove anything broader. Requests from any other address are refused, so a leaked key is no use elsewhere. If Tramline's public address changes (a home connection, say), update the list, or Tramline gets "rejected the API key".
@@ -15,9 +37,9 @@ Enter the key under Nodes → Compute accounts → Vultr. Tramline stores it enc
 - **Limits:** new accounts have a monthly spending limit and a cap on instances. Vultr raises them on request.
 - **Prices:** Vultr bills by the hour up to the plan's monthly price, so offers show the hourly rate or the monthly price ÷ 730, whichever is lower, using the region's own price where it differs (São Paulo costs more, say). Each plan includes some traffic out a month, pooled across your instances, and Tramline's estimates charge only what's past it, at Vultr's published overage rate of $0.01/GB.
 
-## 2. Reaching Tramline
+## Reaching Tramline
 
-Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 

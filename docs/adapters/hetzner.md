@@ -4,7 +4,32 @@ Tramline creates nodes as Hetzner Cloud servers. Each server boots Ubuntu, insta
 
 You need two things: a project API token with Read & Write, and a Tramline URL the servers can reach.
 
-## 1. A project and a token
+## Quick start
+
+**You need:** a Hetzner Cloud account. There's no free tier, but a `cx23` costs a few euros a month, billed by the hour.
+
+**1. Create a token.** In the [Hetzner Console](https://console.hetzner.com/), create a project named `tramline` (or open one you have). Go to **Security → API tokens → Generate API token**, choose **Read & Write**, and copy the token. It's shown once.
+
+**2. Let the servers reach Tramline.** Servers in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **Hetzner Cloud**, and paste the token. That's all you need: **Image** can stay as Ubuntu 24.04.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your Hetzner provider group on the canvas, name it, pick a location such as **fsn1 (Falkenstein)** and **cx23**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes up to a minute while Hetzner creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **Servers** with the label `tramline=node`, behind the firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the server and its IPv4 address. The firewall `tramline-mesh` and the SSH key `tramline-no-login` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API token":_ copy the whole token again, or generate a new one in the same project.
+- _"The token may be read-only":_ generate a new token with **Read & Write**, and edit the account.
+- _"reached a Hetzner Cloud limit":_ new accounts can run only a few servers. Pick a smaller size, or ask Hetzner to raise the limit.
+- _"isn't available in this location right now":_ that size is sold out there. Pick another size or location.
+
+## A project and a token
 
 1. In the [Hetzner Console](https://console.hetzner.com/), create a project, e.g. `tramline`, or use one you have. Tramline only touches servers it labelled, but a project of its own keeps things tidy.
 2. In the project, go to Security → API tokens → Generate API token. Choose **Read & Write**; a read-only token can't create servers. Copy the token: it is shown once.
@@ -14,9 +39,9 @@ Enter it under Nodes → Compute accounts → Hetzner Cloud. Tramline stores it 
 - **Limits:** new accounts can only run a few servers at once. Hetzner raises the limit on request.
 - **Prices:** offers show Hetzner's hourly price without VAT, converted from your account's currency (usually euros) to US dollars at the European Central Bank's daily reference rate, so they compare with other providers'. Hetzner bills you in your own currency, so what you pay moves with the rate. The rates are kept for a day; if they can't be fetched (`www.ecb.europa.eu`), sizes are still offered, without prices.
 
-## 2. Reaching Tramline
+## Reaching Tramline
 
-Servers enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Servers enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 
