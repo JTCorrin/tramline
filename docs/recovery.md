@@ -47,6 +47,6 @@ To choose an older one, find it with `restore --list` and add `--snapshot <name>
    ```
 
 4. Sign in as before. Your other nodes reconnect by themselves if Tramline is at the same address as it was.
-5. Services that ran on the lost server start again, but their volumes are empty. Open each one's **Backups** tab and [restore its newest backup](backups.md#restore-one).
+5. Services that ran on the lost server start again, but their volumes are empty. Open each one's **Backups** tab and [restore](backups.md#restore-one) the newest backup **from before the server was lost**. Any made since then hold the empty volume.
 
 Run the same version of Tramline as before, or a newer one. An older version can't read a newer database.
