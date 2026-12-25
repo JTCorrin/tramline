@@ -24,6 +24,7 @@ import {
 	nodeMetric,
 	nodePool,
 	service,
+	serviceMove,
 	volume
 } from '../db/schema';
 import type { MachineAction, OfferGpu } from '../db/schema';
@@ -33,7 +34,7 @@ import { buildsOf } from '../nodes/builders';
 import { knowsRegistry, moveRegistry } from '../nodes/image-registry';
 import { meshMembers, routes } from '../nodes/mesh';
 import { heldOn } from '../nodes/gpus';
-import { nodesOf, onNode, reservedOn } from '../nodes/placement';
+import { isLeaving, nodesOf, onNode, reservedOn, whileLeaving } from '../nodes/placement';
 import {
 	agentUpdateState,
 	confirmHello,
@@ -725,6 +726,18 @@ export async function removeNode(ctx: Ctx, row: typeof node.$inferSelect) {
 			'The local node runs next to Tramline and comes back on restart. Cordon it instead.'
 		);
 	}
+	if (isLeaving(id)) throw new AppError('conflict', `${row.name} is already being removed`);
+	const arriving = ctx.db
+		.select({ service: serviceMove.serviceName })
+		.from(serviceMove)
+		.where(and(eq(serviceMove.toNodeId, id), inArray(serviceMove.status, ['copying', 'switching'])))
+		.all();
+	if (arriving.length) {
+		throw new AppError(
+			'conflict',
+			`${arriving.map((m) => m.service).join(', ')} ${arriving.length === 1 ? 'is' : 'are'} moving to ${row.name}. Wait for that to finish first.`
+		);
+	}
 	const placed = ctx.db
 		.select({ id: deployment.id })
 		.from(deployment)
@@ -748,11 +761,14 @@ export async function removeNode(ctx: Ctx, row: typeof node.$inferSelect) {
 			`${row.name} holds the data of ${data.map((d) => d.service).join(', ')}. Delete those services or restore them elsewhere first.`
 		);
 	}
-	await destroyMachine(ctx, row);
-	ctx.db.transaction((tx) => {
-		// finished deployments keep their history; the column predates ON DELETE SET NULL
-		tx.update(deployment).set({ nodeId: null }).where(eq(deployment.nodeId, id)).run();
-		tx.delete(node).where(eq(node.id, id)).run();
+	// destroying the machine can take minutes, and it was only empty a moment ago
+	await whileLeaving(id, async () => {
+		await destroyMachine(ctx, row);
+		ctx.db.transaction((tx) => {
+			// finished deployments keep their history; the column predates ON DELETE SET NULL
+			tx.update(deployment).set({ nodeId: null }).where(eq(deployment.nodeId, id)).run();
+			tx.delete(node).where(eq(node.id, id)).run();
+		});
 	});
 	notifyNodes();
 }
