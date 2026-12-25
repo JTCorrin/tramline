@@ -35,8 +35,7 @@
 				name,
 				copyFrom: copyFrom || undefined
 			});
-			await workspace.refreshEnvironments();
-			await workspace.selectEnvironment(env.id);
+			await workspace.openEnvironment(env);
 			creating = false;
 			name = '';
 			copyFrom = '';

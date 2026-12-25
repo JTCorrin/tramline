@@ -150,6 +150,22 @@ test('environments and shared variables', async ({ page }) => {
 	await expect(page.getByRole('dialog').getByTestId('variables')).toContainText('REGION');
 });
 
+test('a new environment opens even if the connection drops right after it is made', async ({
+	page
+}) => {
+	let dropped = 0;
+	await page.route(/\/api\/v1\/environments\?/, (route) =>
+		dropped++ < 2 ? route.abort('internetdisconnected') : route.continue()
+	);
+	await page.getByTestId('environment-switcher').click();
+	await page.getByRole('menuitem', { name: 'New environment' }).click();
+	await page.getByRole('dialog').getByLabel('Name').fill('staging');
+	await page.getByRole('button', { name: 'Create environment' }).click();
+	await expect(page.getByTestId('environment-switcher')).toContainText('staging');
+	await expect(page.getByRole('dialog')).toBeHidden();
+	expect(dropped).toBeGreaterThan(0);
+});
+
 test('seal a variable so its value can never be shown again', async ({ page }) => {
 	await page.keyboard.press('ControlOrMeta+k');
 	await page.getByRole('option', { name: 'Empty Service' }).click();
