@@ -80,6 +80,10 @@ export interface BuilderOptions {
 	/** How long buildkitd gets to come up, polled every `readyPollMs`. */
 	readyAttempts?: number;
 	readyPollMs?: number;
+	/** Waits until the node's firewall contains a builder; returns why not, if the node can't. */
+	contained?: (container: string) => Promise<string | null>;
+	/** A builder is gone. */
+	released?: () => void;
 	/** Pauses between push attempts; tests make them short. */
 	pushRetryMs?: number[];
 }
@@ -152,6 +156,10 @@ export class Builder {
 			say(`Building with up to ${memoryMb} MB of memory`);
 			await this.#prepare(name, job.organizationId, memoryMb, signal, job.scan !== 'off', say);
 			started = true;
+			// its steps are the repository's own code, so nothing of it runs before this
+			const uncontained = await this.options.contained?.(name);
+			if (uncontained) say(`This build isn't contained: ${uncontained}`);
+			if (signal.aborted) throw signal.reason;
 			const run = (cmd: string[], env?: Record<string, string>, stdout?: NodeJS.WritableStream) =>
 				this.runtime.execStream(name, cmd, { env, stdout, onLine: (_, line) => say(line) });
 
@@ -304,6 +312,7 @@ export class Builder {
 		} finally {
 			if (started && !signal.aborted) await this.#prune(name);
 			await stop();
+			this.options.released?.();
 		}
 	}
 

@@ -41,8 +41,10 @@ export const PRIVATE_RANGES = [
 export interface FirewallConfig {
 	/** Environment networks' subnets: fully contained. */
 	workloads: string[];
-	/** Other networks whose containers run user code (builds): metadata blocked, nothing else. */
+	/** Docker's default network, which builders share with containers that aren't Tramline's: metadata blocked, nothing else. */
 	metadataOnly: string[];
+	/** Builders' addresses there. They run a repository's own steps, so they're contained as services are. */
+	builders?: string[];
 	/** Tramline's own containers on those networks (the ingress, the mesh), which are not contained. */
 	exempt: string[];
 	/** Private ranges a service may reach, by its containers' addresses. */
@@ -66,6 +68,8 @@ export interface FirewallStatus {
 	backend: string | null;
 	/** This daemon's run: counters start again from zero when it changes (a restart). */
 	generation?: string;
+	/** The builders the rules now contain. */
+	builders?: string[];
 	/** Per container, since this daemon started, across rule replacements. */
 	counters?: Record<string, ContainerCounters>;
 	at: string;
@@ -118,6 +122,7 @@ export const fingerprint = (config: FirewallConfig) =>
 export function firewallRules(config: FirewallConfig) {
 	const workloads = config.workloads.filter(valid);
 	const metadataOnly = config.metadataOnly.filter(valid);
+	const builders = (config.builders ?? []).filter((ip) => valid(ip) && !ip.includes('/'));
 	const counted = (config.containers ?? []).filter(
 		(c) => valid(c.ip) && !c.ip.includes('/') && NAME.test(c.name)
 	);
@@ -155,10 +160,13 @@ export function firewallRules(config: FirewallConfig) {
 		egress(`-s ${subnet} -d ${subnet} -j RETURN`);
 		for (const range of PRIVATE_RANGES) egress(`-s ${subnet} -d ${range} -j ${BLOCKS.private}`);
 	}
+	for (const ip of builders) {
+		for (const range of PRIVATE_RANGES) egress(`-s ${ip} -d ${range} -j ${BLOCKS.private}`);
+	}
 
 	input(`-m conntrack --ctstate RELATED,ESTABLISHED ${tag} -j RETURN`);
 	for (const ip of config.exempt.filter(valid)) input(`-s ${ip} -j RETURN`);
-	for (const subnet of workloads) {
+	for (const subnet of [...workloads, ...builders]) {
 		input(`-s ${subnet} -p udp --dport 53 -j RETURN`);
 		input(`-s ${subnet} -p tcp --dport 53 -j RETURN`);
 		// the host's own ports: SSH, the agent, Docker's API, Tramline itself on the local node
@@ -342,6 +350,7 @@ export async function runFirewallDaemon(file: string, options: FirewallDaemonOpt
 					backend,
 					detail: null,
 					generation: instance,
+					builders: (JSON.parse(applied) as FirewallConfig).builders ?? [],
 					counters: total(carried, await readCounters(backend, options.exec))
 				});
 			}

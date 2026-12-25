@@ -40,6 +40,8 @@ export class FirewallController {
 		counters: Record<string, ContainerCounters>;
 	} | null = null;
 	#security = new Map<string, SecurityCount>();
+	#last: [nodeId: string, image: string | undefined, desired: DesiredState] | null = null;
+	#queue: Promise<void> = Promise.resolve();
 
 	constructor(
 		private runtime: ContainerRuntime,
@@ -58,7 +60,39 @@ export class FirewallController {
 		return all;
 	}
 
-	async ensure(nodeId: string, image: string | undefined, desired: DesiredState): Promise<void> {
+	/** Brings the firewall in line with `desired`, one call at a time. */
+	ensure(nodeId: string, image: string | undefined, desired: DesiredState): Promise<void> {
+		this.#last = [nodeId, image, desired];
+		const next = this.#queue.then(() => this.#ensure(nodeId, image, desired));
+		this.#queue = next.catch(() => {});
+		return next;
+	}
+
+	/** Again, for a builder that came or went between two passes. */
+	async refresh() {
+		if (this.#last) await this.ensure(...this.#last);
+	}
+
+	/**
+	 * Waits until a builder that just started is contained. Returns why it
+	 * isn't, where the node can't contain anything (which its page warns about).
+	 */
+	async contained(container: string, timeoutMs = 30_000): Promise<string | null> {
+		await this.refresh();
+		if (!this.#last?.[1]) return this.containment.detail;
+		const [nodeId] = this.#last;
+		const ips = Object.values(await this.runtime.addresses(container));
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const status = await this.#read(firewallName(nodeId));
+			if (status && status.state !== 'active') return status.detail;
+			if (ips.length && ips.every((ip) => status?.builders?.includes(ip))) return null;
+			if (Date.now() > deadline) return "the node's firewall didn't answer in time";
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+	}
+
+	async #ensure(nodeId: string, image: string | undefined, desired: DesiredState): Promise<void> {
 		const name = firewallName(nodeId);
 		if (!image) {
 			this.containment = {
@@ -85,10 +119,20 @@ export class FirewallController {
 				desired.containers.map(async (c) => ({ c, ip: (await addresses(c.name))[c.network] }))
 			)
 		).filter((p): p is { c: DesiredContainer; ip: string } => !!p.ip);
+		const containers = await this.runtime.list();
+		const builders = (
+			await Promise.all(
+				containers
+					.filter((c) => c.labels[LABELS.role] === 'build-job')
+					.filter((c) => c.labels[LABELS.node] === nodeId)
+					.map(async (c) => Object.values(await addresses(c.name)))
+			)
+		).flat();
 		const config: FirewallConfig = {
 			workloads: await subnets(environments),
-			// builds run the repository's own steps on Docker's default network
+			// other containers on the host may share this one with builders
 			metadataOnly: await subnets(['bridge']),
+			...(builders.length ? { builders: builders.sort() } : {}),
 			exempt: [
 				...(await onNetworks(ingressName(nodeId))),
 				...(await onNetworks(meshContainerName(nodeId)))
@@ -99,7 +143,6 @@ export class FirewallController {
 			containers: placed.map(({ c, ip }) => ({ name: c.name, ip }))
 		};
 
-		const containers = await this.runtime.list();
 		const current = containers.find((c) => c.name === name);
 		const spec: RunSpec = {
 			name,
@@ -143,19 +186,23 @@ export class FirewallController {
 		}
 	}
 
+	/** The firewall's status file, or null if it hasn't one yet or doesn't answer. */
+	async #read(name: string): Promise<FirewallStatus | null> {
+		const read = this.runtime.exec(name, ['cat', FIREWALL_STATUS_PATH]).catch(() => null);
+		const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000).unref());
+		const said = await Promise.race([read, timeout]);
+		try {
+			return said?.exitCode === 0 ? (JSON.parse(said.output) as FirewallStatus) : null;
+		} catch {
+			return null; // not written yet
+		}
+	}
+
 	/** Reads the firewall's status file, one read at a time and never for long. */
 	#ask(name: string, deployments: Map<string, string>) {
 		if (this.#asking) return this.#asking;
-		const read = this.runtime.exec(name, ['cat', FIREWALL_STATUS_PATH]);
-		const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000).unref());
-		this.#asking = Promise.race([read, timeout])
-			.then((said) => {
-				let status: FirewallStatus | null = null;
-				try {
-					status = said?.exitCode === 0 ? (JSON.parse(said.output) as FirewallStatus) : null;
-				} catch {
-					// not written yet
-				}
+		this.#asking = this.#read(name)
+			.then((status) => {
 				if (status) {
 					this.containment = { state: status.state, detail: status.detail };
 					this.#count(status, deployments);
