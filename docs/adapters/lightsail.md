@@ -4,12 +4,41 @@ Tramline creates nodes as Lightsail instances: small machines at a fixed monthly
 
 You need three things: an AWS account, an IAM user's access key with the policy below, and a Tramline URL the instances can reach. It's the same kind of key as for EC2 ([aws.md](aws.md)), with a Lightsail policy instead; a key can have both.
 
-## 1. The account
+## Quick start
+
+**You need:** an AWS account. The smallest size with an IPv4 address, `nano_3_0`, is $5 a month (512 MB, 2 vCPUs, 1 TB of traffic), billed by the hour.
+
+**1. Create a policy.** Go to **IAM → Policies → Create policy → JSON**. Paste [this policy](#an-access-key) and name it `tramline-lightsail`. It lets the key create instances only with the tag `tramline=node`, and delete or open ports only on instances with that tag.
+
+**2. Create a user and key.**
+
+1. Go to **IAM → Users → Create user**, name it `tramline-lightsail`, give it no console access, and attach `tramline-lightsail`.
+2. Open the user, then **Security credentials → Create access key → Application running outside AWS**.
+3. Copy the **access key ID** and the **secret access key**. The secret is shown once.
+
+**3. Let the instances reach Tramline.** Instances in a cloud join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**4. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **AWS Lightsail**, and enter the key ID and secret. Click **Connect**, then **Test connection**.
+
+**5. Add a node.** Click **+** (or **Add machine**) inside your Lightsail provider group on the canvas, name it, pick a region such as **us-east-1 (Virginia)** and **Nano (nano_3_0)**, then **Create machine**. Leave **Start cordoned** off. With it on, the node joins but runs nothing until you uncordon it.
+
+**Create machine** takes a minute or two: Tramline waits for the instance to run, then closes every port but UDP 51820 (Tramline's encrypted WireGuard network). The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the Lightsail console it appears under **Instances** with the tag `tramline=node`.
+
+**6. Clean up.** Click **Remove** on the node. Tramline deletes the instance and its disk. The key pair `tramline-no-login` stays; it holds only a public key, and costs nothing.
+
+**If it goes wrong**
+
+- _"not authorized to perform: lightsail:…":_ the policy isn't attached to the user, or was changed.
+- _"can't use Lightsail in … yet":_ enable the region under **Account → AWS Regions**, or pick another.
+- _"No availability zone … can run":_ that size is out of capacity in the region. Pick another size or region.
+- _"The key pair tramline-no-login … wasn't created by Tramline":_ delete or rename that key pair under **Lightsail → Account → SSH keys**, then try again.
+
+## The account
 
 - **Regions:** Lightsail runs in fewer regions than EC2. Opt-in regions (Jakarta, say) only work once they're enabled under Account → AWS Regions; Tramline skips the ones the account can't use when it looks for its instances.
 - **Limits:** new accounts can only run a few Lightsail instances. AWS raises the limit on request.
 
-## 2. An access key
+## An access key
 
 1. Under IAM → Policies, create a policy from this JSON, e.g. `tramline-lightsail`:
 
@@ -111,9 +140,9 @@ You need three things: an AWS account, an IAM user's access key with the policy 
 
 Enter them under Nodes → Compute accounts → AWS Lightsail. Tramline stores the secret encrypted and never shows it again. Testing the account lists regions and instances, which shows the key works and the policy is attached.
 
-## 3. Reaching Tramline
+## Reaching Tramline
 
-Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Instances enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 

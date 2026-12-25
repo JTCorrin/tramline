@@ -145,7 +145,7 @@ export const init: ServerInit = () => {
 	const exposed = publicPlainHttp(settings.publicUrl);
 	if (exposed) {
 		console.warn(
-			`[tramline] TRAMLINE_URL is plain HTTP to a public address (${exposed}): passwords and sessions cross the network unencrypted. Put HTTPS in front of Tramline, or reach it through a Cloudflare tunnel.`
+			`[tramline] TRAMLINE_URL is plain HTTP to a public address (${exposed}): passwords and sessions cross the network unencrypted. Put HTTPS in front of Tramline, or keep it off the internet and reach it over SSH or a VPN.`
 		);
 	}
 	const setup = ensureSetupToken(db, settings.dataDir);

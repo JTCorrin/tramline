@@ -4,7 +4,32 @@ Tramline creates nodes as DigitalOcean Droplets. Each Droplet boots Ubuntu, inst
 
 You need two things: a personal access token that can create Droplets and firewalls, and a Tramline URL the Droplets can reach.
 
-## 1. A token
+## Quick start
+
+**You need:** a DigitalOcean account. There's no free tier, but the smallest Droplet costs $4 a month, billed by the second.
+
+**1. Create a token.** In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **API → Tokens → Generate New Token**. Name it `tramline`, and choose **Full Access** (or the custom scopes listed [below](#a-token)). Copy the token. It's shown once.
+
+**2. Let the Droplets reach Tramline.** Droplets join over the internet, so they need a public address for Tramline. [Give Tramline a public address](../public-access.md) covers both ways: a Cloudflare tunnel, or an address you already have.
+
+**3. Connect the account.** On **Nodes**, click **+** on the tunnel node (or **+ Add** / <kbd>⌘K</kbd>) and choose **DigitalOcean**, and paste the token. **Image** can stay as Ubuntu 24.04.
+
+Click **Connect**, then **Test connection**.
+
+**4. Add a node.** Click **+** (or **Add machine**) inside your DigitalOcean provider group on the canvas, name it, pick a region such as **nyc3 (New York 3)** and a size such as **s-1vcpu-1gb**, then **Create machine**.
+
+**Create machine** takes about a minute while DigitalOcean creates the Droplet. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. In the control panel it appears under **Droplets** with the tag `tramline`, behind the cloud firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network.
+
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Droplet. The firewall `tramline-mesh`, the tag and the SSH key `tramline-no-login` stay; they cost nothing.
+
+**If it goes wrong**
+
+- _"rejected the API token":_ copy the whole token again; it may also have expired. Generate a new one and edit the account.
+- _"The token may be read-only or missing a scope":_ generate a token with **Full Access** or every scope in the guide, and edit the account.
+- _"reached its DigitalOcean Droplet limit":_ new accounts can run only a few Droplets. Remove one, or ask DigitalOcean to raise the limit.
+- _"isn't available in this region right now":_ pick another size or region.
+
+## A token
 
 In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **API → Tokens → Generate New Token**. Give it a name, e.g. `tramline`, and pick an expiration. If it expires, Tramline stops being able to manage Droplets until you edit the account with a new token, so pick one you'll remember or **No expiry**.
 
@@ -49,9 +74,9 @@ A DigitalOcean account can also hold buckets in Spaces, DigitalOcean's S3-compat
 
 Spaces has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.
 
-## 2. Reaching Tramline
+## Reaching Tramline
 
-Droplets enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a Cloudflare tunnel set up under Nodes → Public access when Tramline runs at home.
+Droplets enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
 
 ## What Tramline creates
 
