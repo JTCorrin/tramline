@@ -235,6 +235,8 @@ export const deployment = sqliteTable(
 	},
 	(table) => [
 		index('deployment_instance_idx').on(table.serviceId, table.environmentId),
+		// an environment's latest deployment of each service, and deleting an environment
+		index('deployment_environment_idx').on(table.environmentId, table.serviceId, table.createdAt),
 		index('deployment_status_idx').on(table.status),
 		index('deployment_node_idx').on(table.nodeId)
 	]
@@ -351,5 +353,9 @@ export const cronRun = sqliteTable(
 		finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
-	(table) => [index('cron_run_deployment_idx').on(table.deploymentId)]
+	(table) => [
+		// a cron deployment's last scheduled run
+		index('cron_run_deployment_idx').on(table.deploymentId, table.trigger, table.scheduledFor),
+		index('cron_run_status_idx').on(table.status)
+	]
 );

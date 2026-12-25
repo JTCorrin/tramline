@@ -101,6 +101,15 @@ describe('traffic alerts', () => {
 		expect(SCANNER_PATHS.every((p) => p === p.toLowerCase())).toBe(true);
 	});
 
+	it('look only at the last ten minutes, whichever path was asked for', () => {
+		const { log, kinds } = setup();
+		for (const path of SCANNER_PATHS) log(times(SCANNER_BURST, { path, status: 200, ago: DAY }));
+		expect(kinds()).toEqual([]);
+		// nor at connections to a TCP proxy, which have no path to match
+		log(times(SCANNER_BURST, { kind: 'tcp', path: '/wp-admin', status: null }));
+		expect(kinds()).toEqual([]);
+	});
+
 	it('open when a database is reached from a new network, once it has history', () => {
 		const { log, kinds } = setup();
 		const tcp = { kind: 'tcp' as const, path: null, status: null, outcome: 'proxied' };

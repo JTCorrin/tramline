@@ -66,10 +66,17 @@ const escape = (prefix: string) => prefix.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** `path` starts with one of the scanner paths. */
 export const scannerPath = () =>
-	sql.join(
+	// in brackets: the rest of the condition holds for every one of them
+	sql`(${sql.join(
 		SCANNER_PATHS.map((p) => sql`lower(${accessLog.path}) like ${`${escape(p)}%`} escape '\\'`),
 		sql` or `
-	);
+	)})`;
+
+/**
+ * Groups by a service in an environment. The `+` keeps SQLite from walking the
+ * whole log in that index's order: these look at ten minutes, found by time.
+ */
+const byInstance = [sql`+${accessLog.serviceId}`, sql`+${accessLog.environmentId}`];
 
 const named = (client: string, network: string | null) =>
 	network ? `${client} (${network})` : client;
@@ -95,7 +102,7 @@ function errorBursts(db: DbOrTx, since: Date): TrafficCondition[] {
 				inArray(accessLog.status, [401, 403, 404])
 			)
 		)
-		.groupBy(accessLog.serviceId, accessLog.environmentId, accessLog.client)
+		.groupBy(...byInstance, accessLog.client)
 		.having(sql`sum(${accessLog.weight}) >= ${ERROR_BURST}`)
 		.orderBy(sql`sum(${accessLog.weight}) desc`)
 		.all();
@@ -132,7 +139,7 @@ function scanners(db: DbOrTx, since: Date): TrafficCondition[] {
 		.innerJoin(service, eq(service.id, accessLog.serviceId))
 		.innerJoin(environment, eq(environment.id, accessLog.environmentId))
 		.where(and(gte(accessLog.at, since), eq(accessLog.kind, 'http'), scannerPath()))
-		.groupBy(accessLog.serviceId, accessLog.environmentId)
+		.groupBy(...byInstance)
 		.all();
 	return rows
 		.filter((r) => r.answered || r.count >= SCANNER_BURST)
@@ -167,7 +174,7 @@ function newNetworks(db: DbOrTx, since: Date, now: number): TrafficCondition[] {
 		.where(
 			and(gte(accessLog.at, since), eq(accessLog.kind, 'tcp'), eq(accessLog.outcome, 'proxied'))
 		)
-		.groupBy(accessLog.serviceId, accessLog.environmentId, networkKey)
+		.groupBy(...byInstance, networkKey)
 		.all();
 	const found = new Map<string, TrafficCondition>();
 	for (const r of recent) {
