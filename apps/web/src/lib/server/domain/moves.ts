@@ -34,7 +34,7 @@ import { nodeGpus } from '../nodes/gpus';
 import { systemLog } from '../nodes/logs';
 import { meshMembers, routes } from '../nodes/mesh';
 import { containerName } from '../nodes/names';
-import { mayUseSpot, onNode, replicaRequest, reservedOn } from '../nodes/placement';
+import { isLeaving, mayUseSpot, onNode, replicaRequest, reservedOn } from '../nodes/placement';
 import { isOnline, type NodeRow } from '../nodes/registry';
 import { servesEnvironment } from '../nodes/reconciler/schedule';
 import { volumeName } from '../nodes/volumes';
@@ -237,6 +237,7 @@ function planFor(
 		: here;
 	if (from.id === to.id) problems.push('Choose another node to move to');
 	if (!isOnline(to)) problems.push(`${to.name} is offline`);
+	if (isLeaving(to.id)) problems.push(`${to.name} is being removed`);
 	if (to.draining) problems.push(`${to.name} is draining`);
 	if (!chosen.length) problems.push(`Nothing runs on ${from.name}`);
 

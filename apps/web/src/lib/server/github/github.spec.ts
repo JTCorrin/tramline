@@ -686,6 +686,33 @@ describe('polling', () => {
 		expect(compare).toHaveBeenCalledOnce();
 	});
 
+	it('looks at a commit again when GitHub could not say what changed', async () => {
+		const { ctx } = deployedRepo({ rootDirectory: 'services/api', installationId: '99' });
+		let down = true;
+		const fetcher = github({
+			'POST /app/installations/99/access_tokens': tokenRoute,
+			'GET /repos/acme/api/commits/main': head(SHA_B),
+			[`GET /repos/acme/api/compare/${SHA_A}...${SHA_B}`]: () =>
+				down
+					? Response.json({ message: 'Server Error' }, { status: 502 })
+					: Response.json({ files: [{ filename: 'services/api/app.js' }] })
+		});
+		const poll = () => pollRepositories(ctx.db, testSecrets, testSettings, fetcher, vi.fn());
+		expect(await poll()).toEqual([]);
+		down = false;
+		expect(await poll()).toHaveLength(1);
+		expect(await poll()).toEqual([]);
+	});
+
+	it('deploys after a force-push that removed the commit it ran', async () => {
+		const { ctx } = deployedRepo({ rootDirectory: 'services/api', installationId: '99' });
+		const fetcher = github({
+			'POST /app/installations/99/access_tokens': tokenRoute,
+			'GET /repos/acme/api/commits/main': head(SHA_B)
+		});
+		expect(await pollRepositories(ctx.db, testSecrets, testSettings, fetcher)).toHaveLength(1);
+	});
+
 	it('says plainly when the app’s key is unreadable, and only once an hour', async () => {
 		const { ctx } = deployedRepo({ installationId: '99' });
 		ctx.db

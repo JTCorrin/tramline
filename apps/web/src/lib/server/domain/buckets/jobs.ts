@@ -23,18 +23,8 @@ const backoff = (attempts: number) => Math.min(RETRY_FIRST_MS * 2 ** attempts, R
 type BucketRow = typeof bucket.$inferSelect;
 type KeyRow = typeof bucketKey.$inferSelect;
 
-/**
- * The provider's side of buckets, which can take a while and so runs apart
- * from deploys: making buckets, issuing keys for the deployments waiting
- * on them, revoking keys nothing uses, deleting buckets whose service or
- * environment is gone, counting what they hold, and keeping the provider's
- * prices for them (see `bucketCosts`). Self-hosted buckets are
- * the agent's (see `recordBucketReports`).
- */
-export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) {
-	const swept = sweepBuckets(db);
-	// self-hosted keys are made here, and loaded into Garage by its agent
-	let changed = makeGarageKeys(db, secrets) || swept;
+/** Reaches the storage of buckets on compute accounts. */
+function providers(db: Db, secrets: Secrets) {
 	const accounts = new Map(
 		db
 			.select()
@@ -54,7 +44,20 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 		}
 	};
 	const target = (row: BucketRow): StorageBucket => ({ name: row.name, region: row.region });
+	return { storageFor, target };
+}
 
+/**
+ * The provider's side of buckets that deployments wait on, which can take a
+ * while and so runs apart from deploys: making buckets, issuing keys for the
+ * deployments that use them and revoking keys nothing uses. Self-hosted
+ * buckets are the agent's (see `recordBucketReports`).
+ */
+export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) {
+	const swept = sweepBuckets(db);
+	// self-hosted keys are made here, and loaded into Garage by its agent
+	let changed = makeGarageKeys(db, secrets) || swept;
+	const { storageFor, target } = providers(db, secrets);
 	const rows = db.select().from(bucket).where(isNotNull(bucket.accountId)).all();
 	for (const row of rows) {
 		const provider = storageFor(row);
@@ -190,6 +193,30 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 				// checked again next time
 			}
 		}
+	}
+	// deployments waiting on keys can go on
+	if (changed) notifyNodes();
+	return changed;
+}
+
+/**
+ * The rest, which nothing waits on, and which runs apart because emptying a
+ * big bucket can take many minutes: deleting buckets whose service or
+ * environment is gone, counting what they hold, and keeping the provider's
+ * prices for them (see `bucketCosts`).
+ */
+export async function runBucketUpkeep(db: Db, secrets: Secrets, now = Date.now()) {
+	const { storageFor, target } = providers(db, secrets);
+	for (const { id } of db
+		.select({ id: bucket.id })
+		.from(bucket)
+		.where(isNotNull(bucket.accountId))
+		.all()) {
+		// as it is now: an earlier one may have taken a while
+		const row = db.select().from(bucket).where(eq(bucket.id, id)).get();
+		const provider = row && storageFor(row);
+		if (!provider) continue;
+		const { storage, creds } = provider;
 
 		if (row.status === 'deleting') {
 			// once its keys are revoked
@@ -242,7 +269,4 @@ export async function runBucketJobs(db: Db, secrets: Secrets, now = Date.now()) 
 				.run();
 		}
 	}
-	// deployments waiting on keys can go on
-	if (changed) notifyNodes();
-	return changed;
 }
