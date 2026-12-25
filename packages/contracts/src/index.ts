@@ -4,6 +4,7 @@ export * from './backups';
 export * from './buckets';
 export * from './changes';
 export * from './deployments';
+export * from './docs';
 export * from './domains';
 export * from './environments';
 export * from './errors';

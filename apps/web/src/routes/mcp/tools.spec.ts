@@ -30,7 +30,8 @@ const routes = Object.entries(
 			.split('/'),
 		handlers
 	}))
-	.filter((route) => !route.segments.some((s) => s.startsWith('[...')))
+	// the catch-all that answers "not found"
+	.filter((route) => !route.segments[0]!.startsWith('[...'))
 	// static segments win over parameters, as in SvelteKit
 	.sort(
 		(a, b) =>
@@ -41,9 +42,15 @@ const routes = Object.entries(
 function match(pathname: string) {
 	const parts = pathname.replace(/^\/api\/v1\/?/, '').split('/');
 	for (const route of routes) {
-		if (route.segments.length !== parts.length) continue;
+		const rest = route.segments.at(-1)!.startsWith('[...');
+		if (rest ? parts.length < route.segments.length : parts.length !== route.segments.length)
+			continue;
 		const params: Record<string, string> = {};
 		const matches = route.segments.every((segment, i) => {
+			if (segment.startsWith('[...')) {
+				params[segment.slice(4, -1)] = parts.slice(i).map(decodeURIComponent).join('/');
+				return true;
+			}
 			if (segment.startsWith('[')) {
 				params[segment.slice(1, -1)] = decodeURIComponent(parts[i]!);
 				return true;
@@ -157,6 +164,8 @@ function seed() {
 		create_environment: { projectId: ids.projectId, name: 'staging' },
 		get_canvas: { environmentId: ids.environmentId },
 		create_service: { projectId: ids.projectId, kind: 'image', image: 'nginx:1.29' },
+		search_docs: { query: 'backups' },
+		read_docs: { slug: 'adapters/hetzner' },
 		list_templates: {},
 		add_template: { projectId: ids.projectId, template: 'no-such-template' },
 		save_environment_as_template: {

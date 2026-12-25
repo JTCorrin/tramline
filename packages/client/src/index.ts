@@ -2,6 +2,7 @@ import { createHttp, type ClientOptions } from './http';
 import { backups } from './resources/backups';
 import { data } from './resources/data';
 import { deployments } from './resources/deployments';
+import { docs } from './resources/docs';
 import { domains } from './resources/domains';
 import { environments } from './resources/environments';
 import { github } from './resources/github';
@@ -42,6 +43,7 @@ export function createClient(options: ClientOptions) {
 		publicAccess: publicAccess(http),
 		github: github(http),
 		backups: backups(http),
+		docs: docs(http),
 		domains: domains(http),
 		data: data(http),
 		tokens: tokens(http),

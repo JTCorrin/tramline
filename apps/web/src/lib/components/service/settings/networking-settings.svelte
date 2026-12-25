@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import type {
 		CanvasService,
@@ -38,7 +39,10 @@
 </script>
 
 <section class="space-y-4">
-	<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Networking</h3>
+	<div class="flex items-center justify-between">
+		<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Networking</h3>
+		<DocsLink page="networking">Ways to reach a service</DocsLink>
+	</div>
 	<Setting
 		label="Port"
 		for="net-port"

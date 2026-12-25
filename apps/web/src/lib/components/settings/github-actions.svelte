@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
@@ -70,6 +71,7 @@ steps:
 		<Card.Description>
 			Let workflows in a repository deploy without a stored secret: the workflow trades its GitHub
 			OIDC token for a Tramline token that lasts 15 minutes.
+			<DocsLink page="github" anchor="deploy-from-github-actions">How to set it up</DocsLink>
 		</Card.Description>
 	</Card.Header>
 	<Card.Content class="space-y-4">

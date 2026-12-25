@@ -3,12 +3,19 @@
 ## Start here
 
 - [Install Tramline](install.md), or [point an AI agent at the install guide](agent-install.md)
+- [Your first deploy](first-deploy.md)
 - [Settings](configuration.md)
 - [Update Tramline](updating.md)
 
 ## Deploy
 
-- [Deploy your code](deploys.md): GitHub, variables and pull request previews
+- [Deploy your code](deploys.md): from GitHub or a Docker image
+- [GitHub](github.md): connect it, and deploy from GitHub Actions
+- [Variables](variables.md)
+- [Environments and previews](environments.md)
+- [Service settings](service-settings.md): replicas, health checks, memory, volumes and schedules
+- [Databases](databases.md)
+- [Backups](backups.md)
 - [Templates](templates.md): whole stacks in one go, and [Supabase](supabase.md) in detail
 - [Builds](builds.md): pre-deploy commands, memory, the image registry and build machines
 - [Networking and domains](networking.md)
@@ -23,6 +30,11 @@
 - [Move services between nodes](moving-services.md)
 - [Node pools](pools.md)
 - [Costs and spot machines](costs.md)
+
+## Run it
+
+- [Logs, metrics and alerts](monitoring.md)
+- [People and accounts](team.md)
 
 ## Automate
 

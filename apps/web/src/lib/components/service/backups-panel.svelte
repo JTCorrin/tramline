@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { resolve } from '$app/paths';
 	import { api } from '#lib/api.js';
 	import * as AlertDialog from '#lib/components/ui/alert-dialog/index.js';
@@ -132,6 +133,7 @@
 				Backups need a bucket.
 				<a href={resolve('/(app)/settings')} class="font-medium underline">Set up backup storage</a>
 				in Settings.
+				<DocsLink page="backups" class="mt-1 flex">How backups work</DocsLink>
 			</div>
 		{/if}
 

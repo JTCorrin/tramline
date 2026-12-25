@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
@@ -96,6 +97,7 @@
 			Backblaze B2, MinIO…), for this organization's backups. Backups are encrypted on the node
 			before they are uploaded, and nodes only ever get short-lived links to single files, never the
 			bucket's credentials.
+			<DocsLink page="backups">How backups work</DocsLink>
 		</Card.Description>
 	</Card.Header>
 	<Card.Content>

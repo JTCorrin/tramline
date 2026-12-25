@@ -83,6 +83,7 @@
 		"better-auth": "^1.7.19",
 		"better-sqlite3": "^13.0.3",
 		"drizzle-orm": "^0.45.4",
+		"marked": "18.4.4",
 		"mode-watcher": "^1.1.0",
 		"svelte-sonner": "^1.2.2",
 		"ulid": "^3.0.2",
