@@ -414,6 +414,13 @@
       "when": 1797593306179,
       "tag": "0058_node_token_replacement",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1798221418377,
+      "tag": "0059_hot_path_indexes",
+      "breakpoints": true
     }
   ]
 }

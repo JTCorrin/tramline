@@ -44,7 +44,10 @@ export const containerMetric = sqliteTable(
 			table.step,
 			table.bucket
 		),
-		index('container_metric_step_bucket_idx').on(table.step, table.bucket)
+		index('container_metric_step_bucket_idx').on(table.step, table.bucket),
+		// deleting a deployment or an environment deletes its metrics
+		index('container_metric_deployment_idx').on(table.deploymentId),
+		index('container_metric_environment_idx').on(table.environmentId)
 	]
 );
 
@@ -125,7 +128,8 @@ export const securityEvent = sqliteTable(
 	(table) => [
 		primaryKey({ columns: [table.deploymentId, table.kind, table.bucket] }),
 		index('security_event_service').on(table.serviceId, table.environmentId, table.bucket),
-		index('security_event_bucket_idx').on(table.bucket)
+		index('security_event_bucket_idx').on(table.bucket),
+		index('security_event_environment_idx').on(table.environmentId)
 	]
 );
 
@@ -164,7 +168,8 @@ export const accessLog = sqliteTable(
 	},
 	(table) => [
 		index('access_log_service').on(table.serviceId, table.environmentId, table.at),
-		index('access_log_at').on(table.at)
+		index('access_log_at').on(table.at),
+		index('access_log_environment_idx').on(table.environmentId)
 	]
 );
 
