@@ -22,6 +22,18 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 	],
 	['environments.remove', (c) => c.environments.remove('e'), 'DELETE /environments/e'],
 	['environments.canvas', (c) => c.environments.canvas('e'), 'GET /environments/e/canvas'],
+	['guides.list', (c) => c.guides.list(), 'GET /guides'],
+	['guides.list for a canvas', (c) => c.guides.list('e'), 'GET /guides?environmentId=e'],
+	['guides.add', (c) => c.guides.add('e', { guide: 'backups' }), 'POST /environments/e/guides'],
+	[
+		'guides.update',
+		(c) => c.guides.update('e', 'g', { position: { x: 1, y: 2 } }),
+		'PATCH /environments/e/guides/g'
+	],
+	['guides.remove', (c) => c.guides.remove('e', 'g'), 'DELETE /environments/e/guides/g'],
+	['docs.list', (c) => c.docs.list(), 'GET /docs'],
+	['docs.search', (c) => c.docs.search('backups'), 'GET /docs/search?q=backups'],
+	['docs.get', (c) => c.docs.get('adapters/hetzner'), 'GET /docs/pages/adapters/hetzner'],
 	['environments.costs', (c) => c.environments.costs('e'), 'GET /environments/e/costs'],
 	['projects.costs', (c) => c.projects.costs('p'), 'GET /projects/p/costs'],
 	['templates.list', (c) => c.templates.list(), 'GET /templates'],
