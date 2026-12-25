@@ -115,6 +115,15 @@ export class Converger {
 		return containers.filter((c) => c.labels[LABELS.node] === this.nodeId);
 	}
 
+	/** Waits until a builder is contained, or says why it can't be. */
+	contained(container: string) {
+		return this.#firewall.contained(container);
+	}
+	/** Lets the firewall forget a builder that's gone: its address may go to another container. */
+	uncontain() {
+		return this.#firewall.refresh();
+	}
+
 	/** Waits for a firewall status read, or a registry clean-up, in progress (tests). */
 	async settled() {
 		await this.#firewall.settled();

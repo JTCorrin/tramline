@@ -71,6 +71,7 @@ function setup(
 		pushRetryMs?: number[];
 		/** What the build writes instead of an archive of its image. */
 		archive?: Buffer;
+		contained?: (container: string) => Promise<string | null>;
 	} = {}
 ) {
 	const runtime = new FakeRuntime();
@@ -118,6 +119,7 @@ function setup(
 		onLine: (_, line) => lines.push(line),
 		readyPollMs: 1,
 		pushRetryMs: options.pushRetryMs ?? [1],
+		contained: options.contained,
 		...(options.disk !== undefined ? { disk: () => options.disk! } : {}),
 		...(options.freeMb !== undefined ? { freeMemoryMb: () => options.freeMb! } : {})
 	});
@@ -190,6 +192,20 @@ describe('Builder', () => {
 		// the job's builder is thrown away, with everything in it
 		expect(runtime.containers.has(jobContainerName('dep_1'))).toBe(false);
 		expect(runtime.calls.at(-1)).toBe(`remove ${jobContainerName('dep_1')}`);
+	});
+
+	it('runs nothing of the repository until its builder is contained', async () => {
+		let release = (_: string | null) => {};
+		const { runtime, builder, lines } = setup({
+			contained: () => new Promise((resolve) => (release = resolve))
+		});
+		const building = builder.build(job());
+		await vi.waitFor(() => expect(execOf(runtime, 'buildctl', 'debug')).toBeDefined());
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(execOf(runtime, 'sh')).toBeUndefined();
+		release('no DOCKER-USER');
+		expect((await building).state).toBe('succeeded');
+		expect(lines).toContain("This build isn't contained: no DOCKER-USER");
 	});
 
 	it('uses a Dockerfile when the repository has one, or when asked to', async () => {
