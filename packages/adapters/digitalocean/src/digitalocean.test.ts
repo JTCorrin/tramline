@@ -164,6 +164,9 @@ const apiError = (status: number, id: string, message: string) =>
 	json({ id, message, request_id: 'req' }, status);
 const empty = () => new Response(null, { status: 204 });
 
+/** A size DigitalOcean has no room for just now. */
+let noRoomFor: string | null = null;
+
 function action(type: string, done?: () => void, errored = false) {
 	const id = ++seq;
 	actions.set(id, { polls: 0, errored, done });
@@ -350,6 +353,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			}
 			expect(body.disk).toBe(false);
 			dropletActions.push(`${droplet.id} resize ${body.size}`);
+			if (body.size === noRoomFor) return json({ action: action('resize', undefined, true) }, 201);
 			return json({ action: action('resize', () => (droplet.size_slug = body.size)) }, 201);
 		}
 		dropletActions.push(`${droplet.id} ${body.type}`);
@@ -685,6 +689,24 @@ describe('DigitalOcean adapter', () => {
 		);
 		await expect(adapter.resize!(creds(), '1', 's-2vcpu-4gb')).rejects.toThrow(/left alone/);
 		expect(dropletActions).toEqual([]);
+	});
+
+	it('powers a Droplet on again when its size cannot change', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const droplet = droplets.get(Number(node.id))!;
+		Object.assign(droplet, { status: 'active', disk: 25 });
+		const from = droplet.size_slug;
+		noRoomFor = 's-2vcpu-4gb';
+		await expect(adapter.resize!(creds(), node.id, noRoomFor)).rejects.toThrow(
+			/is running at its old size/
+		);
+		noRoomFor = null;
+		expect(droplet).toMatchObject({ status: 'active', size_slug: from });
+
+		// one left off with its new size is powered on when asked again
+		droplet.status = 'off';
+		await adapter.resize!(creds(), node.id, from);
+		expect(droplet.status).toBe('active');
 	});
 
 	it('power cycles Droplets it tagged, and powers on one that is off', async () => {

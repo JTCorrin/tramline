@@ -6,15 +6,17 @@ import type {
 	UpdateStatus
 } from '@tramline/contracts';
 import { InstallUpdate as InstallSchema } from '@tramline/contracts';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, isNotNull } from 'drizzle-orm';
 import { readFileSync } from 'node:fs';
 import { ulid } from 'ulid';
 import { AppError } from '../api/errors';
 import type { DbOrTx } from '../db/client';
 import { controlPlaneUpdate, node } from '../db/schema';
+import { machineBeingCreated } from '../domain/adapters';
 import { requireInstallAdmin } from '../domain/admins';
 import type { Ctx } from '../domain/context';
 import { notifyNodes } from '../nodes/bus';
+import { currentMachineAction } from '../nodes/machine-action';
 import { nodeStatus } from '../nodes/registry';
 import type { PlatformSettings } from '../settings';
 import { compareVersions, isRelease, latestRelease, type LatestRelease } from './releases';
@@ -137,6 +139,19 @@ function blocked(db: DbOrTx, settings: PlatformSettings, update: Row | null): st
 		return `This is ${build}, not a release, so it's updated where it was built. Once it runs a release, updates can be installed here.`;
 	}
 	if (update && !update.finishedAt) return 'An update is under way';
+	// updating restarts Tramline, which would leave a machine half made, or switched off
+	const creating = machineBeingCreated();
+	if (creating) return `${creating}'s machine is being created. Update once that's done.`;
+	const busy = db
+		.select()
+		.from(node)
+		.where(isNotNull(node.machineAction))
+		.all()
+		.find((n) => currentMachineAction(n.machineAction, n.name)?.state === 'working');
+	if (busy) {
+		const doing = busy.machineAction!.kind === 'resize' ? 'changing size' : 'restarting';
+		return `${busy.name} is ${doing}. Update once that's done.`;
+	}
 	if (!controlPlaneContainer()) {
 		return "Tramline isn't running in a container here, so it can't update itself. Update it where you run it.";
 	}

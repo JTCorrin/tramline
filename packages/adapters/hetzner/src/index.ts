@@ -2,6 +2,7 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	resizeStopped,
 	sanitizeMachineName,
 	type Arch,
 	type Offer,
@@ -566,7 +567,21 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 				throw new AdapterError(`There is no size ${offer} in ${location}`);
 			}
 			const current = server.server_type?.name;
-			if (current === offer) return;
+			const act = async (command: string, body?: unknown) =>
+				api.wait(
+					(
+						await api.call<{ action?: Action }>(
+							'POST',
+							`servers/${server.id}/actions/${command}`,
+							body
+						)
+					)?.action
+				);
+			if (current === offer) {
+				// an earlier change may have left it off
+				if (server.status === 'off') await act('poweron');
+				return;
+			}
 			const now = current ? await typeNamed(current) : undefined;
 			if (now && now.architecture !== type.architecture) {
 				throw new AdapterError(
@@ -579,17 +594,8 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 					`${offer}'s ${type.disk} GB disk can't hold ${server.name}'s ${disk} GB one`
 				);
 			}
-			const act = async (command: string, body?: unknown) =>
-				api.wait(
-					(
-						await api.call<{ action?: Action }>(
-							'POST',
-							`servers/${server.id}/actions/${command}`,
-							body
-						)
-					)?.action
-				);
-			if (server.status !== 'off') {
+			const stop = async () => {
+				if (server.status === 'off') return;
 				// the OS is asked to shut down first, so databases stop cleanly; past
 				// two minutes the power is cut
 				// https://docs.hetzner.cloud/reference/cloud#server-actions-shutdown-a-server
@@ -602,9 +608,19 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 					}
 					await new Promise((r) => setTimeout(r, options.pollMs ?? 2_000));
 				}
-			}
-			await act('change_type', { server_type: offer, upgrade_disk: false });
-			await act('poweron');
+			};
+			const setType = (size: string) =>
+				act('change_type', { server_type: size, upgrade_disk: false });
+			await resizeStopped({
+				name: server.name,
+				stop,
+				change: () => setType(offer),
+				undo: async () => {
+					if (current) await setType(current);
+				},
+				start: () => act('poweron'),
+				retryMs: options.pollMs
+			});
 		},
 
 		async setEdge(creds, id, open) {

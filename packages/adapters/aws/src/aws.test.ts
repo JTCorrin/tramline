@@ -55,6 +55,10 @@ let actions: string[];
 let reboots: string[];
 let full: Set<string>;
 let denied: Set<string>;
+/** How many RunInstances answers get lost on the way back. */
+let loseAnswers: number;
+/** A type instances can be set to, but not started as. */
+let noRoomFor: string | null;
 let noDefaultVpc: boolean;
 let seq: number;
 let pricing: { body: Record<string, unknown>; target: string | null }[];
@@ -79,6 +83,8 @@ function reset() {
 	reboots = [];
 	full = new Set();
 	denied = new Set();
+	loseAnswers = 0;
+	noRoomFor = null;
 	noDefaultVpc = false;
 	seq = 0;
 	clock = NOW;
@@ -430,6 +436,12 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			);
 		}
 		case 'RunInstances': {
+			// AWS answers a token it has seen with the instance it made then
+			const same = instances.find((i) => i.params.ClientToken === params.ClientToken);
+			if (same) {
+				if (loseAnswers-- > 0) throw new TypeError('socket hang up');
+				return xml(action, `<instancesSet>${items([instanceXml(same)])}</instancesSet>`);
+			}
 			const subnet = params['NetworkInterface.1.SubnetId']!;
 			if (full.has(subnet)) {
 				return awsError(
@@ -455,6 +467,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				groups: [params['NetworkInterface.1.SecurityGroupId.1'] ?? 'sg-default']
 			};
 			instances.push(instance);
+			if (loseAnswers-- > 0) throw new TypeError('socket hang up');
 			return xml(action, `<instancesSet>${items([instanceXml(instance)])}</instancesSet>`);
 		}
 		case 'ModifyInstanceAttribute': {
@@ -485,6 +498,9 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		case 'RebootInstances':
 		case 'StartInstances': {
 			const instance = instances.find((i) => i.id === params['InstanceId.1'])!;
+			if (action === 'StartInstances' && instance.params.InstanceType === noRoomFor) {
+				return awsError(500, 'InsufficientInstanceCapacity', `No room for ${noRoomFor}`);
+			}
 			if (action === 'RebootInstances') reboots.push(instance.id);
 			else instance.state = 'running';
 			return xml(action, '<return>true</return>');
@@ -982,6 +998,43 @@ describe('AWS adapter', () => {
 		denied.add('RebootInstances');
 		instance.state = 'running';
 		await expect(adapter.restart!(creds(), node.id)).rejects.toThrow(/ec2:RebootInstances/);
+	});
+
+	it('launches one instance when an answer is lost, and says so when it cannot tell', async () => {
+		const before = instances.length;
+		loseAnswers = 1;
+		const node = await adapter.createNode(creds(), spec());
+		expect(instances).toHaveLength(before + 1);
+		expect(node.id).toBe(`us-east-1/${instances.at(-1)!.id}`);
+		loseAnswers = 2;
+		await expect(adapter.createNode(creds(), spec({ name: 'other' }))).rejects.toThrow(
+			/other may have been created all the same.*Find leftovers/
+		);
+		expect(instances).toHaveLength(before + 2);
+	});
+
+	it('starts an instance again when its type cannot change, or has no room', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const instance = instances.at(-1)!;
+		instance.state = 'running';
+		const type = instance.params.InstanceType;
+		denied.add('ModifyInstanceAttribute');
+		await expect(adapter.resize!(creds(), node.id, 'm7i.large')).rejects.toThrow(
+			/is running at its old size/
+		);
+		expect(instance.state).toBe('running');
+
+		denied.clear();
+		noRoomFor = 'm7i.large';
+		await expect(adapter.resize!(creds(), node.id, 'm7i.large')).rejects.toThrow(
+			/No room for m7i.large.*is running at its old size/
+		);
+		expect(instance).toMatchObject({ state: 'running', params: { InstanceType: type } });
+
+		// one left off with its new type is started when asked again
+		instance.state = 'stopped';
+		await adapter.resize!(creds(), node.id, type!);
+		expect(instance.state).toBe('running');
 	});
 
 	it('changes the type of an instance it created: stopped, changed, started', async () => {
