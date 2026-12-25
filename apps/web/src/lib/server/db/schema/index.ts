@@ -11,3 +11,4 @@ export * from './prices';
 export * from './templates';
 export * from './updates';
 export * from './moves';
+export * from './guides';

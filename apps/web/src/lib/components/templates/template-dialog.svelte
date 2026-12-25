@@ -181,7 +181,7 @@
 				<Dialog.Description>
 					{done.deployments.length
 						? `Deploying ${done.services.length} services. They show on the canvas as they come up.`
-						: `${done.services.length} services are staged. Review them, then deploy from the bar at the bottom.`}
+						: `${done.services.length} services are staged. Review them, then deploy from the bar at the top of the canvas.`}
 				</Dialog.Description>
 			</Dialog.Header>
 			{#if done.secrets?.length}

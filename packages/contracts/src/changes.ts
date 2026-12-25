@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CanvasGuide } from './guides';
 import { DEPLOYMENT_STATUSES } from './deployments';
 import { SERVICE_KINDS } from './services';
 
@@ -50,7 +51,9 @@ export type CanvasEdge = z.infer<typeof CanvasEdge>;
 export const Canvas = z.object({
 	environmentId: z.string(),
 	services: z.array(CanvasService),
-	edges: z.array(CanvasEdge)
+	edges: z.array(CanvasEdge),
+	/** Step-by-step guides someone put on it. */
+	guides: z.array(CanvasGuide)
 });
 
 export type Canvas = z.infer<typeof Canvas>;
@@ -64,7 +67,8 @@ export const ProjectEvent = z.object({
 		'changes',
 		'deployments',
 		'environments',
-		'backups'
+		'backups',
+		'guides'
 	]),
 	projectId: z.string(),
 	environmentId: z.string().optional(),

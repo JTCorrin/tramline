@@ -29,7 +29,8 @@ export const ID_PREFIXES = {
 	openKey: 'opk',
 	bucket: 'bkt',
 	bucketKey: 'bky',
-	move: 'mov'
+	move: 'mov',
+	guide: 'gde'
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

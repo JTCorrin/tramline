@@ -7,6 +7,8 @@
 	import EnvironmentCost from '#lib/components/canvas/environment-cost.svelte';
 	import NodeStatus from '#lib/components/canvas/node-status.svelte';
 	import ProjectCanvas from '#lib/components/canvas/project-canvas.svelte';
+	import GuidePicker from '#lib/components/guides/guide-picker.svelte';
+	import type { GuideHandlers } from '#lib/components/guides/guide-node.svelte';
 	import SourceDialog from '#lib/components/canvas/source-dialog.svelte';
 	import BucketDialog, { type StorageAccount } from '#lib/components/canvas/bucket-dialog.svelte';
 	import TemplateDialog from '#lib/components/templates/template-dialog.svelte';
@@ -15,13 +17,16 @@
 	import DeleteServiceDialog from '#lib/components/service/delete-service-dialog.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Sheet from '#lib/components/ui/sheet/index.js';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { reportError } from '#lib/forms.js';
+	import { startPolling } from '#lib/poll.js';
 	import { Workspace, type WorkspaceInit } from '#lib/resources/workspace.svelte.js';
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import VariableIcon from '@lucide/svelte/icons/variable';
 	import type { CreateService, Position } from '@tramline/contracts';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
 	let { data }: { data: WorkspaceInit } = $props();
@@ -47,27 +52,138 @@
 	let templateChosen = $state<string | null>(null);
 	let templatePosition = $state<Position>({ x: 0, y: 0 });
 
-	const select = (serviceId: string | null) => workspace.selectService(serviceId);
+	let panelTab = $state('deployments');
+	let panelSection = $state<string>();
+
+	function select(serviceId: string | null, tab = 'deployments', section?: string) {
+		if (serviceId !== workspace.selectedServiceId || section || tab !== 'deployments') {
+			panelTab = tab;
+			panelSection = section;
+		}
+		workspace.selectService(serviceId);
+	}
+
+	let guidesOpen = $state(false);
+	let guidePosition: Position = { x: 0, y: 0 };
+	/** The guide whose button is adding a service. */
+	let addingFor: string | null = null;
+
+	/** Shows a guide once the canvas has drawn it, and the panel if one is opening. */
+	async function reveal(guideId: string) {
+		await tick();
+		requestAnimationFrame(() => canvas?.reveal(guideId, workspace.selectedServiceId !== null));
+	}
+
+	async function addGuide(guide: string) {
+		try {
+			const added = await client.guides.add(workspace.environmentId, {
+				guide,
+				serviceId: workspace.selectedServiceId ?? undefined,
+				position: guidePosition
+			});
+			await workspace.refresh();
+			await reveal(added.id);
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
+	const guideHandlers: GuideHandlers = {
+		onaction(guide, action) {
+			if (action.type === 'page') {
+				// in a new tab: the guide stays here, and ticks its step when you're back
+				window.open(resolve(`/(app)/${action.page}`), '_blank', 'noopener');
+			} else if (action.type === 'service') {
+				if (!guide.service?.id) return;
+				select(guide.service.id, action.tab, action.section);
+				void reveal(guide.id);
+			} else {
+				const beside = { x: guide.position.x + 400, y: guide.position.y };
+				add(
+					action.kind === 'repo' ? { kind: 'repo' } : { kind: 'database', engine: action.kind },
+					beside,
+					guide.id
+				);
+			}
+		},
+		async onupdate(guide, patch) {
+			try {
+				await client.guides.update(workspace.environmentId, guide.id, patch);
+				await workspace.refresh();
+			} catch (error) {
+				reportError(error);
+			}
+		},
+		async onremove(guide) {
+			try {
+				await client.guides.remove(workspace.environmentId, guide.id);
+				await workspace.refresh();
+			} catch (error) {
+				reportError(error);
+			}
+		}
+	};
+
+	// steps done elsewhere (Settings, Nodes, a domain's DNS) don't reach this canvas as events
+	const following = $derived(
+		workspace.canvas.guides.some((guide) => guide.steps.some((step) => !step.done))
+	);
+	$effect(() => {
+		if (following) return startPolling(() => workspace.refresh(), 15_000);
+	});
+
+	// opened from a docs page, which put the guide here
+	$effect(() => {
+		const guide = untrack(() => page.url.searchParams.get('guide'));
+		if (!guide) return;
+		untrack(() => workspace.setSearch({ guide: null }));
+		// after the canvas has fitted itself to the window
+		const timer = setTimeout(() => reveal(guide), 300);
+		return () => clearTimeout(timer);
+	});
 
 	async function create(input: Omit<CreateService, 'projectId'>) {
 		const service = await client.services.create({ projectId: workspace.project.id, ...input });
+		const guide = addingFor;
+		addingFor = null;
+		// it's about the repository it asked for
+		if (guide && service.kind === 'repo') {
+			await client.guides
+				.update(workspace.environmentId, guide, { serviceId: service.id })
+				.catch(reportError);
+		}
 		await workspace.refresh();
 		select(service.id);
+		if (guide) void reveal(guide);
 		toast.success(`Added ${service.name}. Deploy to start it.`);
 	}
 
-	/** Moves `position` right until it doesn't overlap an existing node (nodes are 256×~110). */
+	/** Moves `position` right until it doesn't overlap a service (256×~110) or a guide (320×~400). */
 	function freeSpot(position: Position): Position {
 		const taken = (p: Position) =>
 			workspace.canvas.services.some(
 				(s) => Math.abs(s.position.x - p.x) < 280 && Math.abs(s.position.y - p.y) < 130
+			) ||
+			workspace.canvas.guides.some(
+				(g) =>
+					p.x > g.position.x - 280 &&
+					p.x < g.position.x + 340 &&
+					p.y > g.position.y - 130 &&
+					p.y < g.position.y + 420
 			);
 		const spot = { ...position };
 		while (taken(spot)) spot.x += 300;
 		return spot;
 	}
 
-	function add(action: AddServiceAction, at: Position) {
+	function add(action: AddServiceAction, at: Position, forGuide: string | null = null) {
+		addingFor = forGuide;
+		if (action.kind === 'guide') {
+			guidePosition = freeSpot(at);
+			if (action.guide) void addGuide(action.guide);
+			else guidesOpen = true;
+			return;
+		}
 		const position = freeSpot(at);
 		if (action.kind === 'template') {
 			templatePosition = position;
@@ -122,7 +238,14 @@
 
 	async function move(moves: { id: string; position: Position }[]) {
 		try {
-			await Promise.all(moves.map((m) => client.services.update(m.id, { position: m.position })));
+			const guides = new Set(workspace.canvas.guides.map((guide) => guide.id));
+			await Promise.all(
+				moves.map((m) =>
+					guides.has(m.id)
+						? client.guides.update(workspace.environmentId, m.id, { position: m.position })
+						: client.services.update(m.id, { position: m.position })
+				)
+			);
 		} catch (error) {
 			reportError(error);
 		}
@@ -172,11 +295,18 @@
 				onadd={add}
 				onmove={move}
 				ondelete={(id) => (deleting = id)}
+				{guideHandlers}
 			/>
 			<ChangesBar {workspace} panelOpen={selected !== undefined} />
 			{#if selected}
 				{#key selected.id}
-					<ServicePanel {workspace} service={selected} onclose={() => select(null)} />
+					<ServicePanel
+						{workspace}
+						service={selected}
+						bind:tab={panelTab}
+						bind:section={panelSection}
+						onclose={() => select(null)}
+					/>
 				{/key}
 			{/if}
 		</div>
@@ -188,6 +318,13 @@
 	{workspace}
 	onadd={(action) => add(action, canvas?.center() ?? { x: 0, y: 0 })}
 	onselect={select}
+/>
+
+<GuidePicker
+	bind:open={guidesOpen}
+	environmentId={workspace.environmentId}
+	placed={workspace.canvas.guides.map((guide) => guide.guide)}
+	onpick={addGuide}
 />
 
 <TemplateDialog
