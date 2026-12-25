@@ -7,6 +7,21 @@ type Placed = { nodeId: string | null; replicaNodes?: string[] | null };
 export const replicaNode = (dep: Placed, replica: number) =>
 	dep.replicaNodes?.[replica] ?? dep.nodeId;
 
+/** Nodes being removed: their machine may be going already, so nothing new is placed there. */
+const leaving = new Set<string>();
+
+export const isLeaving = (nodeId: string) => leaving.has(nodeId);
+
+/** Keeps new work off a node while `work` removes it, even work pinned there. */
+export async function whileLeaving<T>(nodeId: string, work: () => Promise<T>): Promise<T> {
+	leaving.add(nodeId);
+	try {
+		return await work();
+	} finally {
+		leaving.delete(nodeId);
+	}
+}
+
 /** Every node a deployment has replicas on: just its own unless they are spread. */
 export function nodesOf(dep: Placed): string[] {
 	if (dep.replicaNodes?.length) return [...new Set(dep.replicaNodes)];

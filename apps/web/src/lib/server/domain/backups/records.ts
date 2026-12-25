@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../../api/errors';
 import type { Secrets } from '../../crypto';
 import type { DbOrTx } from '../../db/client';
-import { backup, drill, project, restore, service, volume } from '../../db/schema';
+import { backup, drill, project, restore, serviceMove, service, volume } from '../../db/schema';
 import { publish } from '../../events';
 import { newId } from '../../ids';
 import { notifyNodes } from '../../nodes/bus';
@@ -247,6 +247,27 @@ export function hasActiveJob(db: DbOrTx, volumeId: string) {
 		.get();
 }
 
+/** Its data is on its way to another node: until it's there, it can't be backed up or replaced. */
+export function isMoving(db: DbOrTx, volumeId: string) {
+	return !!db
+		.select({ id: serviceMove.id })
+		.from(serviceMove)
+		.where(
+			and(eq(serviceMove.volumeId, volumeId), inArray(serviceMove.status, ['copying', 'switching']))
+		)
+		.get();
+}
+
+/** Refuses a backup or restore while something else has the volume. */
+function requireFree(db: DbOrTx, volumeId: string) {
+	if (hasActiveJob(db, volumeId)) {
+		throw new AppError('conflict', 'A backup or restore of this volume is already running');
+	}
+	if (isMoving(db, volumeId)) {
+		throw new AppError('conflict', 'This volume is moving to another node; try again once it has');
+	}
+}
+
 export function backUp(ctx: Ctx, volumeId: string): Backup {
 	const { volume: vol, service: svc, projectId } = requireVolume(ctx, volumeId);
 	const target = loadTarget(ctx.db, ctx.secrets, ctx.organizationId);
@@ -260,9 +281,7 @@ export function backUp(ctx: Ctx, volumeId: string): Backup {
 	if (!vol.nodeId) throw new AppError('conflict', 'Deploy the service before backing it up');
 	const unreachable = unreachableFrom(ctx.db, target, vol.nodeId);
 	if (unreachable) throw new AppError('conflict', unreachable);
-	if (hasActiveJob(ctx.db, volumeId)) {
-		throw new AppError('conflict', 'A backup or restore of this volume is already running');
-	}
+	requireFree(ctx.db, volumeId);
 	const row = createBackup(
 		ctx.db,
 		ctx.secrets,
@@ -293,9 +312,7 @@ export function restoreBackup(ctx: Ctx, id: string): Backup {
 	const { backup: row, projectId } = requireBackup(ctx, id);
 	if (row.status !== 'succeeded')
 		throw new AppError('conflict', 'Only finished backups can be restored');
-	if (hasActiveJob(ctx.db, row.volumeId)) {
-		throw new AppError('conflict', 'A backup or restore of this volume is already running');
-	}
+	requireFree(ctx.db, row.volumeId);
 	const created = ctx.db
 		.insert(restore)
 		.values({ id: newId('restore'), backupId: id, status: 'pending', createdBy: ctx.userId })

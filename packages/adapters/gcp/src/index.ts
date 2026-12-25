@@ -3,17 +3,22 @@ import {
 	cloudInit,
 	defineAdapter,
 	DISK_HINT,
+	maybeMade,
+	resizeStopped,
 	type Offer,
 	type ProviderNode,
 	type Region,
 	sanitizeMachineName
 } from '@tramline/adapter-sdk';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
 	GcpClient,
 	GoogleError,
 	TOKEN_URI,
+	unanswered,
 	type ClientOptions,
+	type Operation,
 	type ServiceAccountKey
 } from './client';
 import { loadRates, PREMIUM_EGRESS_PER_GB, priceOf, type RateTable } from './prices';
@@ -562,8 +567,18 @@ export function gcpAdapter(options: GcpOptions = {}) {
 					// a Spot VM Google takes back is deleted, disk and all, rather than stopped
 					...(spec.spot ? { scheduling: SPOT_SCHEDULING } : {})
 				};
+				// asked again with the same ID, Google answers with the same operation
+				const insert = `zones/${zone}/instances?requestId=${randomUUID()}`;
+				let accepted = false;
 				try {
-					await api.wait(await api.call('POST', `zones/${zone}/instances`, body));
+					const operation = await api
+						.call<Operation>('POST', insert, body)
+						.catch((error: unknown) => {
+							if (unanswered(error)) return api.call<Operation>('POST', insert, body);
+							throw error;
+						});
+					accepted = true;
+					await api.wait(operation);
 					return {
 						id: `${zone}/${name}`,
 						name,
@@ -576,11 +591,19 @@ export function gcpAdapter(options: GcpOptions = {}) {
 					if (error instanceof GoogleError && error.reason === 'alreadyExists') {
 						throw new AdapterError(`Project ${api.project} already has a VM called ${name}`);
 					}
-					if (!(error instanceof GoogleError && error.reason && SHORTAGES.has(error.reason))) {
-						throw error;
+					const shortage =
+						error instanceof GoogleError && !!error.reason && SHORTAGES.has(error.reason);
+					const unknown = unanswered(error);
+					if (!shortage && !(accepted && unknown)) {
+						throw unknown ? maybeMade(error, name) : error;
 					}
-					// a VM that failed for lack of room may still have been recorded
-					await api.call('DELETE', `zones/${zone}/instances/${name}`).catch(() => {});
+					// a VM that failed for lack of room may still have been recorded, and one whose
+					// progress couldn't be followed may be running
+					const gone = await api.call('DELETE', `zones/${zone}/instances/${name}`).then(
+						() => true,
+						(failed: unknown) => failed instanceof GoogleError && failed.status === 404
+					);
+					if (!shortage) throw gone ? error : maybeMade(error, name);
 					lastError = error;
 				}
 			}
@@ -699,18 +722,30 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			if (!type || type.deprecated) {
 				throw new AdapterError(`There is no size ${offer} in ${zone}`);
 			}
-			if (vm.machineType && last(vm.machineType) === offer) return;
-			// https://cloud.google.com/compute/docs/reference/rest/v1/instances/stop
-			if (vm.status !== 'TERMINATED') {
-				await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/stop`));
+			const act = async (action: string, body?: unknown) =>
+				api.wait(await api.call('POST', `zones/${zone}/instances/${name}/${action}`, body));
+			const current = vm.machineType && last(vm.machineType);
+			if (current === offer) {
+				// an earlier change may have left it off
+				if (vm.status === 'TERMINATED') await act('start');
+				return;
 			}
 			// https://cloud.google.com/compute/docs/reference/rest/v1/instances/setMachineType
-			await api.wait(
-				await api.call('POST', `zones/${zone}/instances/${name}/setMachineType`, {
-					machineType: `zones/${zone}/machineTypes/${offer}`
-				})
-			);
-			await api.wait(await api.call('POST', `zones/${zone}/instances/${name}/start`));
+			const setType = (size: string) =>
+				act('setMachineType', { machineType: `zones/${zone}/machineTypes/${size}` });
+			await resizeStopped({
+				name: vm.name,
+				// https://cloud.google.com/compute/docs/reference/rest/v1/instances/stop
+				stop: async () => {
+					if (vm.status !== 'TERMINATED') await act('stop');
+				},
+				change: () => setType(offer),
+				undo: async () => {
+					if (current) await setType(current);
+				},
+				start: () => act('start'),
+				retryMs: options.pollMs
+			});
 		},
 		// a hard reset, which a VM that ran out of memory needs:
 		// https://cloud.google.com/compute/docs/reference/rest/v1/instances/reset

@@ -341,6 +341,23 @@ describe('Lambda adapter', () => {
 		await adapter.validate(creds({ openMeshPort: false }));
 	});
 
+	it('says a launch whose answer was lost may be there, and not one Lambda refused', async () => {
+		const a = lambdaAdapter({
+			fetch: (async (input: string | URL, init: RequestInit = {}) => {
+				const response = await handle(new URL(String(input)), init);
+				if (String(input).endsWith('/launch') && response.ok) throw new TypeError('hang up');
+				return response;
+			}) as typeof fetch,
+			retryMs: 1
+		});
+		await expect(a.createNode(creds(), spec())).rejects.toThrow(
+			/may have been created all the same.*Find leftovers/
+		);
+		await expect(
+			a.createNode(creds(), spec({ name: 'other', offer: 'gpu_none' }))
+		).rejects.not.toThrow(/may have been created/);
+	});
+
 	it('lists regions with where they are', async () => {
 		expect(await adapter.listRegions(creds())).toEqual([
 			{ id: 'us-east-1', name: 'us-east-1 (Virginia, USA)' },

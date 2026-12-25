@@ -1,15 +1,15 @@
 import type { AgentHello } from '@tramline/contracts';
 import { eq } from 'drizzle-orm';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { backup, backupStorage, drill, member, restore } from '../db/schema';
+import { backup, backupStorage, drill, installAdmin, member, restore } from '../db/schema';
 import { buildDesiredState, containerName } from '../nodes/desired';
 import { reconcile } from '../nodes/reconciler';
 import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
 import { volumeName } from '../nodes/volumes';
-import { seedCtx, testSecrets } from '../testing';
+import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
 import * as backups from './backups';
 import * as changes from './changes';
 import * as environments from './environments';
@@ -143,6 +143,70 @@ describe('backup storage', () => {
 		await expect(backups.testStorage(ctx, fetcher)).rejects.toThrow(
 			's3.example.com: Writing a test object failed: HTTP 403 AccessDenied'
 		);
+	});
+
+	it('deletes from a private address only when an install admin saved it', async () => {
+		const s = setup();
+		const { ctx, vol } = s;
+		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.com' };
+		const lan = 'http://192.168.1.50:9000';
+		const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+		const deletes = async () => {
+			ctx.db
+				.insert(backup)
+				.values({
+					id: 'bkp_lan',
+					volumeId: vol.id,
+					organizationId: ctx.organizationId,
+					nodeId: s.node.id,
+					kind: 'postgres',
+					trigger: 'manual',
+					status: 'succeeded',
+					objectKey: 'k',
+					wrappedKey: 'w'
+				})
+				.onConflictDoNothing()
+				.run();
+			await backups.removeBackup(ctx, 'bkp_lan', fetcher);
+		};
+		// saved as a public name by an organization's admin, then pointed at the LAN
+		backups.saveStorage(ctx, STORAGE);
+		ctx.db.update(backupStorage).set({ endpoint: lan }).run();
+		await expect(deletes()).rejects.toThrow(/an install admin has to save its settings once more/);
+		expect(fetcher).not.toHaveBeenCalled();
+
+		grantInstallAdmin(ctx);
+		backups.saveStorage(ctx, { ...STORAGE, endpoint: lan });
+		await deletes();
+		expect(fetcher).toHaveBeenCalledOnce();
+
+		// someone else changing the bucket keeps the approval; changing the endpoint doesn't
+		backups.saveStorage(ctx, { ...STORAGE, endpoint: 'https://minio.example.com' });
+		ctx.db.delete(installAdmin).run();
+		const approved = () => ctx.db.select().from(backupStorage).get()!.allowPrivate;
+		backups.saveStorage(ctx, {
+			...STORAGE,
+			endpoint: 'https://minio.example.com',
+			bucket: 'moved'
+		});
+		expect(approved()).toBe(true);
+		backups.saveStorage(ctx, { ...STORAGE, endpoint: 'https://other.example.com' });
+		expect(approved()).toBe(false);
+	});
+
+	it('takes storage saved before approvals as approved where there is an install admin', () => {
+		const { ctx } = setup();
+		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.com' };
+		backups.saveStorage(ctx, STORAGE);
+		const update = readFileSync('drizzle/0060_backup_storage_private.sql', 'utf8').split(
+			'--> statement-breakpoint'
+		)[1]!;
+		const approved = () => ctx.db.select().from(backupStorage).get()!.allowPrivate;
+		ctx.db.$client.exec(update);
+		expect(approved()).toBe(false);
+		grantInstallAdmin(ctx);
+		ctx.db.$client.exec(update);
+		expect(approved()).toBe(true);
 	});
 
 	it('rejects SSRF targets (loopback, metadata, mesh, and non-admin private LAN) on S3 endpoints', () => {

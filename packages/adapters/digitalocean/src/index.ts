@@ -3,6 +3,7 @@ import {
 	cappedHourly,
 	cloudInit,
 	defineAdapter,
+	resizeStopped,
 	sanitizeMachineName,
 	type Offer,
 	type ProviderNode,
@@ -582,7 +583,6 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 					`${offer} needs an image of its own, so add a node of that size instead`
 				);
 			}
-			if (droplet.size_slug === offer) return;
 			if (droplet.disk && size.disk < droplet.disk) {
 				throw new AdapterError(
 					`${offer}'s ${size.disk} GB disk can't hold ${droplet.name}'s ${droplet.disk} GB one`
@@ -596,7 +596,15 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 				);
 				await api.wait(action.id, what);
 			};
-			if (droplet.status !== 'off') {
+			const start = () => act({ type: 'power_on' }, `power on the Droplet ${droplet.name}`);
+			const current = droplet.size_slug;
+			if (current === offer) {
+				// an earlier change may have left it off
+				if (droplet.status === 'off') await start();
+				return;
+			}
+			const stop = async () => {
+				if (droplet.status === 'off') return;
 				// a clean shutdown first, so databases stop cleanly; the power is cut
 				// only if that fails
 				try {
@@ -607,12 +615,19 @@ export function digitalOceanAdapter(options: ClientOptions & { now?: () => Date 
 				if ((await find(api, id))?.status !== 'off') {
 					await act({ type: 'power_off' }, `power off the Droplet ${droplet.name}`);
 				}
-			}
-			await act(
-				{ type: 'resize', size: offer, disk: false },
-				`resize the Droplet ${droplet.name} to ${offer}`
-			);
-			await act({ type: 'power_on' }, `power on the Droplet ${droplet.name}`);
+			};
+			const setSize = (size: string) =>
+				act({ type: 'resize', size, disk: false }, `resize the Droplet ${droplet.name} to ${size}`);
+			await resizeStopped({
+				name: droplet.name,
+				stop,
+				change: () => setSize(offer),
+				undo: async () => {
+					if (current) await setSize(current);
+				},
+				start,
+				retryMs: options.pollMs
+			});
 		},
 
 		async setEdge(creds, id, open) {

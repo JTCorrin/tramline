@@ -4,13 +4,15 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { backup, deployment, node, nodeMetric, serviceMove, volume } from '../db/schema';
+import { backup, deployment, node, nodeMetric, restore, serviceMove, volume } from '../db/schema';
 import { buildDesiredState } from '../nodes/desired';
 import { containerName } from '../nodes/names';
 import { reconcile } from '../nodes/reconciler';
 import { ensureLocalNode, join, recordHello, recordReport } from '../nodes/registry';
 import { volumeName } from '../nodes/volumes';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
+import { recordJobReports } from './backups/jobs';
+import { restoreBackup } from './backups/records';
 import * as changes from './changes';
 import * as deployments from './deployments';
 import type { Ctx } from './context';
@@ -136,6 +138,24 @@ function copied(ctx: Ctx, m: { id: string }, from: string, to: string, sent = 'a
 		]
 	});
 	reconcile(ctx.db, ctx.settings);
+}
+
+function insertBackup(
+	ctx: Ctx,
+	values: Pick<typeof backup.$inferInsert, 'volumeId' | 'nodeId' | 'status'>
+) {
+	ctx.db
+		.insert(backup)
+		.values({
+			id: 'bkp_1',
+			organizationId: ctx.organizationId,
+			kind: 'postgres',
+			trigger: 'manual',
+			objectKey: 'k',
+			wrappedKey: 'w',
+			...values
+		})
+		.run();
 }
 
 describe('moving services between nodes', () => {
@@ -269,6 +289,102 @@ describe('moving services between nodes', () => {
 			bytes: 4096,
 			oldCopyUntil: null
 		});
+	});
+
+	/** A move whose data has arrived, with the service about to start on the target. */
+	function switching() {
+		const s = deployed(true);
+		const [started] = moves.moveServices(s.ctx, s.local.id, { to: s.big }).moves;
+		copied(s.ctx, started!, s.local.id, s.big);
+		return { ...s, moveId: started!.id };
+	}
+
+	it('keeps a deploy made during the copy, on the target', () => {
+		const { ctx, local, big, svc, env, dep } = deployed(true);
+		const [started] = moves.moveServices(ctx, local.id, { to: big }).moves;
+		services.stageConfig(ctx, svc.id, env.id, { source: { type: 'image', image: 'postgres:18' } });
+		const [mine] = changes.deploy(ctx, env.id);
+		reconcile(ctx.db, ctx.settings);
+		expect(row(ctx, mine!.id).status).toBe('queued');
+
+		copied(ctx, started!, local.id, big);
+		running(ctx, big, move(ctx, started!.id).deploymentId!);
+		running(ctx, big, mine!.id);
+		expect(row(ctx, mine!.id)).toMatchObject({ status: 'active', nodeId: big });
+		expect(row(ctx, mine!.id).config.source).toMatchObject({ image: 'postgres:18' });
+		expect(appliedConfig(ctx.db, svc.id, env.id)!.deploy.node).toBe(big);
+		expect(move(ctx, started!.id).status).toBe('succeeded');
+		expect(row(ctx, dep.id).status).toBe('removed');
+	});
+
+	it('follows a deploy that takes over while the service is starting on the target', () => {
+		const { ctx, local, big, dep, moveId } = switching();
+		const first = move(ctx, moveId).deploymentId!;
+		const mine = deployments.redeploy(ctx, first)!;
+		reconcile(ctx.db, ctx.settings);
+		// it takes over before the move's own deployment was ever up
+		ctx.db.update(deployment).set({ status: 'removed' }).where(eq(deployment.id, first)).run();
+		reconcile(ctx.db, ctx.settings);
+		expect(move(ctx, moveId)).toMatchObject({ status: 'switching', deploymentId: mine.id });
+
+		running(ctx, big, mine.id);
+		expect(row(ctx, mine.id).status).toBe('active');
+		expect(move(ctx, moveId)).toMatchObject({ status: 'succeeded', partialCopy: null });
+		expect(ctx.db.select().from(volume).get()!.nodeId).toBe(big);
+		// the newer data is on the target: that's never what gets deleted
+		expect(desired(ctx, big).deletedVolumes).toEqual([]);
+		expect(desired(ctx, local.id).containers).toEqual([]);
+		expect(row(ctx, dep.id).status).toBe('removed');
+	});
+
+	it('still goes back when nothing comes up on the target', () => {
+		const { ctx, local, moveId } = switching();
+		const first = move(ctx, moveId).deploymentId!;
+		const mine = deployments.redeploy(ctx, first)!;
+		for (const id of [first, mine.id]) {
+			ctx.db.update(deployment).set({ status: 'failed' }).where(eq(deployment.id, id)).run();
+		}
+		reconcile(ctx.db, ctx.settings);
+		expect(move(ctx, moveId).status).toBe('failed');
+		expect(ctx.db.select().from(volume).get()!.nodeId).toBe(local.id);
+	});
+
+	it('gives a build that took over the time it needs', () => {
+		const { ctx, moveId } = switching();
+		const first = move(ctx, moveId).deploymentId!;
+		ctx.db.update(deployment).set({ status: 'building' }).where(eq(deployment.id, first)).run();
+		const start = Date.now();
+		for (let minutes = 5; minutes <= 60; minutes += 5) {
+			moves.advanceMoves(ctx.db, ctx.settings, start + minutes * 60_000);
+		}
+		expect(move(ctx, moveId).status).toBe('switching');
+	});
+
+	it('takes turns with backups and restores of the same data', () => {
+		const { ctx, local, big } = deployed(true);
+		const vol = ctx.db.select().from(volume).get()!;
+		insertBackup(ctx, { volumeId: vol.id, nodeId: local.id, status: 'running' });
+		expect(moves.moveServices(ctx, local.id, { to: big }).services[0]!.problems).toEqual([
+			'A backup or restore of its data is running; move it once that finishes'
+		]);
+		ctx.db.update(backup).set({ status: 'succeeded' }).run();
+		moves.moveServices(ctx, local.id, { to: big });
+		expect(() => restoreBackup(ctx, 'bkp_1')).toThrow('moving to another node');
+	});
+
+	it('restores a backup made before the service moved', () => {
+		const { ctx, local, big, moveId } = switching();
+		running(ctx, big, move(ctx, moveId).deploymentId!);
+		const vol = ctx.db.select().from(volume).get()!;
+		insertBackup(ctx, { volumeId: vol.id, nodeId: local.id, status: 'succeeded' });
+		restoreBackup(ctx, 'bkp_1');
+		const [job] = ctx.db.select().from(restore).all();
+		const report = { backups: [], restores: [{ id: job!.id, state: 'succeeded' as const }] };
+		// the node it was made on has no say in it now
+		recordJobReports(ctx.db, local.id, report);
+		expect(ctx.db.select().from(restore).get()!.status).toBe('pending');
+		recordJobReports(ctx.db, big, report);
+		expect(ctx.db.select().from(restore).get()!.status).toBe('succeeded');
 	});
 
 	it("leaves the service where it was when the copy doesn't match", () => {

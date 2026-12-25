@@ -1,9 +1,9 @@
 import { AdapterError, fakeAdapter, FAKE_TOKEN, type NodeSpec } from '@tramline/adapter-sdk';
 import type { AgentHello } from '@tramline/contracts';
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { listAdapters, registerAdapter } from '../adapters/registry';
-import { adapterAccount, node as nodeTable, nodeMetric } from '../db/schema';
+import { adapterAccount, joinToken, node as nodeTable, nodeMetric } from '../db/schema';
 import { MACHINE_BACK_MS, MACHINE_WORKING_MS } from '../nodes/machine-action';
 import { join, recordHello } from '../nodes/registry';
 import { evaluateAlerts } from '../metrics/alerts';
@@ -32,6 +32,7 @@ registerAdapter({
 	...fake.adapter,
 	createNode: (creds: Creds, spec: NodeSpec) => fake.adapter.createNode(creds, spec),
 	destroyNode: (creds: Creds, id: string) => fake.adapter.destroyNode(creds, id),
+	listNodes: (creds: Creds) => fake.adapter.listNodes(creds),
 	getNode: (creds: Creds, id: string) => fake.adapter.getNode(creds, id),
 	setEdge: (creds: Creds, id: string, open: boolean) => fake.adapter.setEdge!(creds, id, open),
 	resizeDisk: (creds: Creds, id: string, sizeGb: number) =>
@@ -339,6 +340,58 @@ describe('provisioning a node', () => {
 		const started = await provision(ctx, account.id, 'quick');
 		const node = ctx.db.select().from(nodeTable).where(eq(nodeTable.name, 'quick')).get()!;
 		expect(node.providerNodeId).toBe(started.machine.id);
+	});
+
+	/** Provisions a machine whose provider answers only once `finish` is called. */
+	async function halfMade(ctx: Ctx, account: string) {
+		const createNode = fake.adapter.createNode;
+		let finish = () => {};
+		const held = new Promise<void>((resolve) => (finish = resolve));
+		fake.adapter.createNode = async (creds, spec) => {
+			const machine = await createNode(creds, spec);
+			await held;
+			return machine;
+		};
+		const provisioned = provision(ctx, account);
+		provisioned.catch(() => {});
+		await vi.waitFor(() => expect(fake.machines.size).toBe(1));
+		return { provisioned, finish, id: adapters.provisioning(ctx)[0]!.id };
+	}
+
+	it('destroys a machine cancelled while the provider was still creating it', async () => {
+		const { ctx, account } = setup();
+		const { provisioned, finish, id } = await halfMade(ctx, account.id);
+		expect(adapters.machineBeingCreated()).toBe('gpu-1');
+		await adapters.cancelProvisioning(ctx, id);
+		expect(adapters.provisioning(ctx)).toEqual([]);
+		finish();
+		await expect(provisioned).rejects.toThrow('gpu-1 was cancelled, and its machine destroyed');
+		expect(fake.machines.size).toBe(0);
+		expect(adapters.machineBeingCreated()).toBeNull();
+	});
+
+	it('says where a cancelled machine it could not destroy is', async () => {
+		const { ctx, account } = setup();
+		const { provisioned, finish, id } = await halfMade(ctx, account.id);
+		await adapters.cancelProvisioning(ctx, id);
+		fake.adapter.destroyNode = async () => {
+			throw new AdapterError('The provider is down');
+		};
+		finish();
+		await expect(provisioned).rejects.toThrow(/couldn't be destroyed.*Find leftovers/);
+	});
+
+	it('finds the machine by its name when a restart lost its ID', async () => {
+		const { ctx, account } = setup();
+		const started = await provision(ctx, account.id);
+		await provision(ctx, account.id, 'gpu-2');
+		ctx.db
+			.update(joinToken)
+			.set({ providerNodeId: null })
+			.where(eq(joinToken.id, started.id))
+			.run();
+		await adapters.cancelProvisioning(ctx, started.id);
+		expect([...fake.machines.values()].map((m) => m.name)).toEqual(['gpu-2']);
 	});
 
 	it('names nodes uniquely across enrolled nodes and pending machines', async () => {

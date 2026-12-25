@@ -4,10 +4,13 @@ import {
 	defineAdapter,
 	DISK_HINT,
 	mapConcurrent,
+	maybeMade,
+	resizeStopped,
 	type Offer,
 	type ProviderNode,
 	type Region
 } from '@tramline/adapter-sdk';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { AwsClient, AwsError, type ClientOptions } from './client';
 import {
@@ -193,6 +196,10 @@ function splitId(id: string) {
 
 /** Shortages and gaps worth trying the next availability zone for. */
 const NEXT_ZONE = new Set(['InsufficientInstanceCapacity', 'Unsupported']);
+/** AWS didn't say whether it did what was asked. */
+const unanswered = (error: unknown) =>
+	!(error instanceof AwsError) ||
+	(error.status >= 500 && !(error.code && NEXT_ZONE.has(error.code)));
 
 /** How long an instance may take to stop before a resize gives up. */
 const STOP_TIMEOUT_MS = 10 * 60_000;
@@ -450,8 +457,12 @@ export function awsAdapter(
 			});
 			let lastError: AwsError | null = null;
 			for (const subnet of subnets) {
+				// asked again with the same token, AWS answers with the same instance
+				const clientToken = randomUUID();
+				const launch = (params: Record<string, string>) =>
+					api.call(region, 'RunInstances', { ...params, ClientToken: clientToken });
 				try {
-					const run = await api.call(region, 'RunInstances', {
+					const params = {
 						ImageId: imageId,
 						InstanceType: spec.offer,
 						MinCount: '1',
@@ -483,6 +494,11 @@ export function awsAdapter(
 						...tags('TagSpecification.1', { [TAG]: 'node', Name: name }),
 						'TagSpecification.2.ResourceType': 'volume',
 						...tags('TagSpecification.2', { [TAG]: 'node', Name: name })
+					};
+					const run = await launch(params).catch((error: unknown) => {
+						// no answer, or a broken one: it may have been made
+						if (unanswered(error)) return launch(params);
+						throw error;
 					});
 					const instanceId = text(items(run, 'instancesSet')[0], 'instanceId')!;
 					return {
@@ -494,6 +510,7 @@ export function awsAdapter(
 						instructions: null
 					};
 				} catch (error) {
+					if (unanswered(error)) throw maybeMade(error, name);
 					if (!(error instanceof AwsError && error.code && NEXT_ZONE.has(error.code))) throw error;
 					lastError = error;
 				}
@@ -582,9 +599,19 @@ export function awsAdapter(
 					`${offer} isn't an x86 size, so ${instanceId}'s disk won't boot on it`
 				);
 			}
-			if (text(instance, 'instanceType') === offer) return;
+			const state = text(instance, 'instanceState', 'name');
+			const start = async () => {
+				await api.call(region, 'StartInstances', { 'InstanceId.1': instanceId });
+			};
+			const current = text(instance, 'instanceType')!;
+			if (current === offer) {
+				// an earlier change may have left it off
+				if (state === 'stopped') await start();
+				return;
+			}
 			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_StopInstances.html
-			if (text(instance, 'instanceState', 'name') !== 'stopped') {
+			const stop = async () => {
+				if (state === 'stopped') return;
 				await api.call(region, 'StopInstances', { 'InstanceId.1': instanceId });
 				const deadline = Date.now() + STOP_TIMEOUT_MS;
 				for (;;) {
@@ -598,13 +625,22 @@ export function awsAdapter(
 					}
 					await new Promise((r) => setTimeout(r, options.stopPollMs ?? 5_000));
 				}
-			}
+			};
 			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstanceAttribute.html
-			await api.call(region, 'ModifyInstanceAttribute', {
-				InstanceId: instanceId,
-				'InstanceType.Value': offer
+			const setType = async (size: string) => {
+				await api.call(region, 'ModifyInstanceAttribute', {
+					InstanceId: instanceId,
+					'InstanceType.Value': size
+				});
+			};
+			await resizeStopped({
+				name: tagOf(instance, 'Name') ?? instanceId,
+				stop,
+				change: () => setType(offer),
+				undo: () => setType(current),
+				start,
+				retryMs: options.stopPollMs
 			});
-			await api.call(region, 'StartInstances', { 'InstanceId.1': instanceId });
 		},
 
 		async setEdge(creds, id, open) {

@@ -12,6 +12,23 @@ const SENSITIVE_KEY =
 
 /** Shorter values (`1`, `true`, `app`) would redact unrelated text. */
 const MIN_LENGTH = 6;
+/** The same for one line of a longer value, which is more often ordinary text. */
+const MIN_LINE_LENGTH = 8;
+
+/**
+ * The ways a value can show up in a log, which is read a line at a time: as it
+ * is, with its line breaks escaped (as in JSON), and each of its lines, for a
+ * private key or a file of credentials.
+ */
+function spellings(value: string) {
+	if (!/[\r\n]/.test(value)) return [value];
+	const lines = value.split(/\r\n|\r|\n/).map((line) => line.trim());
+	return [
+		value,
+		JSON.stringify(value).slice(1, -1),
+		...lines.filter((line) => line.length >= MIN_LINE_LENGTH)
+	];
+}
 
 /** `scheme://user:password@host` → `scheme://user:[redacted]@host` */
 const URL_CREDENTIALS = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+@/gi;
@@ -28,6 +45,7 @@ export function createRedactor(variables: Record<string, string>, sealed: Set<st
 		.filter(
 			([key, value]) => value.length >= MIN_LENGTH && (sealed.has(key) || SENSITIVE_KEY.test(key))
 		)
+		.flatMap(([key, value]) => spellings(value).map((text) => [key, text] as const))
 		// longest first, so a value containing another secret is replaced whole
 		.sort((a, b) => b[1].length - a[1].length);
 

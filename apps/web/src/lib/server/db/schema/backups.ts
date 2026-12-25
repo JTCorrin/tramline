@@ -17,6 +17,8 @@ export const backupStorage = sqliteTable('backup_storage', {
 	accessKeyId: text('access_key_id').notNull(),
 	secretAccessKey: text('secret_access_key').notNull(),
 	pathStyle: integer('path_style', { mode: 'boolean' }).notNull(),
+	/** An install admin saved this endpoint, so Tramline may reach it on a private address. */
+	allowPrivate: integer('allow_private', { mode: 'boolean' }).notNull().default(false),
 	/**
 	 * A bucket service's bucket on a canvas, instead of one set up by hand:
 	 * then the columns above are empty, and its key is a `bucketKey` Tramline

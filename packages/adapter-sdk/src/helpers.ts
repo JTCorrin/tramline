@@ -100,6 +100,66 @@ export async function pollUntil<T>(
 	}
 }
 
+/** A create whose answer was lost, so nobody knows whether there's a machine to pay for. */
+export const maybeMade = (error: unknown, name: string) =>
+	new AdapterError(
+		`${(error instanceof Error ? error.message : String(error)).replace(/\.?$/, '.')} ${name} may have been created all the same: look under Compute accounts → Find leftovers.`
+	);
+
+export interface ResizeSteps {
+	/** The machine's name, for messages. */
+	name: string;
+	/** Stops the machine, and waits until it's off. */
+	stop: () => Promise<void>;
+	change: () => Promise<void>;
+	/** Changes it back, when it won't start at the new size. */
+	undo: () => Promise<void>;
+	/** Starts the machine; harmless when it's running. */
+	start: () => Promise<void>;
+	/** Between tries at starting it (default 10 seconds). */
+	retryMs?: number;
+}
+
+/**
+ * Changes a machine that has to be off for it, and never leaves it off when
+ * that can be helped: whichever step fails, the machine is started again, at
+ * its old size if the provider has no room for it at the new one. Throws the
+ * first failure, with how the machine was left.
+ */
+export async function resizeStopped(steps: ResizeSteps): Promise<void> {
+	const start = async () => {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				return await steps.start();
+			} catch (error) {
+				if (attempt === 3) throw error;
+				await new Promise((resolve) => setTimeout(resolve, steps.retryMs ?? 10_000));
+			}
+		}
+	};
+	let changed = false;
+	try {
+		await steps.stop();
+		await steps.change();
+		changed = true;
+		await start();
+	} catch (error) {
+		const reason = (error instanceof Error ? error.message : String(error)).replace(/\.?$/, '.');
+		const succeeds = (step: Promise<void>) =>
+			step.then(
+				() => true,
+				() => false
+			);
+		const oldSize = !changed || (await succeeds(steps.undo()));
+		const left = !(await succeeds(start()))
+			? 'may be switched off: restart it here, or check it with its provider'
+			: oldSize
+				? 'is running at its old size'
+				: 'is running, but may have its new size: check it with its provider';
+		throw new AdapterError(`${reason} ${steps.name} ${left}.`);
+	}
+}
+
 export interface TtlCacheOptions {
 	ttlMs: number;
 	failureTtlMs?: number;

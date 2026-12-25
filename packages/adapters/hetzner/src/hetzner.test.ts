@@ -405,6 +405,10 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		if (server.status !== 'off') return apiError(409, 'server_not_stopped', 'server must be off');
 		expect(body.upgrade_disk).toBe(false);
 		serverActions.push(`${server.id} change_type ${body.server_type}`);
+		if (body.server_type === noRoomFor) {
+			const error = { code: 'resource_unavailable', message: 'no room' };
+			return json({ action: action('change_type', undefined, error) }, 201);
+		}
 		return json(
 			{ action: action('change_type', () => (server.server_type = { name: body.server_type })) },
 			201
@@ -464,7 +468,13 @@ const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 const firewall = (name: string) => [...firewalls.values()].find((f) => f.name === name);
 const writes = (from: number) => requests.slice(from).filter((r) => !r.startsWith('GET'));
 
-beforeEach(reset);
+/** A type Hetzner has no room for just now. */
+let noRoomFor: string | null = null;
+
+beforeEach(() => {
+	reset();
+	noRoomFor = null;
+});
 
 describe('Hetzner adapter', () => {
 	it('passes the conformance suite', async () => {
@@ -825,6 +835,23 @@ describe('Hetzner adapter', () => {
 		await expect(adapter.resize!(creds(), node.id, 'cax11')).rejects.toThrow(/won't boot/);
 		await expect(adapter.resize!(creds(), '1', 'cx53')).rejects.toThrow(/left alone/);
 		expect(serverActions).toEqual([]);
+	});
+
+	it('powers a server on again when its type cannot change', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const server = servers.get(Number(node.id))!;
+		server.status = 'running';
+		const from = server.server_type.name;
+		noRoomFor = from === 'cpx22' ? 'cx53' : 'cpx22';
+		await expect(adapter.resize!(creds(), node.id, noRoomFor)).rejects.toThrow(
+			/is running at its old size/
+		);
+		expect(server).toMatchObject({ status: 'running', server_type: { name: from } });
+
+		// one left off with its new type is powered on when asked again
+		server.status = 'off';
+		await adapter.resize!(creds(), node.id, from);
+		expect(server.status).toBe('running');
 	});
 
 	it('resets servers it created, and powers on one that is off', async () => {

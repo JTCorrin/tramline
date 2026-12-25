@@ -3,6 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { node } from '../db/schema';
 import { buildDesiredState } from '../nodes/desired';
 import { ensureLocalNode, recordHello, recordReport } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx, testSecrets } from '../testing';
@@ -153,6 +155,32 @@ describe('the latest release', () => {
 });
 
 describe('updating the control plane', () => {
+	it('waits while a machine is restarting or changing size', () => {
+		const { ctx, local } = setup();
+		const action = (state: 'working' | 'waiting', ago = 0) =>
+			ctx.db
+				.update(node)
+				.set({
+					machineAction: {
+						kind: 'resize',
+						state,
+						error: null,
+						requestedBy: ctx.userId,
+						requestedAt: new Date(Date.now() - ago).toISOString(),
+						sentAt: null
+					}
+				})
+				.where(eq(node.id, local.id))
+				.run();
+		action('working');
+		expect(updates.status(ctx).blocked).toBe("local is changing size. Update once that's done.");
+		// the provider is done, or Tramline lost track of it
+		action('waiting');
+		expect(updates.status(ctx).blocked).toBeNull();
+		action('working', 60 * 60_000);
+		expect(updates.status(ctx).blocked).toBeNull();
+	});
+
 	it('offers a newer release, and sends the update to the local agent', async () => {
 		const { ctx, local } = setup();
 		expect(updates.status(ctx)).toMatchObject({

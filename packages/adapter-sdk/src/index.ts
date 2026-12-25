@@ -18,10 +18,13 @@ export {
 	cappedHourly,
 	HOURS_PER_MONTH,
 	mapConcurrent,
+	maybeMade,
 	pollUntil,
+	resizeStopped,
 	ProviderError,
 	sanitizeMachineName,
 	TtlCache,
 	type PollOptions,
+	type ResizeSteps,
 	type TtlCacheOptions
 } from './helpers';

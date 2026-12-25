@@ -30,6 +30,30 @@ describe('createRedactor', () => {
 		);
 	});
 
+	it('replaces each line of a value with several, however it was printed', () => {
+		const encoded = (text: string) => Buffer.from(text).toString('base64');
+		const pem = [
+			'-----BEGIN KEY-----',
+			encoded('not a key at all'),
+			encoded('fake'),
+			'-----END KEY-----'
+		];
+		const redactPem = createRedactor(
+			{ TLS_PRIVATE_KEY: pem.join('\n'), NOTES: 'two lines\nnot secret' },
+			new Set()
+		);
+		for (const line of pem) expect(redactPem(`  ${line}`)).toBe('  [redacted:TLS_PRIVATE_KEY]');
+		expect(redactPem(JSON.stringify({ key: pem.join('\n') }))).toBe(
+			'{"key":"[redacted:TLS_PRIVATE_KEY]"}'
+		);
+		expect(redactPem('two lines, not secret')).toBe('two lines, not secret');
+
+		// a file with Windows line endings, and short lines left alone
+		const redactFile = createRedactor({ APP_SECRETS: '{\r\n\tpassword: abcdefgh\r\n}' }, new Set());
+		expect(redactFile('read password: abcdefgh')).toBe('read [redacted:APP_SECRETS]');
+		expect(redactFile('{ ok }')).toBe('{ ok }');
+	});
+
 	it('leaves ordinary and short values alone', () => {
 		expect(redact('region eu-west-1, debug 123')).toBe('region eu-west-1, debug 123');
 	});
