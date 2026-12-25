@@ -1,6 +1,9 @@
 # The Tramline control plane (@tramline/web). Build from the repository root:
 #   docker build -f apps/web/Dockerfile -t tramline .
-FROM node:24-alpine AS build
+
+# The server bundle is JavaScript, the same for every platform, so it's built on the
+# builder's own: under QEMU, building it for arm64 is slow and often crashes.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS build
 # better-sqlite3 compiles a native addon when a prebuilt musl binary is unavailable
 RUN apk add --no-cache python3 make g++ \
 	&& corepack enable
@@ -26,13 +29,21 @@ COPY packages/adapters/vultr/package.json packages/adapters/vultr/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @tramline/web...
 
-# Build the SvelteKit adapter-node server bundle and export prod-only node_modules.
-# SvelteKit validates env schemas while analysing routes; the placeholder is scoped to
+# Build the SvelteKit adapter-node server bundle. SvelteKit validates env schemas while analysing routes; the placeholder is scoped to
 # this build step and never baked into the bundle or runtime environment.
 COPY packages packages
 COPY apps/web apps/web
-RUN TRAMLINE_SECRET_KEY=build-time-placeholder-not-used-at-runtime pnpm --filter @tramline/web build \
-	&& pnpm --filter @tramline/web --prod deploy --legacy /prod
+RUN TRAMLINE_SECRET_KEY=build-time-placeholder-not-used-at-runtime pnpm --filter @tramline/web build
+
+# Prod-only node_modules, for the platform the image runs on: better-sqlite3 is native.
+FROM node:24-alpine AS dependencies
+RUN apk add --no-cache python3 make g++ \
+	&& corepack enable
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
+COPY packages packages
+COPY apps/web apps/web
+RUN pnpm --filter @tramline/web --prod deploy --legacy /prod
 
 FROM node:24-alpine
 RUN apk add --no-cache tini \
@@ -40,8 +51,8 @@ RUN apk add --no-cache tini \
 	&& chown node:node /data
 WORKDIR /app
 
-COPY --from=build --chown=node:node /prod/node_modules ./node_modules
-COPY --from=build --chown=node:node /prod/package.json ./package.json
+COPY --from=dependencies --chown=node:node /prod/node_modules ./node_modules
+COPY --from=dependencies --chown=node:node /prod/package.json ./package.json
 COPY --from=build --chown=node:node /src/apps/web/server.js ./server.js
 COPY --from=build --chown=node:node /src/apps/web/client-ip.js ./client-ip.js
 COPY --from=build --chown=node:node /src/apps/web/build ./build
