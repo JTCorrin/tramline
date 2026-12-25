@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { copyText } from '#lib/clipboard.js';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -41,6 +42,7 @@
 		<Card.Description>
 			A link works once and expires after a week. Whoever opens it joins this organization, and can
 			create an account even when sign-up on this install is by invitation only.
+			<DocsLink page="team">Roles and invites</DocsLink>
 		</Card.Description>
 	</Card.Header>
 	<Card.Content class="space-y-4">

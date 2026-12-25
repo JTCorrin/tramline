@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { copyText } from '#lib/clipboard.js';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -91,6 +92,7 @@
 		<Card.Description>
 			For scripts, CI and AI agents (the Tramline MCP server). A token acts as you in this
 			organization, limited to its scopes, and can't manage tokens or settings.
+			<DocsLink page="agents">Connect an AI agent</DocsLink>
 		</Card.Description>
 	</Card.Header>
 	<Card.Content class="space-y-4">

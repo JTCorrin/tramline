@@ -26,7 +26,8 @@ call get_staged_changes to review and deploy to apply them. Read before you chan
 get_service_config shows a service's config and list_variables its variables and the
 names other services can reference. Reference another service's variables with
 \${{Service.KEY}} (e.g. \${{Postgres.DATABASE_URL}}, \${{api.TRAMLINE_PRIVATE_DOMAIN}}).
-Custom domains, redeploy and delete_service act at once rather than being staged.`;
+Custom domains, redeploy and delete_service act at once rather than being staged.
+When you're unsure how something in Tramline works, search_docs before guessing.`;
 
 /** Variables Tramline gives every service, which others can reference too. */
 const PROVIDED_VARIABLES = [
@@ -294,6 +295,33 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 								: undefined
 				})
 			)
+	);
+
+	server.registerTool(
+		'search_docs',
+		{
+			description:
+				"Search Tramline's own documentation, for the version that's running: how a feature works, what a setting does, how to set something up. Returns the matching parts of pages; read_docs gives a whole page.",
+			inputSchema: { query: z.string().trim().min(1).max(200) },
+			annotations: readOnly
+		},
+		({ query }) => run(() => client.docs.search(query))
+	);
+
+	server.registerTool(
+		'read_docs',
+		{
+			description:
+				"Read a page of Tramline's documentation as Markdown, by its slug from search_docs (e.g. backups, adapters/hetzner). Without a slug, lists every page.",
+			inputSchema: {
+				slug: z
+					.string()
+					.regex(/^[a-z0-9-]+(\/[a-z0-9-]+)*$/)
+					.optional()
+			},
+			annotations: readOnly
+		},
+		({ slug }) => run(async () => (slug ? client.docs.get(slug) : client.docs.list()))
 	);
 
 	server.registerTool(

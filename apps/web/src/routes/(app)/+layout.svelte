@@ -4,6 +4,8 @@
 	import Logo from '#lib/components/logo.svelte';
 	import OrgSwitcher from '#lib/components/shell/org-switcher.svelte';
 	import ProjectSwitcher from '#lib/components/shell/project-switcher.svelte';
+	import { buttonVariants } from '#lib/components/ui/button/index.js';
+	import BookOpenIcon from '@lucide/svelte/icons/book-open';
 	import type { Project } from '@tramline/contracts';
 	import UserMenu from '#lib/components/shell/user-menu.svelte';
 	import type { LayoutProps } from './$types';
@@ -23,7 +25,14 @@
 			<span class="text-muted-foreground/50">/</span>
 			<ProjectSwitcher active={project} />
 		{/if}
-		<div class="ml-auto">
+		<div class="ml-auto flex items-center gap-2">
+			<a
+				href={resolve('/(app)/docs')}
+				class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+				aria-current={page.route.id?.startsWith('/(app)/docs') ? 'page' : undefined}
+			>
+				<BookOpenIcon /> Docs
+			</a>
 			<UserMenu user={data.user} />
 		</div>
 	</header>

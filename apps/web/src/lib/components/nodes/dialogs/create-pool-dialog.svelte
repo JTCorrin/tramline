@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -189,6 +190,7 @@
 			<Dialog.Title>New node pool</Dialog.Title>
 			<Dialog.Description>
 				Machines Tramline adds automatically when deployments need room, and destroys once idle.
+				<DocsLink page="pools">About node pools</DocsLink>
 			</Dialog.Description>
 		</Dialog.Header>
 

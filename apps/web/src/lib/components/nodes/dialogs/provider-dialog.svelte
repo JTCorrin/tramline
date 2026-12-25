@@ -1,4 +1,6 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
+	import { providerDocs } from '#lib/docs/nav.js';
 	import { untrack } from 'svelte';
 	import { api } from '#lib/api.js';
 	import { Button } from '#lib/components/ui/button/index.js';
@@ -33,6 +35,7 @@
 	let values = $state<Record<string, string | number | boolean>>({});
 	let busy = $state(false);
 	const adapter = $derived(adapters.find((a) => a.id === adapterId));
+	const guide = $derived(providerDocs(adapterId));
 
 	// only on opening: the page refreshes its props while the dialog is open, and reading them
 	// here would reset the form (and what was typed into it) on every refresh
@@ -89,6 +92,9 @@
 			</Dialog.Title>
 			<Dialog.Description>
 				Credentials are stored encrypted and secrets are never shown again.
+				{#if guide}
+					<DocsLink page={guide} anchor="quick-start">{adapter?.name} step by step</DocsLink>
+				{/if}
 			</Dialog.Description>
 		</Dialog.Header>
 

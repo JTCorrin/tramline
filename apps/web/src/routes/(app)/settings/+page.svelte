@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { page } from '$app/state';
 	import { invalidateAll } from '$app/navigation';
 	import { api } from '#lib/api.js';
@@ -61,6 +62,7 @@
 				Deploy private repositories and redeploy on every push. Tramline uses its own GitHub App
 				with read-only access to the repositories you choose, and short-lived tokens instead of
 				stored keys.
+				<DocsLink page="github">How to connect it</DocsLink>
 			</Card.Description>
 		</Card.Header>
 		<Card.Content class="space-y-4">

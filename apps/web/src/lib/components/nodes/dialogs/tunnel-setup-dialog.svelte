@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.js';
@@ -100,6 +101,7 @@
 			<Dialog.Description>
 				Give remote providers and cloud machines a secure Cloudflare address to reach this install
 				without opening any ports. The tunnel carries only what agents need, not this dashboard.
+				<DocsLink page="public-access">Step by step</DocsLink>
 			</Dialog.Description>
 		</Dialog.Header>
 

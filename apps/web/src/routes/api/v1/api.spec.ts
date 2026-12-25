@@ -6,6 +6,9 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { describe, expect, it, vi } from 'vitest';
 import * as fallback from './[...rest]/+server';
 import * as deploymentsRoute from './deployments/+server';
+import * as docsPageRoute from './docs/pages/[...slug]/+server';
+import * as docsRoute from './docs/+server';
+import * as docsSearchRoute from './docs/search/+server';
 import * as environmentRoute from './environments/[id]/+server';
 import * as canvasRoute from './environments/[id]/canvas/+server';
 import * as changesRoute from './environments/[id]/changes/+server';
@@ -387,6 +390,22 @@ describe('canvas workflow API', () => {
 			status: 400,
 			body: { error: { message: 'Missing ?projectId= query parameter' } }
 		});
+	});
+});
+
+describe('docs API', () => {
+	it('lists, searches and reads the documentation, for signed-in people only', async () => {
+		const ctx = seedCtx(db);
+		const auth = { userId: ctx.userId, organizationId: ctx.organizationId };
+		const pages = await call(docsRoute.GET, { path: '/docs', auth });
+		expect(pages.body).toContainEqual({ slug: 'backups', title: 'Backups', section: 'Data' });
+		const hits = await call(docsSearchRoute.GET, { path: '/docs/search?q=restore+drill', auth });
+		expect(hits.body[0]).toMatchObject({ slug: 'backups' });
+		const read = (slug: string) =>
+			call(docsPageRoute.GET, { path: `/docs/pages/${slug}`, params: { slug }, auth });
+		expect((await read('adapters/hetzner')).body.markdown).toMatch(/^# Hetzner Cloud/);
+		expect((await read('../package')).status).toBe(404);
+		expect((await call(docsRoute.GET, { path: '/docs', auth: null })).status).toBe(401);
 	});
 });
 

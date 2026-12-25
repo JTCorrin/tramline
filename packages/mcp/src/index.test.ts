@@ -129,12 +129,14 @@ describe('Tramline MCP server', () => {
 			'list_templates',
 			'list_variables',
 			'move_services',
+			'read_docs',
 			'redeploy',
 			'remove_domain',
 			'resize_node',
 			'restart_node',
 			'restore_backup',
 			'save_environment_as_template',
+			'search_docs',
 			'set_backup_schedule',
 			'set_variables',
 			'update_node',
@@ -162,7 +164,9 @@ describe('Tramline MCP server', () => {
 			'list_domains',
 			'list_node_sizes',
 			'list_bucket_objects',
-			'list_backups'
+			'list_backups',
+			'read_docs',
+			'search_docs'
 		]) {
 			expect(byName[name]!.annotations).toMatchObject({ readOnlyHint: true });
 		}
@@ -831,5 +835,18 @@ describe('Tramline MCP server', () => {
 			})
 		).rejects.toThrow();
 		expect(seen).toEqual([]);
+	});
+
+	it('searches and reads the documentation', async () => {
+		const { call, seen } = await connect();
+		await call('search_docs', { query: 'custom domain' });
+		await call('read_docs', { slug: 'adapters/hetzner' });
+		await call('read_docs');
+		expect(seen.map((s) => s.path)).toEqual([
+			'/docs/search?q=custom+domain',
+			'/docs/pages/adapters/hetzner',
+			'/docs'
+		]);
+		expect(await call('read_docs', { slug: '../secrets' })).toMatchObject({ isError: true });
 	});
 });

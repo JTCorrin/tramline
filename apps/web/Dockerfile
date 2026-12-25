@@ -34,6 +34,9 @@ RUN pnpm install --frozen-lockfile --filter @tramline/web...
 # bundle or runtime environment.
 COPY packages packages
 COPY apps/web apps/web
+# the documentation is built in, and served at /docs
+COPY docs docs
+COPY SECURITY.md ./
 RUN TRAMLINE_SECRET_KEY=build-time-placeholder-not-used-at-runtime pnpm --filter @tramline/web build
 
 # Prod-only node_modules, for the platform the image runs on: better-sqlite3 is native.
