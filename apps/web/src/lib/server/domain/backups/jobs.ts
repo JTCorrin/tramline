@@ -275,8 +275,13 @@ export function recordJobReports(
 ) {
 	const finished = (r: Reported) => (r.state === 'running' ? null : new Date());
 	let changed = false;
-	// only jobs on this node's volumes
-	const mine = db.select({ id: backup.id }).from(backup).where(eq(backup.nodeId, nodeId));
+	// Only jobs on this node's volumes. A restore or drill runs where the volume is now, which
+	// isn't where the backup was made if the service has moved since
+	const mine = db
+		.select({ id: backup.id })
+		.from(backup)
+		.innerJoin(volume, eq(backup.volumeId, volume.id))
+		.where(eq(volume.nodeId, nodeId));
 	for (const r of reports.backups) {
 		const row = db
 			.update(backup)
