@@ -280,6 +280,12 @@ export async function provision(ctx: Ctx, input: ProvisionNode, origin: string) 
 	return provisionMachine(ctx, row, parsed, origin);
 }
 
+/** Join tokens whose machine a provider is creating right now, by ID. */
+const creating = new Map<string, string>();
+
+/** A machine a provider is creating right now, whose ID a restart would lose. */
+export const machineBeingCreated = (): string | null => creating.values().next().value ?? null;
+
 /** `provision` without the permission check, for node pools growing by themselves. */
 export async function provisionMachine(
 	ctx: Ctx,
@@ -327,6 +333,7 @@ export async function provisionMachine(
 		.set({ seedHash: hashToken(seedId), seed: ctx.secrets.encrypt(userData) })
 		.where(eq(joinToken.id, tokenId))
 		.run();
+	creating.set(tokenId, machine.name);
 	try {
 		const created = await call(row, () =>
 			adapter.createNode(creds, {
@@ -345,8 +352,18 @@ export async function provisionMachine(
 			.where(eq(joinToken.id, tokenId))
 			.returning({ nodeId: joinToken.nodeId })
 			.get();
+		if (!token) {
+			// cancelled meanwhile, so nothing else knows of this machine
+			await call(row, () => adapter.destroyNode(creds, created.id)).catch((error: AppError) => {
+				throw new AppError(
+					'conflict',
+					`${machine.name} was cancelled, but its machine couldn't be destroyed. Destroy it under Compute accounts → Find leftovers. ${error.message}`
+				);
+			});
+			throw new AppError('conflict', `${machine.name} was cancelled, and its machine destroyed`);
+		}
 		// it may have enrolled before the adapter answered
-		if (token?.nodeId) {
+		if (token.nodeId) {
 			ctx.db
 				.update(node)
 				.set({ providerNodeId: created.id })
@@ -357,6 +374,8 @@ export async function provisionMachine(
 	} catch (error) {
 		ctx.db.delete(joinToken).where(eq(joinToken.id, tokenId)).run();
 		throw error;
+	} finally {
+		creating.delete(tokenId);
 	}
 }
 
@@ -430,12 +449,20 @@ export async function cancelProvisioning(ctx: Ctx, id: string) {
 	await destroyPending(ctx, token);
 }
 
-/** Destroys a machine that hasn't enrolled, then forgets its join token. */
+/**
+ * Destroys a machine that hasn't enrolled, then forgets its join token. While
+ * the provider is still creating it, only the token goes: `provisionMachine`
+ * then destroys the machine as soon as it knows which one it is. If Tramline
+ * restarted before it knew, the machine is found by its name.
+ */
 export async function destroyPending(ctx: Ctx, token: typeof joinToken.$inferSelect) {
-	const row = requireAccount(ctx, token.adapterAccountId!);
-	if (token.providerNodeId) {
-		const { adapter, creds } = connect(ctx, row);
-		await call(row, () => adapter.destroyNode(creds, token.providerNodeId!));
+	if (!creating.has(token.id)) {
+		const row = requireAccount(ctx, token.adapterAccountId!);
+		const id = token.providerNodeId ?? (await unclaimedNamed(ctx, row, token.name));
+		if (id) {
+			const { adapter, creds } = connect(ctx, row);
+			await call(row, () => adapter.destroyNode(creds, id));
+		}
 	}
 	ctx.db.delete(joinToken).where(eq(joinToken.id, token.id)).run();
 }
@@ -495,6 +522,18 @@ export function namedFor(machine: string, nodeName: string) {
 	return got === want || (got.length >= 40 && want.startsWith(got));
 }
 
+/** The one machine nothing accounts for that has this name, or null when there's none. */
+async function unclaimedNamed(ctx: Ctx, row: Row, name: string) {
+	const matches = (await unclaimed(ctx, row)).filter((m) => namedFor(m.name, name));
+	if (matches.length > 1) {
+		throw new AppError(
+			'conflict',
+			`Tramline didn't record which machine is ${name}'s, and ${matches.length} machines on ${row.name} match its name. Destroy the right one under Compute accounts → Find leftovers, then try again.`
+		);
+	}
+	return matches[0]?.id ?? null;
+}
+
 /**
  * The provider's ID for the machine behind a node, or null when it has none.
  * It's recorded once the adapter finishes creating the machine; if Tramline
@@ -503,14 +542,7 @@ export function namedFor(machine: string, nodeName: string) {
  */
 async function machineOf(ctx: Ctx, row: Row, target: typeof node.$inferSelect) {
 	if (target.providerNodeId) return target.providerNodeId;
-	const matches = (await unclaimed(ctx, row)).filter((m) => namedFor(m.name, target.name));
-	if (matches.length > 1) {
-		throw new AppError(
-			'conflict',
-			`Tramline didn't record which machine is ${target.name}'s, and ${matches.length} machines on ${row.name} match its name. Destroy the right one under Compute accounts → Find leftovers, then remove the node again.`
-		);
-	}
-	const id = matches[0]?.id ?? null;
+	const id = await unclaimedNamed(ctx, row, target.name);
 	if (id) ctx.db.update(node).set({ providerNodeId: id }).where(eq(node.id, target.id)).run();
 	return id;
 }

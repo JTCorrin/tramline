@@ -2,6 +2,7 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	maybeMade,
 	sanitizeMachineName,
 	type Gpu,
 	type Offer,
@@ -336,10 +337,8 @@ export function lambdaAdapter(options: ClientOptions = {}) {
 				// only offered as the mesh endpoint when the mesh port is open to it
 				publicAddress: meshOpen ? LOCAL_PUBLIC_ADDRESS : undefined
 			});
-			const launched = await api.call<{ instance_ids: string[] }>(
-				'POST',
-				'instance-operations/launch',
-				{
+			const launched = await api
+				.call<{ instance_ids: string[] }>('POST', 'instance-operations/launch', {
 					region_name: spec.region,
 					instance_type_name: spec.offer,
 					ssh_key_names: [SSH_KEY_NAME],
@@ -347,8 +346,12 @@ export function lambdaAdapter(options: ClientOptions = {}) {
 					hostname: hostName(spec.name),
 					user_data: userData,
 					tags: [{ key: TAG, value: 'node' }]
-				}
-			);
+				})
+				.catch((error: unknown) => {
+					// no answer, or a broken one: it may have been launched
+					const refused = error instanceof LambdaError && error.status < 500;
+					throw refused ? error : maybeMade(error, name);
+				});
 			const [id, ...extra] = launched?.instance_ids ?? [];
 			// one was asked for; anything more would be billed without a node
 			if (extra.length) {

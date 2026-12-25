@@ -1,6 +1,7 @@
 import {
 	AdapterError,
 	defineAdapter,
+	resizeStopped,
 	type Offer,
 	type ProviderNode,
 	type Region
@@ -322,17 +323,38 @@ export function proxmoxAdapter(options: ProxmoxOptions = {}) {
 			const size = (await adapter.listOffers(creds, node)).find((o) => o.id === offer);
 			if (!size) throw new AdapterError(`There is no size ${offer} on ${node}`);
 			const path = `nodes/${encodeURIComponent(node)}/qemu/${encodeURIComponent(String(vm.vmid))}`;
-			await api.put(`${path}/config`, { cores: size.vcpus, memory: size.memoryMb });
-			const { status } = await api.get<{ status: string }>(`${path}/status/current`);
-			if (status !== 'stopped') {
+			const running = async () =>
+				(await api.get<{ status: string }>(`${path}/status/current`)).status !== 'stopped';
+			const before = await api.get<{ cores?: number | string; memory?: number | string }>(
+				`${path}/config`
+			);
+			await resizeStopped({
+				name: vm.name ?? `VM ${id}`,
 				// the guest is asked to shut down; past two minutes it's stopped
 				// https://pve.proxmox.com/pve-docs/api-viewer/#/nodes/{node}/qemu/{vmid}/status/shutdown
-				await api.wait(
-					node,
-					await api.post<string>(`${path}/status/shutdown`, { timeout: 120, forceStop: 1 })
-				);
-			}
-			await api.wait(node, await api.post<string>(`${path}/status/start`));
+				stop: async () => {
+					if (!(await running())) return;
+					await api.wait(
+						node,
+						await api.post<string>(`${path}/status/shutdown`, { timeout: 120, forceStop: 1 })
+					);
+				},
+				change: async () => {
+					await api.put(`${path}/config`, { cores: size.vcpus, memory: size.memoryMb });
+				},
+				// what Proxmox gives a VM whose config doesn't say
+				undo: async () => {
+					await api.put(`${path}/config`, {
+						cores: Number(before.cores ?? 1),
+						memory: Number(before.memory ?? 512)
+					});
+				},
+				start: async () => {
+					if (await running()) return;
+					await api.wait(node, await api.post<string>(`${path}/status/start`));
+				},
+				retryMs: options.pollMs
+			});
 		},
 
 		async restart(creds, id) {

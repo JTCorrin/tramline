@@ -35,6 +35,7 @@ interface Vm {
 
 let vms: Vm[];
 let failNext: string | null;
+let hostMemory: number;
 /** Answers the next request whose path ends with `path` with this status and body. */
 let rawNext: { path: string; status: number; message: string; body: string } | null;
 let taskStatus: { status: string; exitstatus?: string };
@@ -64,6 +65,7 @@ function reset() {
 		}
 	];
 	failNext = null;
+	hostMemory = Infinity;
 	rawNext = null;
 	taskStatus = { status: 'stopped', exitstatus: 'OK' };
 	requests = [];
@@ -124,6 +126,10 @@ async function handle(method: string, url: URL, form: URLSearchParams) {
 	}
 	if (vm && m![3] === '/status/current' && method === 'GET') return { status: vm.status };
 	if (vm && m![3] === '/status/start' && method === 'POST') {
+		// a host without the memory for it
+		if (Number(vm.config.memory) > hostMemory) {
+			throw Object.assign(new Error('cannot allocate memory'), { status: 500 });
+		}
 		vm.status = 'running';
 		return task(vm.node);
 	}
@@ -329,6 +335,20 @@ describe('the Proxmox adapter', () => {
 		await expect(adapter.resize!(creds(), '100', 'small')).rejects.toThrow(
 			"wasn't created by Tramline"
 		);
+	});
+
+	it('goes back to the old size when the VM will not start at the new one', async () => {
+		await adapter.createNode(creds(), spec());
+		const vm = vms.find((v) => v.vmid === 101)!;
+		vm.status = 'running';
+		await adapter.resize!(creds(), '101', 'small');
+		const before = { cores: vm.config.cores, memory: vm.config.memory };
+		hostMemory = Number(before.memory);
+		await expect(adapter.resize!(creds(), '101', 'medium')).rejects.toThrow(
+			/is running at its old size/
+		);
+		expect(vm.config).toMatchObject(before);
+		expect(vm.status).toBe('running');
 	});
 
 	it('resets a VM it created, and starts one that has stopped', async () => {

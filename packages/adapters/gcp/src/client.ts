@@ -55,7 +55,11 @@ export class GoogleError extends ProviderError {
 	}
 }
 
-interface Operation {
+/** Google didn't say whether it did what was asked. */
+export const unanswered = (error: unknown) =>
+	!(error instanceof GoogleError) || error.status >= 500;
+
+export interface Operation {
 	name: string;
 	status: 'PENDING' | 'RUNNING' | 'DONE';
 	zone?: string;
@@ -258,7 +262,7 @@ export class GcpClient {
 							pollMs: this.options.pollMs ?? 2_000,
 							timeoutMs: this.options.operationTimeoutMs ?? 10 * 60_000,
 							timeoutMessage: 'A Google Cloud operation took too long',
-							isTransient: (error) => error instanceof GoogleError && error.status >= 500
+							isTransient: unanswered
 						}
 					);
 		const first = op.error?.errors[0];
