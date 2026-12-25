@@ -284,6 +284,31 @@ describe('applying the rules', () => {
 	});
 });
 
+describe('containing builders', () => {
+	const rules = firewallRules({ ...config, builders: ['172.17.0.3'] });
+
+	it('drops private ranges and host ports for a builder, but not its neighbours', () => {
+		const out = egress(rules);
+		expect(out).toContain('-s 172.17.0.3 -d 192.168.0.0/16 -j TL-PRIVATE');
+		expect(out).toContain('-s 172.17.0.3 -d 172.16.0.0/12 -j TL-PRIVATE');
+		// DNS comes first, even on the LAN
+		expect(out.indexOf('-s 172.17.0.0/16 -p udp --dport 53 -j RETURN')).toBeLessThan(
+			out.indexOf('-s 172.17.0.3 -d 192.168.0.0/16 -j TL-PRIVATE')
+		);
+		expect(rules).toContain('-A TL-INPUT -s 172.17.0.3 -j TL-HOST');
+		// other containers on Docker's default network aren't Tramline's to contain
+		expect(rules).not.toContain('-s 172.17.0.0/16 -d 192.168.0.0/16');
+		expect(rules).not.toContain('-A TL-INPUT -s 172.17.0.0/16');
+	});
+
+	it('takes only plain addresses', () => {
+		const odd = firewallRules({ ...config, builders: ['0.0.0.0/0', '1.2.3.4 -j ACCEPT'] });
+		expect(odd.replace(/tramline \w+/g, '')).toBe(
+			firewallRules(config).replace(/tramline \w+/g, '')
+		);
+	});
+});
+
 describe('the firewall container', () => {
 	const converger = (runtime: FakeRuntime, image: string | null = 'tramline-agent:test') =>
 		new Converger(runtime, {
@@ -317,6 +342,59 @@ describe('the firewall container', () => {
 		// the ingress runs on the environment network, and isn't contained
 		expect(written.exempt).toHaveLength(1);
 		expect(written.allow).toEqual([{ source: '172.30.0.2', destinations: ['192.168.1.20/32'] }]);
+	});
+
+	it('waits until a builder is contained, and lets go of its address after', async () => {
+		const runtime = new FakeRuntime();
+		runtime.pulled.add('tramline-agent:test');
+		const c = converger(runtime);
+		await c.run(desiredState());
+		const written = () =>
+			JSON.parse(
+				runtime.files.get(`${firewallName('node_1')}:${FIREWALL_CONFIG_PATH}`)!.toString()
+			) as FirewallConfig;
+		await runtime.run({
+			name: 'tl-build-dep_1',
+			image: 'buildkit',
+			env: {},
+			network: 'bridge',
+			aliases: [],
+			restart: { name: 'no', maxRetries: 0 },
+			security: {} as never,
+			labels: { [LABELS.node]: 'node_1', [LABELS.role]: 'build-job' }
+		});
+		const [ip] = Object.values(await runtime.addresses('tl-build-dep_1'));
+		const said = (builders: string[]) =>
+			runtime.execOutput.set(
+				FIREWALL_STATUS_PATH,
+				JSON.stringify({ state: 'active', detail: null, backend: 'nft', builders, at: '' })
+			);
+		said([]);
+		let done = false;
+		const waiting = c.contained('tl-build-dep_1').then((why) => ((done = true), why));
+		await vi.waitFor(() => expect(written().builders).toEqual([ip]));
+		expect(done).toBe(false);
+		said([ip!]);
+		expect(await waiting).toBeNull();
+
+		await runtime.remove('tl-build-dep_1');
+		await c.uncontain();
+		expect(written().builders).toBeUndefined();
+	});
+
+	it('says why a builder is not contained, rather than waiting', async () => {
+		const runtime = new FakeRuntime();
+		runtime.pulled.add('tramline-agent:test');
+		const off = converger(runtime, null);
+		await off.run(desiredState());
+		expect(await off.contained('x')).toContain('TRAMLINE_CONTAINMENT=off');
+		const c = converger(runtime);
+		await c.run(desiredState());
+		runtime.execOutput.set(
+			FIREWALL_STATUS_PATH,
+			JSON.stringify({ state: 'unsupported', detail: 'no DOCKER-USER', backend: null, at: '' })
+		);
+		expect(await c.contained('x')).toBe('no DOCKER-USER');
 	});
 
 	it('says so when containment is off', async () => {

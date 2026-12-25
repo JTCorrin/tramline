@@ -197,7 +197,9 @@ export class Agent {
 			// MemAvailable: what the node could give a build without swapping or killing anything
 			freeMemoryMb: () => Math.round(os.freemem() / 1024 / 1024),
 			disk: () => readDisk(options.stateDir),
-			log: this.#log
+			log: this.#log,
+			contained: (container) => this.converger.contained(container),
+			released: () => void this.converger.uncontain().catch(() => {})
 		});
 		this.images = new ImageJanitor(options.runtime, { stateDir: options.stateDir, log: this.#log });
 		this.backups = new Backups(options.runtime, {

@@ -3,7 +3,7 @@ import { describe as group, expect, it } from 'vitest';
 import { Builder, cacheVolume, jobContainerName } from './builder';
 import { TRIVY } from './pins';
 import { describe, scanError, summarise, type TrivyReport } from './scanner';
-import { FakeRuntime, fakeTools, stateDirWithTools } from './testing';
+import { FakeRuntime, fakeTools, IMAGE_ARCHIVE, stateDirWithTools } from './testing';
 
 const NOW = new Date('2026-10-23T12:00:00Z');
 
@@ -143,8 +143,12 @@ function setup(options: { report?: TrivyReport | string; trivyExit?: number } = 
 			return 0;
 		}
 		if (program === 'cat') {
-			stdout!.write('image tarball');
+			stdout!.write(IMAGE_ARCHIVE);
 			return 0;
+		}
+		// unscanned builds go straight to Docker
+		if (program === 'buildctl' && !cmd.some((arg) => arg.includes('dest='))) {
+			stdout?.write(IMAGE_ARCHIVE);
 		}
 		return 0;
 	};

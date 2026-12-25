@@ -4,7 +4,9 @@ import { TUNNEL_LOGGER } from './access';
 
 /** One ingress per node, so several agents can share a Docker host (e.g. dev and e2e). */
 export const ingressName = (nodeId: string) => `tramline-ingress-${nodeId}`;
-export const INGRESS_IMAGE = 'caddy:2-alpine';
+/** By digest, so nothing else on the node can stand in for it: every tenant's traffic goes through it. */
+export const INGRESS_IMAGE =
+	'caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0';
 /** Where the agent puts the routes inside the ingress container (the image has /etc/caddy). */
 export const INGRESS_CONFIG_PATH = '/etc/caddy/tramline.json';
 

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { INGRESS_PORT } from '../playwright.config';
 import { ALL_NODES_ONLINE, createProject, expect, signUp, test, viaIngress } from './helpers';
 
@@ -41,6 +42,20 @@ test('build a GitHub repository from source, serve it, and redeploy without rebu
 
 	const node = page.getByTestId('service-node').filter({ hasText: 'nodejs-getting-started' });
 	await expect(node).toContainText('Building', { timeout: 60_000 });
+
+	// the builder, which runs the repository's code, gets the internet but not this machine
+	const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+	const fromBuilder = (url: string) => {
+		const [builder] = docker('ps', '-q', '--filter', 'label=tramline.role=build-job').split('\n');
+		if (!builder) return 'no builder yet';
+		return docker('exec', builder, 'sh', '-c', `wget -T 3 -S -O /dev/null '${url}' 2>&1; true`);
+	};
+	await expect
+		.poll(() => fromBuilder('https://github.com/'), { timeout: 60_000 })
+		.toContain('HTTP/');
+	await expect
+		.poll(() => fromBuilder('http://172.17.0.1:4173/'), { timeout: 45_000 })
+		.toMatch(/timed out|refused|unreachable/i);
 	await expect(node).toContainText('Online', { timeout: 660_000 });
 
 	const url = new URL(await page.getByTestId('service-url').innerText());
@@ -55,6 +70,7 @@ test('build a GitHub repository from source, serve it, and redeploy without rebu
 	const logs = page.getByTestId('deployment-logs');
 	await expect(logs).toContainText('Building with Railpack');
 	await expect(logs).toContainText('Build succeeded');
+	await expect(logs).not.toContainText("isn't contained");
 	await expect(logs).toContainText('Deployment is live');
 	await expect(logs).not.toContainText('canary-e2e-5f4e3d2c');
 
