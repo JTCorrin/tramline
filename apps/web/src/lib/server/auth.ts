@@ -11,29 +11,11 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { sveltekitCookies } from 'better-auth/svelte-kit';
 import { organization, twoFactor } from 'better-auth/plugins';
 import { passkey } from '@better-auth/passkey';
-import { APIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { BY_INVITATION, inviteFrom, refusal } from './auth-guard';
 import { db, schema } from './db';
-import {
-	claimForSignup,
-	completeClaim,
-	findInvite,
-	INVITE_COOKIE,
-	redeem,
-	signupAllowed
-} from './domain/invites';
+import { claimForSignup, completeClaim, findInvite, redeem, signupAllowed } from './domain/invites';
 import { settings } from './settings.server';
-
-/** The invite token from the cookie set by an invite link. */
-function inviteFrom(context: { headers?: Headers; request?: Request } | null) {
-	const cookie = (context?.headers ?? context?.request?.headers)?.get('cookie') ?? '';
-	const match = cookie.match(new RegExp(`(?:^|;\\s*)${INVITE_COOKIE}=([^;]+)`));
-	if (!match) return null;
-	try {
-		return decodeURIComponent(match[1]!);
-	} catch {
-		return null;
-	}
-}
 
 type ClaimedInvite = NonNullable<ReturnType<typeof claimForSignup>>;
 const claimedByContext = new WeakMap<object, ClaimedInvite>();
@@ -56,6 +38,15 @@ export const auth = betterAuth({
 	socialProviders: githubAuthEnabled
 		? { github: { clientId: GITHUB_CLIENT_ID!, clientSecret: GITHUB_CLIENT_SECRET! } }
 		: {},
+	// an account signs in one way: with GitHub linked to one that has a password, GitHub's sign-in
+	// would skip its two-factor code
+	account: { accountLinking: { enabled: false } },
+	hooks: {
+		before: createAuthMiddleware(async (ctx) => {
+			const refused = refusal(db, settings, ctx.path, ctx.headers ?? ctx.request?.headers);
+			if (refused) throw new APIError(refused.status, { message: refused.message });
+		})
+	},
 	databaseHooks: {
 		user: {
 			create: {
@@ -63,17 +54,14 @@ export const auth = betterAuth({
 				// has an admin (unless TRAMLINE_SIGNUP=open). Claim atomically so concurrent sign-ups
 				// cannot reuse a single-use invite token.
 				before: async (pending, context) => {
-					const token = inviteFrom(context);
+					const token = inviteFrom(context?.headers ?? context?.request?.headers);
 					const claimed = claimForSignup(db, token, pending.email);
 					if (claimed && context) {
 						claimedByContext.set(context, claimed);
 						return;
 					}
 					if (!signupAllowed(db, settings, null)) {
-						throw new APIError('FORBIDDEN', {
-							message:
-								'Sign-up on this Tramline is by invitation. Ask an organization owner for a link.'
-						});
+						throw new APIError('FORBIDDEN', { message: BY_INVITATION });
 					}
 				},
 				// an invited person joins the organization that invited them
@@ -84,7 +72,7 @@ export const auth = betterAuth({
 						completeClaim(db, claimed, created.id);
 						return;
 					}
-					const token = inviteFrom(context);
+					const token = inviteFrom(context?.headers ?? context?.request?.headers);
 					if (token && findInvite(db, token)) redeem(db, token, created.id);
 				}
 			}

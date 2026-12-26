@@ -286,7 +286,8 @@ export const customDomain = sqliteTable(
 		environmentId: text('environment_id')
 			.notNull()
 			.references(() => environment.id, { onDelete: 'cascade' }),
-		hostname: text('hostname').notNull().unique(),
+		/** Any organization may claim a name; only the one that proves it's theirs has it. */
+		hostname: text('hostname').notNull(),
 		/** Expected in the `_tramline.<hostname>` TXT record. */
 		token: text('token').notNull(),
 		status: text('status', { enum: ['pending', 'verified'] }).notNull(),
@@ -309,7 +310,13 @@ export const customDomain = sqliteTable(
 		verifiedAt: integer('verified_at', { mode: 'timestamp_ms' }),
 		...timestamps
 	},
-	(table) => [index('custom_domain_instance_idx').on(table.serviceId, table.environmentId)]
+	(table) => [
+		index('custom_domain_instance_idx').on(table.serviceId, table.environmentId),
+		index('custom_domain_hostname_idx').on(table.hostname),
+		uniqueIndex('custom_domain_verified_idx')
+			.on(table.hostname)
+			.where(sql`${table.status} = 'verified'`)
+	]
 );
 
 /**

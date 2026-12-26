@@ -30,4 +30,4 @@ With a **Public Access Tunnel** set up on **Nodes**, and its connector running o
 
 Tramline creates the DNS record and the tunnel route itself, and it's live at `https://api.example.com` within a minute. There are no ports to open, and Cloudflare provides the certificate. Only services you publish are reachable; databases and everything else stay private. Removing the domain unpublishes it again.
 
-Without a tunnel, choose **DNS I manage**: point a CNAME at Tramline's edge nodes and add the TXT record it shows, to prove the domain is yours.
+Without a tunnel, choose **DNS I manage**: point a CNAME at Tramline's edge nodes and add the TXT record it shows, to prove the domain is yours. Until then another organization on the same Tramline can add it too: whoever proves it first has it.

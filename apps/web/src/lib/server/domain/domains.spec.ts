@@ -201,6 +201,38 @@ describe('custom domains', () => {
 		expect(changes.summary(ctx, env.id).count).toBe(0);
 	});
 
+	it('gives a name two organizations claim to the one that proves it', async () => {
+		const squatter = setup();
+		const owner = setup(squatter.ctx.db);
+		const claim = (who: typeof owner, records: string[][] = []) =>
+			domains.add(
+				who.ctx,
+				AddCustomDomain.parse({
+					serviceId: who.svc.id,
+					environmentId: who.env.id,
+					hostname: 'app.victim.com'
+				}),
+				async () => records
+			);
+		const first = await claim(squatter);
+		expect(first.status).toBe('pending');
+		// not twice in one organization
+		await expect(claim(squatter)).rejects.toThrow('already in use');
+
+		const mine = await claim(owner);
+		expect(mine.status).toBe('pending');
+		const proof = (d: typeof mine) => async () => [[d.verification!.value]];
+		expect((await domains.verify(owner.ctx, mine.id, proof(mine))).status).toBe('verified');
+
+		// too late, even with a record of its own, and nobody can claim it again
+		expect(await domains.verify(squatter.ctx, first.id, proof(first))).toMatchObject({
+			status: 'pending',
+			error: 'app.victim.com is already in use by another service on this Tramline'
+		});
+		await domains.remove(squatter.ctx, first.id);
+		await expect(claim(squatter)).rejects.toThrow('already in use');
+	});
+
 	it('refuses generated names, Tramline itself, and names already in use', async () => {
 		const { ctx, env, svc } = setup();
 		const add = (hostname: string) =>
@@ -211,8 +243,10 @@ describe('custom domains', () => {
 		await expect(add('tramline.example.com')).rejects.toThrow(
 			'That is the address of Tramline itself'
 		);
-		await add('shop.example.com');
-		// even from another organization
+		const shop = await add('shop.example.com');
+		await expect(add('shop.example.com')).rejects.toThrow('shop.example.com is already in use');
+		// proven, it's taken for other organizations too
+		await domains.verify(ctx, shop.id, async () => [[shop.verification!.value]]);
 		const other = setup(ctx.db);
 		await expect(
 			domains.add(

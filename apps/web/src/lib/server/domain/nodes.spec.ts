@@ -827,3 +827,28 @@ describe('agent updates', () => {
 		expect(() => nodes.updateAgent({ ...ctx, userId: 'usr_someone_else' }, box.id)).toThrow();
 	});
 });
+
+describe('who sees what of the nodes', () => {
+	it('keeps addresses and errors for install admins and their admin tokens', () => {
+		const ctx = seedCtx();
+		const { node: row } = ensureLocalNode(ctx.db, mkdtempSync(path.join(tmpdir(), 'tl-vis-')));
+		ctx.db
+			.update(node)
+			.set({ error: 'cannot reach 10.0.0.5', meshAddress: '10.231.0.1' })
+			.where(eq(node.id, row.id))
+			.run();
+		expect(nodes.visible(ctx)[0]).toMatchObject({
+			name: 'local',
+			hostname: null,
+			mesh: null,
+			error: "An install admin can see what's wrong with it"
+		});
+		grantInstallAdmin(ctx);
+		const full = { error: 'cannot reach 10.0.0.5', mesh: { address: '10.231.0.1' } };
+		expect(nodes.visible(ctx)[0]).toMatchObject(full);
+		const withToken = (scopes: string[]) =>
+			nodes.visible({ ...ctx, token: { id: 't', name: 't', scopes } } as never)[0];
+		expect(withToken(['admin'])).toMatchObject(full);
+		expect(withToken(['read'])).toMatchObject({ mesh: null });
+	});
+});

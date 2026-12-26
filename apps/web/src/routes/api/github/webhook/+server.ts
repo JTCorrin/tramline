@@ -3,6 +3,7 @@ import { AppError } from '#lib/server/api/errors.js';
 import { db, schema } from '#lib/server/db/index.js';
 import { verifySignature } from '#lib/server/github/api.js';
 import { evictInstallationTokens, loadApp } from '#lib/server/github/app.js';
+import { claimDelivery, isStale, releaseDelivery } from '#lib/server/github/deliveries.js';
 import { handlePush } from '#lib/server/github/push.js';
 import { handlePullRequest } from '#lib/server/domain/previews.js';
 import { settings } from '#lib/server/settings.server.js';
@@ -10,15 +11,15 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
 
-const DELIVERY_TTL_MS = 10 * 60_000;
-const MAX_DELIVERIES = 10_000;
-const deliveries = new Map<string, number>();
-
 const PushWebhook = z.object({
 	ref: z.string(),
 	after: z.string(),
 	deleted: z.boolean().optional(),
-	repository: z.object({ full_name: z.string() }),
+	repository: z.object({
+		full_name: z.string(),
+		/** When this push was, in seconds. */
+		pushed_at: z.union([z.number(), z.string()]).nullish()
+	}),
 	installation: z.object({ id: z.union([z.number(), z.string()]) }).optional(),
 	commits: z
 		.array(
@@ -38,6 +39,7 @@ const PullRequestWebhook = z.object({
 	pull_request: z.object({
 		// shown as a link, so only ever one to GitHub
 		html_url: z.string().regex(/^https:\/\/github\.com\//),
+		updated_at: z.string().nullish(),
 		head: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
 		base: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }) })
 	}),
@@ -49,26 +51,9 @@ const InstallationWebhook = z.object({
 	installation: z.object({ id: z.union([z.number(), z.string()]) })
 });
 
-/** Remembers a delivery ID so signed webhook replays are ignored. */
-function recordDelivery(id: string | null, now = Date.now()) {
-	if (!id) return true;
-	const seen = deliveries.get(id);
-	if (seen !== undefined && now - seen < DELIVERY_TTL_MS) return false;
-	if (deliveries.size >= MAX_DELIVERIES) {
-		for (const [key, at] of deliveries) {
-			if (now - at >= DELIVERY_TTL_MS) deliveries.delete(key);
-		}
-		if (deliveries.size >= MAX_DELIVERIES) deliveries.delete(deliveries.keys().next().value!);
-	}
-	deliveries.set(id, now);
-	return true;
-}
-
-/** Test seam: clear remembered webhook delivery IDs. */
-export const _resetWebhookDeliveries = () => deliveries.clear();
-
 /** GitHub App webhooks. Every delivery must carry a valid HMAC signature. */
 export const POST: RequestHandler = async ({ request }) => {
+	let delivery: string | null = null;
 	try {
 		const body = await request.text();
 		const app = loadApp(db, secrets);
@@ -78,9 +63,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		) {
 			throw new AppError('unauthenticated', 'Invalid webhook signature');
 		}
-		if (!recordDelivery(request.headers.get('x-github-delivery'))) {
-			return new Response(null, { status: 204 });
-		}
+		delivery = claimDelivery(db, body);
+		if (!delivery) return new Response(null, { status: 204 });
 		let payload: unknown;
 		try {
 			payload = JSON.parse(body);
@@ -91,6 +75,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			case 'push': {
 				const parsed = PushWebhook.safeParse(payload);
 				if (!parsed.success) throw new AppError('bad_request', 'Malformed push webhook payload');
+				if (isStale(parsed.data.repository.pushed_at)) return new Response(null, { status: 204 });
 				return Response.json(
 					{ deployments: handlePush(db, secrets, settings, parsed.data) },
 					{ status: 202 }
@@ -100,6 +85,9 @@ export const POST: RequestHandler = async ({ request }) => {
 				const parsed = PullRequestWebhook.safeParse(payload);
 				if (!parsed.success)
 					throw new AppError('bad_request', 'Malformed pull_request webhook payload');
+				if (isStale(parsed.data.pull_request.updated_at)) {
+					return new Response(null, { status: 204 });
+				}
 				return Response.json(
 					{ previews: handlePullRequest(db, secrets, settings, parsed.data) },
 					{ status: 202 }
@@ -120,6 +108,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				return new Response(null, { status: 204 });
 		}
 	} catch (error) {
+		if (delivery) releaseDelivery(db, delivery);
 		return errorResponse(error);
 	}
 };
