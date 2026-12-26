@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cronRun, deployment, node } from '../db/schema';
+import { build, container, cronRun, deployment, node } from '../db/schema';
 import * as changes from '../domain/changes';
 import * as deployments from '../domain/deployments';
 import * as environments from '../domain/environments';
@@ -28,8 +28,10 @@ import {
 	ensureLocalNode,
 	isOnline,
 	nodeStatus,
+	ONLINE_WINDOW_MS,
 	recordHello,
-	recordReport
+	recordReport,
+	SEEN_EVERY_MS
 } from './registry';
 
 const hello: AgentHello = {
@@ -97,6 +99,79 @@ const report = (
 
 const statusOf = (ctx: ReturnType<typeof setup>['ctx'], id: string) =>
 	ctx.db.select().from(deployment).where(eq(deployment.id, id)).get()!;
+
+describe('reports that repeat the last one', () => {
+	const full = (deploymentId: string, overrides: Parameters<typeof report>[1] = {}) => ({
+		revision: 'r1',
+		containers: [report(deploymentId, { startedAt: '2026-01-01T00:00:00.123Z', ...overrides })],
+		builds: [
+			{
+				deploymentId,
+				state: 'running' as const,
+				image: null,
+				commit: null,
+				error: null,
+				scan: null
+			}
+		]
+	});
+	function started() {
+		const { ctx, local, env, svc } = setup();
+		recordHello(ctx.db, local.id, hello);
+		changes.deploy(ctx, env.id);
+		reconcile(ctx.db, ctx.settings);
+		const [dep] = deployments.list(ctx, { serviceId: svc.id, environmentId: env.id });
+		return {
+			ctx,
+			local,
+			dep: dep!,
+			say: (r: object) => recordReport(ctx.db, local.id, r as never)
+		};
+	}
+	const row = (ctx: ReturnType<typeof setup>['ctx'], id: string) =>
+		ctx.db.select().from(node).where(eq(node.id, id)).get()!;
+
+	it('say so, and write what differs', () => {
+		const { ctx, dep, say } = started();
+		expect(say(full(dep.id))).toBe(true);
+		const first = ctx.db.select().from(container).all();
+		expect(first).toHaveLength(1);
+		expect(say(full(dep.id))).toBe(false);
+		expect(ctx.db.select().from(container).all()).toEqual(first);
+
+		expect(say(full(dep.id, { state: 'exited', exitCode: 1 }))).toBe(true);
+		expect(ctx.db.select().from(container).all()).toMatchObject([{ state: 'exited', exitCode: 1 }]);
+		expect(ctx.db.select().from(build).all()).toMatchObject([{ state: 'running' }]);
+
+		expect(say({ revision: 'r1', containers: [], builds: [] })).toBe(true);
+		expect(ctx.db.select().from(container).all()).toEqual([]);
+		expect(ctx.db.select().from(build).all()).toEqual([]);
+		expect(say({ revision: 'r2', containers: [], builds: [] })).toBe(true);
+		expect(say({ revision: 'r2', containers: [], builds: [] })).toBe(false);
+	});
+
+	it('are noted as a sign of life now and then, which is news only after a silence', () => {
+		const { ctx, local, dep, say } = started();
+		say(full(dep.id));
+		const seen = (msAgo: number) => {
+			const at = new Date(Date.now() - msAgo);
+			ctx.db.update(node).set({ lastSeenAt: at }).where(eq(node.id, local.id)).run();
+			return at.getTime();
+		};
+		const recent = seen(1_000);
+		expect(say(full(dep.id))).toBe(false);
+		expect(row(ctx, local.id).lastSeenAt!.getTime()).toBe(recent);
+
+		const older = seen(SEEN_EVERY_MS + 1_000);
+		expect(say(full(dep.id))).toBe(false);
+		expect(row(ctx, local.id).lastSeenAt!.getTime()).toBeGreaterThan(older);
+
+		seen(ONLINE_WINDOW_MS + 1_000);
+		expect(isOnline(row(ctx, local.id))).toBe(false);
+		expect(say(full(dep.id))).toBe(true);
+		expect(isOnline(row(ctx, local.id))).toBe(true);
+	});
+});
 
 describe('node registry', () => {
 	it('creates the local node once and authenticates its token', () => {

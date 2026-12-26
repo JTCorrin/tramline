@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { db } from '#lib/server/db/index.js';
 import { readLogs } from '#lib/server/nodes/logs.js';
+import { reconcile } from '#lib/server/nodes/reconciler.js';
 import { ensureLocalNode } from '#lib/server/nodes/registry.js';
 import { settings } from '#lib/server/settings.server.js';
 import { grantInstallAdmin, seedCtx } from '#lib/server/testing.js';
@@ -138,7 +139,8 @@ async function deployed() {
 			user
 		})
 	).body;
-	// the agent's next report triggers a reconcile, which schedules the deployment onto this node
+	// deploying wakes the reconciler, which schedules the deployment onto this node
+	reconcile(db, settings);
 	await call(reportRoute.POST as Handler, {
 		path: '/api/agent/v1/report',
 		method: 'POST',

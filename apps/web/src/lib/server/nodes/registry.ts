@@ -372,9 +372,31 @@ export function nextMeshAddress(db: DbOrTx) {
 	throw new Error('The mesh has no addresses left');
 }
 
-/** Replaces the node's container rows with what the agent just observed. */
-export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInput) {
-	db.transaction((tx) => {
+/**
+ * How often a report that says nothing new is noted as a sign of life. Well
+ * under `ONLINE_WINDOW_MS`, and a fraction of the writes of noting each one.
+ */
+export const SEEN_EVERY_MS = 5_000;
+
+/** Whether a stored row already says what a report does. */
+const same = (row: Record<string, unknown> | undefined, values: Record<string, unknown>) =>
+	!!row &&
+	Object.entries(values).every(
+		([key, v]) => JSON.stringify(row[key] ?? null) === JSON.stringify(v ?? null)
+	);
+
+/** Rows this connection has written so far, cascades included. */
+const written = (db: DbOrTx) => db.get<{ n: number }>(sql`select total_changes() as n`).n;
+
+/**
+ * Brings what's known about a node in line with what its agent just
+ * observed. Reports come every couple of seconds and mostly repeat the last
+ * one, so only what differs is written. Returns whether anything did, beyond
+ * the node still being there.
+ */
+export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInput): boolean {
+	return db.transaction((tx) => {
+		const before = written(tx);
 		// a node speaks only for the replicas placed on it: a report about another node's
 		// deployment (a stolen node token, or a stale one) is ignored
 		const reportedIds = [
@@ -406,28 +428,43 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 			set.add(runContainerName(run.id));
 			runNamesByDeployment.set(run.deploymentId, set);
 		}
-		tx.delete(container).where(eq(container.nodeId, nodeId)).run();
+		const known = new Map(
+			tx
+				.select()
+				.from(container)
+				.where(eq(container.nodeId, nodeId))
+				.all()
+				.map((row) => [row.name, row])
+		);
+		const reported = new Set<string>();
 		for (const c of report.containers) {
 			const dep = placed.get(c.deploymentId);
 			if (!dep || replicaNode(dep, c.replica) !== nodeId) continue;
 			const expectedName = containerName(c.deploymentId, c.replica);
 			const allowedCron = runNamesByDeployment.get(c.deploymentId)?.has(c.name) ?? false;
 			if (c.name !== expectedName && !allowedCron) continue;
+			reported.add(c.name);
+			const values = {
+				name: c.name,
+				nodeId,
+				deploymentId: c.deploymentId,
+				replica: c.replica,
+				state: c.state,
+				healthy: c.healthy,
+				exitCode: c.exitCode,
+				restartCount: c.restartCount,
+				error: c.error,
+				startedAt: c.startedAt ? new Date(c.startedAt) : null,
+				imageDigest: c.imageDigest ?? null
+			};
+			if (same(known.get(c.name), values)) continue;
 			tx.insert(container)
-				.values({
-					name: c.name,
-					nodeId,
-					deploymentId: c.deploymentId,
-					replica: c.replica,
-					state: c.state,
-					healthy: c.healthy,
-					exitCode: c.exitCode,
-					restartCount: c.restartCount,
-					error: c.error,
-					startedAt: c.startedAt ? new Date(c.startedAt) : null,
-					imageDigest: c.imageDigest ?? null
-				})
+				.values(values)
+				.onConflictDoUpdate({ target: container.name, set: values })
 				.run();
+		}
+		for (const name of known.keys()) {
+			if (!reported.has(name)) tx.delete(container).where(eq(container.name, name)).run();
 		}
 		if (report.volumes) {
 			recordVolumes(tx, nodeId, report.volumes);
@@ -439,34 +476,56 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 			restores: report.restores ?? [],
 			drills: report.drills ?? []
 		});
-		tx.delete(build).where(eq(build.nodeId, nodeId)).run();
+		const building = new Map(
+			tx
+				.select()
+				.from(build)
+				.where(eq(build.nodeId, nodeId))
+				.all()
+				.map((row) => [row.deploymentId, row])
+		);
 		for (const b of report.builds ?? []) {
 			// builds and scans run on the deployment's own node
 			if (placed.get(b.deploymentId)?.nodeId !== nodeId) continue;
+			const values = {
+				deploymentId: b.deploymentId,
+				nodeId,
+				state: b.state,
+				image: b.image,
+				commit: b.commit,
+				error: b.error,
+				scan: b.scan ?? null
+			};
+			const row = building.get(b.deploymentId);
+			building.delete(b.deploymentId);
+			if (same(row, values)) continue;
 			tx.insert(build)
-				.values({
-					deploymentId: b.deploymentId,
-					nodeId,
-					state: b.state,
-					image: b.image,
-					commit: b.commit,
-					error: b.error,
-					scan: b.scan ?? null
-				})
+				.values(values)
+				.onConflictDoUpdate({ target: build.deploymentId, set: values })
 				.run();
 		}
-		tx.update(node)
-			.set({
-				lastSeenAt: new Date(),
-				revision: report.revision,
-				error: report.dockerError ?? null,
-				// older agents don't say, which leaves it unknown
-				...(report.containment ? { containment: report.containment } : {}),
-				...(report.sshWatch ? { sshWatch: report.sshWatch } : {}),
-				certificates: report.certificates ?? null
-			})
-			.where(eq(node.id, nodeId))
-			.run();
+		for (const id of building.keys()) tx.delete(build).where(eq(build.deploymentId, id)).run();
+
+		const self = tx.select().from(node).where(eq(node.id, nodeId)).get();
+		const said = {
+			revision: report.revision,
+			error: report.dockerError ?? null,
+			// older agents don't say, which leaves it unknown
+			...(report.containment ? { containment: report.containment } : {}),
+			...(report.sshWatch ? { sshWatch: report.sshWatch } : {}),
+			certificates: report.certificates ?? null
+		};
+		const repeats = same(self, said);
+		const seenFor = Date.now() - (self?.lastSeenAt?.getTime() ?? 0);
+		if (!repeats || seenFor < 0 || seenFor >= SEEN_EVERY_MS) {
+			tx.update(node)
+				.set({ lastSeenAt: new Date(), ...said })
+				.where(eq(node.id, nodeId))
+				.run();
+		}
+		// coming back online is news; still being there isn't
+		const news = !repeats || seenFor < 0 || seenFor >= ONLINE_WINDOW_MS;
+		const heartbeat = !news && seenFor >= SEEN_EVERY_MS ? 1 : 0;
 		// self-hosted buckets: which keys Garage has, and what it holds
 		if (report.buckets) recordBucketReports(tx, nodeId, report.buckets);
 		if (report.agentUpdate) recordAgentUpdate(tx, nodeId, report.agentUpdate);
@@ -492,6 +551,7 @@ export function recordReport(db: DbOrTx, nodeId: string, report: AgentReportInpu
 				})
 				.run();
 		}
+		return written(tx) - before > heartbeat;
 	});
 }
 

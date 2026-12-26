@@ -125,8 +125,10 @@ export class FirewallController {
 			(await Promise.all(networks.map((n) => this.runtime.networkSubnet(n)))).filter(
 				(s): s is string => !!s
 			);
-		const addresses = (container: string) =>
-			this.runtime.addresses(container).catch((): Record<string, string> => ({}));
+		const containers = await this.runtime.list();
+		const listed = new Map(containers.map((c) => [c.name, c.addresses]));
+		const addresses = async (container: string): Promise<Record<string, string>> =>
+			listed.get(container) ?? (await this.runtime.addresses(container).catch(() => ({})));
 		// the mesh network only carries Tramline's own containers: links, the ingress and the mesh
 		const environments = desired.networks.filter((n) => n !== meshNetworkName(nodeId));
 		const onNetworks = async (container: string) =>
@@ -139,7 +141,6 @@ export class FirewallController {
 				desired.containers.map(async (c) => ({ c, ip: (await addresses(c.name))[c.network] }))
 			)
 		).filter((p): p is { c: DesiredContainer; ip: string } => !!p.ip);
-		const containers = await this.runtime.list();
 		const builders = (
 			await Promise.all(
 				containers

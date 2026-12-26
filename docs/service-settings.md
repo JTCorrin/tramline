@@ -45,7 +45,7 @@ Set **Cron schedule** to run a service at set times instead of all the time. It 
 | `0 3 * * *`    | Every day at 03:00 UTC |
 | `0 9 * * 1-5`  | Weekdays at 09:00 UTC  |
 
-Runs never overlap: if one is still going when the next is due, the next is skipped. The service lists its runs, and you can start one by hand.
+Runs never overlap: if one is still going when the next is due, the next is skipped. The service lists its latest runs, and you can start one by hand. Tramline remembers the last 100 of each kind.
 
 ## Image scanning
 

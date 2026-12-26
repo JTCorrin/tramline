@@ -558,11 +558,13 @@ export class Agent {
 		let desired = this.desired;
 		let volumes: string[] | undefined;
 		if (desired && !this.dockerError) {
+			let converged = false;
 			const heal = Date.now() - this.#lastHeal >= (this.options.healIntervalMs ?? 15_000);
 			if (heal || this.converger.removalDue) {
 				this.#lastHeal = Date.now();
 				await this.converger.run(desired);
 				containers = this.converger.owned(await this.options.runtime.list());
+				converged = true;
 			}
 			// a full converge can take minutes (pulling images): sync may have brought a newer
 			// desired state meanwhile, and its builds, scans and jobs mustn't be taken for ones
@@ -592,7 +594,10 @@ export class Agent {
 			this.#startJobs('restore', latest.restores, (job) => this.backups.restore(job));
 			this.#startJobs('drill', latest.drills, (job) => this.backups.drill(job));
 			this.transfers.sync(latest);
-			volumes = await this.converger.volumes().catch(() => undefined);
+			// only news when one is gone, which the control plane waits for once it asked
+			if (converged || latest.deletedVolumes.length) {
+				volumes = await this.converger.volumes().catch(() => undefined);
+			}
 		}
 
 		await this.options.client.report({

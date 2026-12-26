@@ -1046,6 +1046,10 @@ Self-hosted buckets run **Garage**, not MinIO: MinIO's free edition stopped publ
   - **Safety:** pull requests from forks never get a preview, since a preview runs the PR's code with the base's variables. A project runs at most 5 previews by default (up to 20).
   - **GitHub:** the app asks for **Pull requests: read** and the `pull_request` event. Apps made before previews need both added in their settings on GitHub.
   - **Later:** a comment on the pull request with the preview's URLs, and GitHub deployment statuses.
+- **Quieter when idle ✅:** measured with 20 services on one node.
+  - **History:** the control plane keeps the newest 50 deployments of each service in each environment, and any that stopped in the last 30 days (their metrics go with them). It never removes one that's live, still has a container, is being moved from, or is the last that ran. Of each cron deployment's runs, it keeps the newest 100 scheduled ones and 100 started by hand.
+  - **Reports:** an agent reports every 2 seconds, mostly to say the same again. Only what differs is written, with a sign of life every 5 seconds: about 60 MB of database writes a day per node, down from 1.4 GB. A report that changes nothing leaves reconciling to the control plane's own 2-second timer.
+  - **Docker:** the agent makes about 4 calls a second, down from 33. It inspects a container again when Docker's list shows a change (a restart shows as an uptime in seconds) or a minute has passed. A container that has passed its health check is checked every 30 seconds after that, since only its deployment waits on it.
 - `tram` CLI (`login`, `link`, `up`, `logs`, `vars`, `run`) on the Phase 5 tokens, RBAC roles, notifications.
 - Config-as-code (`tramline.json`), project templates (export/import), Litestream backups for the control plane, and a one-line installer (compose).
 - Docs site, contribution guide, security review (agent token rotation, rate limits, CSRF, least-privilege IAM docs per cloud).
