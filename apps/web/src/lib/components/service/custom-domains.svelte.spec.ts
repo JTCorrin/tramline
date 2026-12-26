@@ -69,7 +69,7 @@ describe("a domain's certificate", () => {
 		);
 		await expect
 			.element(page.getByTestId('domain-certificate'))
-			.toHaveTextContent('vps has to be an edge node');
+			.toMatchTextContent('vps has to be an edge node');
 		await toggle().click();
 		expect(chosen).toEqual([null]);
 	});
@@ -97,6 +97,6 @@ describe("a domain's certificate", () => {
 		);
 		await expect
 			.element(page.getByTestId('domain-certificate'))
-			.toHaveTextContent('It has a certificate until');
+			.toMatchTextContent('It has a certificate until');
 	});
 });

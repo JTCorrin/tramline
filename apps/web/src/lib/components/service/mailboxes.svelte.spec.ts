@@ -42,7 +42,7 @@ afterEach(() => {
 describe('the Mailboxes tab', () => {
 	it('shows who has one, what waits for a deploy, and what the server skips', async () => {
 		setup();
-		await expect.element(page.getByTestId('mailbox').first()).toHaveTextContent('postmaster@');
+		await expect.element(page.getByTestId('mailbox').first()).toMatchTextContent('postmaster@');
 		await expect.element(page.getByText('Removed on deploy')).toBeVisible();
 		await expect.element(page.getByText('take effect when you deploy')).toBeVisible();
 		await expect.element(page.getByText('MAILBOX_X')).toBeVisible();

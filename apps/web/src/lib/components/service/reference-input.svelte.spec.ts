@@ -12,7 +12,7 @@ describe('ReferenceInput', () => {
 
 		await userEvent.type(input, 'url=${{{{post');
 		const options = page.getByRole('option');
-		await expect.element(options.first()).toHaveTextContent('Postgres.DATABASE_URL');
+		await expect.element(options.first()).toMatchTextContent('Postgres.DATABASE_URL');
 		expect(options.elements()).toHaveLength(2);
 
 		await userEvent.keyboard('{ArrowDown}{Enter}');

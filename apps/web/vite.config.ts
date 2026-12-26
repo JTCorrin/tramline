@@ -72,6 +72,8 @@ export default defineConfig({
 					browser: {
 						enabled: true,
 						provider: playwright(),
+						// text matches part of an element's, as in the Playwright suite
+						locators: { exact: false },
 						instances: [{ browser: 'chromium', headless: true }]
 					},
 					include: ['src/**/*.svelte.{test,spec}.{js,ts}'],

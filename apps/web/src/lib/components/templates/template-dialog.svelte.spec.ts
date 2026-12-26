@@ -85,7 +85,7 @@ describe('a template that opens ports', () => {
 		const installs = setup();
 		await expect.element(page.getByLabelText('Ports open on')).toBeDisabled();
 		await choose('Run on', /cellar/);
-		await expect.element(services()).not.toHaveTextContent('mail-out');
+		await expect.element(services()).not.toMatchTextContent('mail-out');
 		await page.getByRole('button', { name: 'Add to canvas' }).click();
 		await vi.waitFor(() => expect(installs).toHaveLength(1));
 		expect(installs[0]).toMatchObject({ node: 'node_home', portsNode: null });
@@ -95,10 +95,10 @@ describe('a template that opens ports', () => {
 		const installs = setup();
 		await choose('Run on', /cellar/);
 		await choose('Ports open on', 'vps');
-		await expect.element(services()).toHaveTextContent('mail-out');
+		await expect.element(services()).toMatchTextContent('mail-out');
 		await expect
 			.element(page.getByTestId('template-ports'))
-			.toHaveTextContent(
+			.toMatchTextContent(
 				'People connect to vps, which passes everything on to cellar. The mail-out service runs on vps.'
 			);
 		await page.getByRole('button', { name: 'Add to canvas' }).click();
@@ -113,7 +113,7 @@ describe('a template that opens ports', () => {
 		await choose('Run on', /vps/);
 		await expect
 			.element(page.getByLabelText('Ports open on'))
-			.toHaveTextContent('The same machine');
-		await expect.element(services()).not.toHaveTextContent('mail-out');
+			.toMatchTextContent('The same machine');
+		await expect.element(services()).not.toMatchTextContent('mail-out');
 	});
 });

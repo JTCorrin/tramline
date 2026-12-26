@@ -13,14 +13,14 @@ describe('the API tokens card', () => {
 	it('keeps admin tokens to 90 days at most', async () => {
 		render(ApiTokens, { tokens: [], installAdmin: true });
 		const expires = page.getByRole('combobox', { name: 'Expires' });
-		await expect.element(expires).toHaveTextContent('90 days');
+		await expect.element(expires).toMatchTextContent('90 days');
 
 		// a longer expiry is cut to 30 days when admin is switched on
 		await userEvent.click(expires);
 		await userEvent.click(page.getByRole('option', { name: 'Never' }));
-		await expect.element(expires).toHaveTextContent('Never');
+		await expect.element(expires).toMatchTextContent('Never');
 		await userEvent.click(page.getByRole('switch', { name: 'Scope admin' }));
-		await expect.element(expires).toHaveTextContent('30 days');
+		await expect.element(expires).toMatchTextContent('30 days');
 
 		await userEvent.click(expires);
 		expect(

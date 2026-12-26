@@ -53,17 +53,17 @@ describe('public ports', () => {
 		const staged = setup();
 		await page.getByRole('button', { name: 'Add port' }).click();
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect.element(page.getByRole('alert')).toHaveTextContent('Enter a port');
+		await expect.element(page.getByRole('alert')).toMatchTextContent('Enter a port');
 		await page.getByLabelText('Port', { exact: true }).fill('443');
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect.element(page.getByRole('alert')).toHaveTextContent('kept for public domains');
+		await expect.element(page.getByRole('alert')).toMatchTextContent('kept for public domains');
 		await page.getByLabelText('Port', { exact: true }).fill('5000');
 		await page.getByLabelText('Container port').fill('80');
 		await page.getByLabelText('Who can connect').click();
 		await page.getByRole('option', { name: 'Only these addresses' }).click();
 		await page.getByLabelText('Allowed addresses').fill('my-laptop');
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect.element(page.getByRole('alert')).toHaveTextContent('Use IPv4 addresses');
+		await expect.element(page.getByRole('alert')).toMatchTextContent('Use IPv4 addresses');
 		await page.getByLabelText('Allowed addresses').fill('203.0.113.7, 198.51.100.0/24');
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		expect(staged).toEqual([
@@ -82,10 +82,10 @@ describe('public ports', () => {
 		];
 		const staged = setup({ publicPorts }, 'node_1');
 		const notes = page.getByTestId('public-ports-notes');
-		await expect.element(notes).toHaveTextContent('connect to 203.0.113.9');
-		await expect.element(notes).toHaveTextContent("agent can't open public ports yet");
-		await expect.element(notes).toHaveTextContent("can't limit who connects");
-		await expect.element(notes).toHaveTextContent('let these ports through there too');
+		await expect.element(notes).toMatchTextContent('connect to 203.0.113.9');
+		await expect.element(notes).toMatchTextContent("agent can't open public ports yet");
+		await expect.element(notes).toMatchTextContent("can't limit who connects");
+		await expect.element(notes).toMatchTextContent('let these ports through there too');
 		await page.getByLabelText('Machine').click();
 		await expect.element(page.getByRole('option', { name: 'vps' })).toBeVisible();
 		await page.getByRole('option', { name: 'vps' }).click();
@@ -100,7 +100,7 @@ describe('public ports', () => {
 		});
 		await expect
 			.element(page.getByTestId('public-ports-notes'))
-			.toHaveTextContent("opens these ports in the provider's firewall");
+			.toMatchTextContent("opens these ports in the provider's firewall");
 	});
 
 	it('opens them on another machine, with client addresses if the service takes them', async () => {
@@ -111,15 +111,15 @@ describe('public ports', () => {
 			mesh: { endpoint: '192.168.1.5:51820' }
 		};
 		const staged = setup({ publicPorts, publicPortsNode: 'node_1' }, 'node_2', {}, [home]);
-		await expect.element(page.getByLabelText('Machine')).toHaveTextContent('home');
-		await expect.element(page.getByLabelText('Ports open on')).toHaveTextContent('vps');
+		await expect.element(page.getByLabelText('Machine')).toMatchTextContent('home');
+		await expect.element(page.getByLabelText('Ports open on')).toMatchTextContent('vps');
 		const notes = page.getByTestId('public-ports-notes');
-		await expect.element(notes).toHaveTextContent('connect to 203.0.113.9');
+		await expect.element(notes).toMatchTextContent('connect to 203.0.113.9');
 		await expect
 			.element(notes)
-			.toHaveTextContent("vps's agent can't open ports for services on other machines yet");
+			.toMatchTextContent("vps's agent can't open ports for services on other machines yet");
 		// the machine in front limits who connects itself, without its firewall
-		await expect.element(notes).not.toHaveTextContent("can't limit who connects");
+		await expect.element(notes).not.toMatchTextContent("can't limit who connects");
 
 		await page.getByRole('button', { name: 'Add port' }).click();
 		await page.getByLabelText('Port', { exact: true }).fill('993');
@@ -146,7 +146,7 @@ describe('public ports', () => {
 			{},
 			[{ id: 'node_2', name: 'home' }]
 		);
-		await expect.element(page.getByTestId('public-port')).toHaveTextContent('with a PROXY header');
+		await expect.element(page.getByTestId('public-port')).toMatchTextContent('with a PROXY header');
 		await page.getByLabelText('Ports open on').click();
 		await page.getByRole('option', { name: 'The same machine' }).click();
 		expect(staged).toEqual([{ networking: { publicPortsNode: null, publicPorts: [port] } }]);
@@ -159,6 +159,6 @@ describe('public ports', () => {
 		});
 		await expect
 			.element(page.getByTestId('public-ports-notes'))
-			.toHaveTextContent('will try again. Lab: The API token was rejected');
+			.toMatchTextContent('will try again. Lab: The API token was rejected');
 	});
 });

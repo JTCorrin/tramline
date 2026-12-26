@@ -102,7 +102,7 @@ describe('the move services dialog', () => {
 			ondone
 		});
 		await page.getByRole('switch', { name: 'Also move services with data' }).click();
-		await expect.element(page.getByRole('combobox', { name: 'Move to' })).toHaveTextContent('big');
+		await expect.element(page.getByRole('combobox', { name: 'Move to' })).toMatchTextContent('big');
 		await page.getByRole('button', { name: 'Drain' }).click();
 		await vi.waitFor(() => expect(ondone).toHaveBeenCalled());
 		expect(calls.drain).toEqual([{ moveTo: 'node_b' }]);

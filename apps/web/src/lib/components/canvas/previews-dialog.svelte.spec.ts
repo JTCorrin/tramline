@@ -64,7 +64,7 @@ describe('the pull request previews dialog', () => {
 	it('turns previews on with a base that is not itself a preview', async () => {
 		render(PreviewsDialog, { open: true, workspace });
 		const base = page.getByRole('combobox', { name: 'Environment to copy' });
-		await expect.element(base).toHaveTextContent('production');
+		await expect.element(base).toMatchTextContent('production');
 		await expect.element(page.getByText('1 running now')).toBeInTheDocument();
 		await expect.element(page.getByRole('button', { name: 'Turn off' })).not.toBeInTheDocument();
 
@@ -93,7 +93,7 @@ describe('the pull request previews dialog', () => {
 		render(PreviewsDialog, { open: true, workspace });
 		await expect
 			.element(page.getByRole('combobox', { name: 'Environment to copy' }))
-			.toHaveTextContent('staging');
+			.toMatchTextContent('staging');
 		await expect.element(page.getByText('Turned on by Grace')).toBeInTheDocument();
 		await userEvent.click(page.getByRole('button', { name: 'Turn off' }));
 		await vi.waitFor(() => expect(state.disabled).toBe(1));

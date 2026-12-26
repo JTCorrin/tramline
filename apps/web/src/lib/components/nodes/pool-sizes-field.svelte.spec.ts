@@ -55,6 +55,6 @@ describe('the pool sizes field', () => {
 			extra: ['tiny']
 		});
 		render(PoolSizesField, props);
-		await expect.element(page.getByTestId('too-small')).toHaveTextContent('512 MB is too little');
+		await expect.element(page.getByTestId('too-small')).toMatchTextContent('512 MB is too little');
 	});
 });
