@@ -713,6 +713,38 @@ describe('changing the size of machines an adapter created', () => {
 		expect(row(ctx, nodeId).offer).toBe('small');
 	});
 
+	it('notices a machine that came back before the provider said it was done', async () => {
+		const { ctx, account } = setup();
+		const nodeId = await enrolled(ctx, account.id);
+		recordHello(ctx.db, nodeId, { ...hello, cpus: 2, memoryMb: 2048 });
+		const before = row(ctx, nodeId).capacity!;
+		const bigger = { ...hello, cpus: before.cpus * 2, memoryMb: before.memoryMb * 2 };
+
+		await nodes.resize(ctx, nodeId, { offer: 'medium' });
+		recordHello(ctx.db, nodeId, bigger);
+		// not believed yet: the provider hasn't said the resize worked
+		expect(row(ctx, nodeId).capacity).toEqual(before);
+		await nodes.machineActionsSettled();
+		expect(row(ctx, nodeId)).toMatchObject({
+			machineAction: null,
+			unconfirmed: null,
+			capacity: { cpus: bigger.cpus, memoryMb: bigger.memoryMb },
+			info: { cpus: bigger.cpus, memoryMb: bigger.memoryMb }
+		});
+
+		// its agent only restarting before the machine went down says nothing yet
+		await nodes.resize(ctx, nodeId, { offer: 'small' });
+		recordHello(ctx.db, nodeId, bigger);
+		await nodes.machineActionsSettled();
+		expect(summary(ctx, nodeId).machineAction).toMatchObject({ state: 'waiting' });
+		recordHello(ctx.db, nodeId, bigger);
+
+		await nodes.restart(ctx, nodeId);
+		recordHello(ctx.db, nodeId, bigger);
+		await nodes.machineActionsSettled();
+		expect(summary(ctx, nodeId).machineAction).toBeNull();
+	});
+
 	it("refuses sizes it can't move to, before the provider is asked", async () => {
 		const { ctx, account } = setup();
 		const nodeId = await enrolled(ctx, account.id);

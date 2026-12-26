@@ -6,7 +6,7 @@ Tramline updates itself from its [GitHub releases](https://github.com/JTCorrin/t
 - **How long:** Tramline can't be reached for a minute or two while it restarts; deployments keep running. The page reloads on the new version once it answers.
 - **If it goes wrong:** if the new version isn't healthy within 5 minutes, the agent puts the database copy back and starts the old version again. The bar says what the new version logged.
 - **What it needs:** Tramline running a release (a build of main, or `pnpm dev`, isn't offered one), in Docker Compose with its agent, as `docker-compose.yml` sets it up. Leave `TRAMLINE_IMAGE` and `TRAMLINE_AGENT_IMAGE` unset, so `docker compose up` later runs the same release.
-- **Checks:** `TRAMLINE_UPDATES` names the repository releases come from (default `JTCorrin/tramline`), or `off` stops the checks; they're the only requests Tramline makes to GitHub unprompted, and say nothing but its version.
+- **Checks:** `TRAMLINE_UPDATES` names the repository releases come from (default `JTCorrin/tramline`), or `off` stops the checks. The agent only takes images from the same owner as its own, so to follow a fork, first run the fork's images in `docker-compose.yml`. The checks are the only requests Tramline makes to GitHub unprompted, and say nothing but its version.
 
 ## Update by hand
 

@@ -1,3 +1,4 @@
+import { TUNNEL_IMAGE } from './pins';
 import { describe, expect, it } from 'vitest';
 import { INGRESS_CONFIG_PATH, ingressName } from './caddy';
 import { Converger, RETRY_FIRST_MS, RETRY_MAX_MS } from './converge';
@@ -411,7 +412,8 @@ describe('Converger', () => {
 		const container = runtime.containers.get(tunnel.name)!;
 		expect(container.labels[LABELS.role]).toBe('tunnel');
 		expect(container.spec).toMatchObject({
-			image: tunnel.image,
+			// the agent's own, whatever the control plane names
+			image: TUNNEL_IMAGE,
 			cmd: ['tunnel', '--no-autoupdate', 'run'],
 			env: { TUNNEL_TOKEN: 'eyJ-token' },
 			network: 'host',

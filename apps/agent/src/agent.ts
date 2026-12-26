@@ -8,7 +8,7 @@ import {
 } from '@tramline/contracts';
 import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Backups } from './backups';
+import { Backups, DATA_DEADLINE_MS } from './backups';
 import { BucketKeeper } from './buckets';
 import { Certificates } from './certificates';
 import { Transfers } from './transfers';
@@ -82,7 +82,8 @@ export interface AgentOptions {
 export const BUILD_DEADLINE_MS = 30 * 60_000;
 export const SCAN_DEADLINE_MS = 20 * 60_000;
 /** Backups, restores and drills. */
-export const DATA_DEADLINE_MS = 2 * 3600_000;
+/** How long a backup, restore or drill that was told to stop may take over it before the next starts. */
+const STOP_GRACE_MS = 30_000;
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -171,11 +172,8 @@ export class Agent {
 				return this.converger.nodeId;
 			},
 			agentImage: options.mesh?.image ?? null,
-			hold: (names) => names.forEach((name) => this.converger.held.add(name)),
-			release: (names) => {
-				names.forEach((name) => this.converger.held.delete(name));
-				if (names.length && this.desired) void this.converger.run(this.desired);
-			},
+			hold: (owner, names) => this.converger.held.hold(owner, names),
+			release: (owner) => this.#release(owner),
 			log: this.#log
 		});
 		this.relay = options.bucketRelay
@@ -216,12 +214,9 @@ export class Agent {
 				if (!this.converger.nodeId) throw new Error('nodeId is not known yet');
 				return this.converger.nodeId;
 			},
-			hold: (names) => names.forEach((name) => this.converger.held.add(name)),
+			hold: (owner, names) => this.converger.held.hold(owner, names),
 			fetcher: options.fetcher,
-			release: (names) => {
-				names.forEach((name) => this.converger.held.delete(name));
-				if (names.length && this.desired) void this.converger.run(this.desired);
-			},
+			release: (owner) => this.#release(owner),
 			relay: this.relay
 				? (via, request) => {
 						if (!this.desired) throw new Error('No desired state yet');
@@ -242,6 +237,9 @@ export class Agent {
 		await this.builder
 			.reap()
 			.catch((error) => this.#log(`reaping builders: ${errorMessage(error)}`));
+		await this.backups
+			.reap()
+			.catch((error) => this.#log(`reaping backup helpers: ${errorMessage(error)}`));
 		await this.transfers
 			.reap()
 			.catch((error) => this.#log(`reaping transfers: ${errorMessage(error)}`));
@@ -267,6 +265,11 @@ export class Agent {
 		this.logs.stop();
 		this.access?.stop();
 		this.spot.stop();
+	}
+
+	/** Starts what `owner` kept stopped, unless something else still needs it stopped. */
+	#release(owner: string) {
+		if (this.converger.held.release(owner) && this.desired) void this.converger.run(this.desired);
 	}
 
 	async #loop(name: string, step: () => Promise<unknown>, every: number) {
@@ -468,12 +471,17 @@ export class Agent {
 	#startJobs<T extends { id: string; url: string | null }>(
 		kind: 'backup' | 'restore' | 'drill',
 		wanted: T[],
-		run: (job: T) => Promise<JobReport>
+		run: (job: T, signal: AbortSignal) => Promise<JobReport>
 	) {
 		const reports = this.jobs[kind];
 		const ids = new Set(wanted.map((job) => job.id));
 		for (const [id, report] of reports) {
-			if (!ids.has(id) && report.state !== 'running') reports.delete(id);
+			if (ids.has(id)) continue;
+			if (report.state !== 'running') reports.delete(id);
+			// the control plane gave up on it; one still waiting sees that when its turn comes
+			else if (this.queues.data.state(id) === 'running') {
+				this.queues.data.cancel(id, 'No longer wanted');
+			}
 		}
 		for (const job of wanted) {
 			if (reports.has(job.id)) continue;
@@ -489,10 +497,16 @@ export class Agent {
 					// it may have been dropped while waiting its turn
 					if (!latest) return null;
 					this.#log(`${kind} ${job.id}`);
+					// told to stop, it ends by itself and cleans up; the next only goes ahead without
+					// that when it doesn't
 					return Promise.race([
-						run(latest),
+						run(latest, signal),
 						new Promise<never>((_, reject) =>
-							signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+							signal.addEventListener(
+								'abort',
+								() => setTimeout(() => reject(signal.reason), STOP_GRACE_MS).unref(),
+								{ once: true }
+							)
 						)
 					]);
 				},
@@ -590,9 +604,11 @@ export class Agent {
 				.sweep(latest, containers, readDisk(this.options.stateDir))
 				.catch((error) => this.#log(`cleaning up images failed: ${errorMessage(error)}`));
 			this.#startBuilds(latest);
-			this.#startJobs('backup', latest.backups, (job) => this.backups.backup(job));
-			this.#startJobs('restore', latest.restores, (job) => this.backups.restore(job));
-			this.#startJobs('drill', latest.drills, (job) => this.backups.drill(job));
+			this.#startJobs('backup', latest.backups, (job, signal) => this.backups.backup(job, signal));
+			this.#startJobs('restore', latest.restores, (job, signal) =>
+				this.backups.restore(job, signal)
+			);
+			this.#startJobs('drill', latest.drills, (job, signal) => this.backups.drill(job, signal));
 			this.transfers.sync(latest);
 			// only news when one is gone, which the control plane waits for once it asked
 			if (converged || latest.deletedVolumes.length) {

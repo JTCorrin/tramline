@@ -5,9 +5,17 @@ import type {
 	TrafficEntry,
 	TrafficQuery
 } from '@tramline/contracts';
-import { and, desc, eq, gte, inArray, isNotNull, lt, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client';
-import { accessLog, customDomain, node, serviceInstance, sshFailure } from '../db/schema';
+import {
+	accessLog,
+	customDomain,
+	deployment,
+	node,
+	serviceInstance,
+	sshFailure
+} from '../db/schema';
+import { tunnelIngressNode } from '../domain/public-access';
 import type { TrafficSettings } from '../settings';
 import { anonymize, type Network } from './asn';
 
@@ -112,6 +120,33 @@ export class Sampler {
 
 const defaultSampler = new Sampler();
 
+/**
+ * Whether a node takes traffic for a service: one that runs it, now or lately,
+ * or one that passes traffic on to every service (an edge node, or the
+ * tunnel's). What any other node says about it is made up.
+ */
+function takesTrafficFor(db: DbOrTx, nodeId: string) {
+	const row = db.select({ edge: node.edge }).from(node).where(eq(node.id, nodeId)).get();
+	if (row?.edge || tunnelIngressNode(db) === nodeId) return () => true;
+	const here = new Set(
+		db
+			.selectDistinct({
+				serviceId: deployment.serviceId,
+				environmentId: deployment.environmentId
+			})
+			.from(deployment)
+			.where(
+				or(
+					eq(deployment.nodeId, nodeId),
+					sql`exists (select 1 from json_each(${deployment.replicaNodes}) where value = ${nodeId})`
+				)
+			)
+			.all()
+			.map((d) => `${d.serviceId}:${d.environmentId}`)
+	);
+	return (target: Target) => here.has(`${target.serviceId}:${target.environmentId}`);
+}
+
 export function recordAccess(
 	db: DbOrTx,
 	nodeId: string,
@@ -137,10 +172,11 @@ export function recordAccess(
 		recordSshFailures(tx, nodeId, ssh, settings, lookup);
 		if (!traffic.length) return 0;
 		const targetOf = targets(tx, traffic);
+		const takes = takesTrafficFor(tx, nodeId);
 		const rows: (typeof accessLog.$inferInsert)[] = [];
 		for (const entry of traffic) {
 			const target = targetOf(entry);
-			if (!target || !fresh(entry.ts)) continue;
+			if (!target || !fresh(entry.ts) || !takes(target)) continue;
 			const at = Date.parse(entry.ts);
 			const weight = sampler.weigh(target, entry, now + 60_000);
 			if (!weight) continue;

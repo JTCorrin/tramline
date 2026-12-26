@@ -171,6 +171,8 @@ export interface MachineAction {
 	requestedAt: string;
 	/** When the provider finished: the agent's next hello after this means it's back. */
 	sentAt: string | null;
+	/** The size the agent gave when it connected before the provider had finished. */
+	cameBack?: { cpus: number; memoryMb: number; gpus: AgentHello['gpus'] };
 }
 
 export interface AgentUpdate {

@@ -2,6 +2,7 @@ import type { DesiredContainer, DesiredState, SpotNoticeProtocol } from '@tramli
 import { LABELS, type ContainerRuntime, type ManagedContainer, type RunSpec } from '../runtime';
 import { hash } from '../spec';
 import { spotWatchName } from '../spotwatch';
+import { TUNNEL_IMAGE } from '../pins';
 import { HOST_LOG_DIR, sshWatchName } from '../sshwatch';
 import type { Certificate } from '../tls';
 
@@ -269,7 +270,7 @@ export async function ensureTunnel(
 	const tunnel = desired.tunnel ?? null;
 	const spec: RunSpec | null = tunnel && {
 		name: tunnel.name,
-		image: tunnel.image,
+		image: TUNNEL_IMAGE,
 		cmd: ['tunnel', '--no-autoupdate', 'run'],
 		// cloudflared reads it from the environment, which keeps it out of the process list
 		env: { TUNNEL_TOKEN: tunnel.token },
@@ -286,7 +287,7 @@ export async function ensureTunnel(
 			[LABELS.managed]: 'true',
 			[LABELS.node]: nodeId,
 			[LABELS.role]: 'tunnel',
-			[LABELS.spec]: hash(tunnel)
+			[LABELS.spec]: hash({ ...tunnel, image: TUNNEL_IMAGE })
 		}
 	};
 	for (const container of existing.filter((c) => c.labels[LABELS.role] === 'tunnel')) {

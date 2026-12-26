@@ -1,4 +1,5 @@
 import type { DesiredState, DesiredTransfer } from '@tramline/contracts';
+import { Holds } from './holds';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeRuntime } from './testing';
 import { transferAlias, transferHelperName, Transfers } from './transfers';
@@ -8,15 +9,14 @@ const IMAGE = 'ghcr.io/jtcorrin/tramline-agent:test';
 function setup() {
 	const runtime = new FakeRuntime();
 	runtime.pulled.add(IMAGE);
-	const held = new Set<string>();
+	const held = new Holds();
 	const released: string[] = [];
 	const transfers = new Transfers(runtime, {
 		nodeId: () => 'node_a',
 		agentImage: IMAGE,
-		hold: (names) => names.forEach((n) => held.add(n)),
-		release: (names) => {
-			names.forEach((n) => held.delete(n));
-			released.push(...names);
+		hold: (owner, names) => held.hold(owner, names),
+		release: (owner) => {
+			if (held.release(owner)) released.push(owner);
 		},
 		log: () => {}
 	});
@@ -74,7 +74,7 @@ describe('Transfers', () => {
 		const { runtime, transfers, held, released } = setup();
 		const order: string[] = [];
 		runtime.onExec = (cmd, options) => {
-			order.push(`${cmd.at(-1)} (held: ${[...held].join(',') || 'none'})`);
+			order.push(`${cmd.at(-1)} (held: ${held.has('tl-deployment_1-0')})`);
 			if (cmd.at(-1) === 'send') {
 				options.onLine('stdout', JSON.stringify({ done: true, bytes: 2048, sha256: SHA }));
 			} else options.onLine('stdout', JSON.stringify({ done: true }));
@@ -83,7 +83,7 @@ describe('Transfers', () => {
 		transfers.sync(state([job('send')]));
 		await settle();
 
-		expect(order).toEqual(['probe (held: none)', 'send (held: tl-deployment_1-0)']);
+		expect(order).toEqual(['probe (held: false)', 'send (held: true)']);
 		expect(runtime.stopped).toContain('tl-deployment_1-0');
 		expect(transfers.reports[0]).toMatchObject({ state: 'succeeded', bytes: 2048, sha256: SHA });
 		// still asked for: the control plane hasn't switched yet
@@ -91,7 +91,7 @@ describe('Transfers', () => {
 		expect(held.has('tl-deployment_1-0')).toBe(true);
 
 		transfers.sync(state([]));
-		expect(released).toEqual(['tl-deployment_1-0']);
+		expect(released).toEqual(['move_1']);
 		expect(transfers.reports).toEqual([]);
 	});
 
@@ -130,7 +130,7 @@ describe('Transfers', () => {
 		expect(runtime.calls).toContain(`remove ${transferHelperName('move_1')}`);
 		finish(137);
 		await settle();
-		expect(released).toEqual(['tl-deployment_1-0']);
+		expect(released).toEqual(['move_1']);
 		expect(transfers.reports).toEqual([]);
 	});
 

@@ -6,7 +6,15 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildDesiredState } from '../nodes/desired';
 import { ensureLocalNode, recordReport } from '../nodes/registry';
-import { accessLog, customDomain, member, node, serviceInstance, sshFailure } from '../db/schema';
+import {
+	accessLog,
+	customDomain,
+	deployment,
+	member,
+	node,
+	serviceInstance,
+	sshFailure
+} from '../db/schema';
 import * as environments from '../domain/environments';
 import * as projects from '../domain/projects';
 import * as services from '../domain/services';
@@ -104,6 +112,7 @@ function setup() {
 		.values({
 			id: 'node_edge',
 			name: 'edge-1',
+			edge: true,
 			tokenHash: 'x',
 			createdAt: new Date()
 		} as typeof node.$inferInsert)
@@ -127,6 +136,35 @@ function setup() {
 }
 
 describe('recording traffic', () => {
+	it('only believes a node about the services it takes traffic for', () => {
+		const { ctx, env, svc, record } = setup();
+		const entry = http({ host: 'shop.apps.example.com' });
+		expect(record([entry])).toBe(1);
+		ctx.db.update(node).set({ edge: false }).where(eq(node.id, 'node_edge')).run();
+		expect(record([entry])).toBe(0);
+
+		const run = (values: Partial<typeof deployment.$inferInsert>) =>
+			ctx.db
+				.insert(deployment)
+				.values({
+					id: 'dep_1',
+					serviceId: svc.id,
+					environmentId: env.id,
+					status: 'active',
+					config: {} as never,
+					variables: '',
+					createdAt: new Date(),
+					...values
+				} as typeof deployment.$inferInsert)
+				.run();
+		run({ nodeId: 'node_edge' });
+		expect(record([entry])).toBe(1);
+		ctx.db.delete(deployment).run();
+		// a replica of it is enough
+		run({ replicaNodes: ['node_other', 'node_edge'] });
+		expect(record([entry])).toBe(1);
+	});
+
 	it('files each entry under the service its host or port belongs to', () => {
 		const { ctx, svc, env, record } = setup();
 		const stored = record([

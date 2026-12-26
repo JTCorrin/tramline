@@ -24,6 +24,8 @@ Open the service's **Backups** tab. Choose daily, weekly or off, and how many sc
 
 An archive is a copy of files that may be changing. If an app keeps its own database in its volume, check that it can be restored from one.
 
+A backup, a drill or a restore that takes over 2 hours is stopped, and shown as failed.
+
 ## 3. Check they work
 
 **Verify** on a backup runs a restore drill: it restores the backup somewhere temporary, checks it, and throws the copy away. Your running service isn't touched. The newest backup of each scheduled volume gets a drill every week by itself.
