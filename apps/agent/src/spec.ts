@@ -1,4 +1,4 @@
-import type { DesiredContainer } from '@tramline/contracts';
+import { isLimited, type DesiredContainer } from '@tramline/contracts';
 import { createHash } from 'node:crypto';
 import { LABELS, type RunSpec } from './runtime';
 
@@ -38,6 +38,10 @@ export function specHash(container: DesiredContainer) {
 	return hash(rest);
 }
 
+/** The ports a container publishes to some addresses only, as the firewall takes them. */
+export const limitedPorts = (container: Pick<DesiredContainer, 'publicPorts'>) =>
+	(container.publicPorts ?? []).filter(isLimited).map(({ port, allow }) => ({ port, allow }));
+
 /** Translates a desired container into what Docker should run. */
 export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec {
 	return {
@@ -48,6 +52,17 @@ export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec 
 		env: container.env,
 		network: container.network,
 		volumes: container.volumes,
+		...(container.publicPorts?.length
+			? {
+					// IPv4 only: Docker's own proxy relays IPv6, which would hide the client's
+					// address and pass the firewall by
+					ports: container.publicPorts.map((p) => ({
+						container: p.target,
+						host: p.port,
+						hostIp: '0.0.0.0'
+					}))
+				}
+			: {}),
 		...(container.gpus?.length ? { gpus: container.gpus } : {}),
 		...(container.files?.length
 			? {
@@ -82,7 +97,10 @@ export function toRunSpec(container: DesiredContainer, nodeId: string): RunSpec 
 			[LABELS.spec]: specHash(container),
 			[LABELS.deployment]: container.deploymentId,
 			[LABELS.replica]: String(container.replica),
-			...(container.volumes.length ? { [LABELS.stateful]: 'true' } : {})
+			...(container.volumes.length ? { [LABELS.stateful]: 'true' } : {}),
+			...(limitedPorts(container).length
+				? { [LABELS.limitedPorts]: JSON.stringify(limitedPorts(container)) }
+				: {})
 		}
 	};
 }

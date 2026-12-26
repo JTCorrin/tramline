@@ -11,6 +11,7 @@ import type { DbOrTx } from '../db/client';
 import { requireInstance } from './access';
 import type { Ctx } from './context';
 import { deployCommit } from './autodeploy';
+import { publicPorts } from './public-ports';
 import { appliedConfig, sourceLabel } from './staging';
 
 type DeploymentRow = typeof deployment.$inferSelect;
@@ -144,13 +145,19 @@ export function copyDeployment(
 	options: { createdBy: string | null; dataDir: string; log: string; rebuild?: boolean }
 ) {
 	const applied = appliedConfig(db, source.serviceId, source.environmentId);
+	const ports = applied ? publicPorts(applied) : [];
 	const config = {
 		...source.config,
+		// public ports open only where an install admin last chose, on one replica
+		...(ports.length
+			? { deploy: { ...source.config.deploy, node: applied!.deploy.node, replicas: 1 } }
+			: {}),
 		// what an install admin lets the service reach now: a copy of an older
 		// deployment doesn't bring back access that was taken away since
 		networking: {
 			...source.config.networking,
-			privateNetworks: applied?.networking.privateNetworks ?? []
+			privateNetworks: applied?.networking.privateNetworks ?? [],
+			publicPorts: ports
 		},
 		// snapshots from before volumes existed take the service's volume, so a
 		// database never goes back to keeping its data in the container

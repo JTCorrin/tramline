@@ -6,7 +6,8 @@ import {
 	type DesiredScan,
 	type DesiredContainer,
 	type DesiredState,
-	type IngressRoute
+	type IngressRoute,
+	type PublicPort
 } from '@tramline/contracts';
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
@@ -350,6 +351,7 @@ export function buildDesiredState(
 				tls,
 				...gpusFor(dep, replica),
 				...privateFor(config),
+				...(replica === 0 ? portsFor(config) : {}),
 				...filesFor(config, env),
 				...argsFor(config),
 				...(bucket ? { bucket } : {})
@@ -505,6 +507,10 @@ const filesFor = (
 /** The image's arguments, when the service has some; others keep their spec hash. */
 const argsFor = (config: { deploy: { args?: string[] } }) =>
 	config.deploy.args?.length ? { args: config.deploy.args } : {};
+
+/** Ports open to the internet, only when it has some; others keep their spec hash. */
+const portsFor = (config: { networking: { publicPorts?: PublicPort[] } }) =>
+	config.networking.publicPorts?.length ? { publicPorts: config.networking.publicPorts } : {};
 
 /**
  * The private ranges a service may reach past containment, as plain blocks;

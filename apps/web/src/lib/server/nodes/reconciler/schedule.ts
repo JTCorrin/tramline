@@ -1,4 +1,4 @@
-import type { GpuRequest } from '@tramline/contracts';
+import { isLimited, type GpuRequest } from '@tramline/contracts';
 import { and, asc, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { build, container, deployment, node, service, serviceMove } from '../../db/schema';
@@ -13,6 +13,7 @@ import {
 	reservedByServices,
 	roomToBuild
 } from '../build-memory';
+import { portHolder, publicPorts } from '../../domain/public-ports';
 import { credentialsWaiting } from '../../domain/buckets/lifecycle';
 import { buildsOf, needsBuild, WAITING_FOR_BUILD_MACHINE, type PoolInfo } from '../builders';
 import { knowsRegistry, registryImage } from '../image-registry';
@@ -201,6 +202,25 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 			};
 		}
 		candidates = capable;
+	}
+
+	// public ports: an older agent would run it with none of them open, and a limit on who
+	// may connect needs the node's firewall. It's pinned, so there's one node to look at
+	const ports = publicPorts(dep.config);
+	for (const n of ports.length ? candidates : []) {
+		if (!n.info?.features?.includes('public-ports')) {
+			return { message: `Waiting for ${n.name}'s agent, which can't open public ports: update it` };
+		}
+		const holder = portHolder(db, n.id, dep, placed);
+		if (holder) {
+			return { message: `Waiting for ${holder.service} to let go of port ${holder.port}` };
+		}
+		const state = n.containment?.state;
+		if (ports.some(isLimited) && (state === 'off' || state === 'unsupported')) {
+			return {
+				message: `Its public ports are for some addresses only, which ${n.name} can't enforce: its firewall is ${state}`
+			};
+		}
 	}
 
 	// replacing a service that has a volume: an agent from before it handed volumes over would

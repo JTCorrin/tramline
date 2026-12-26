@@ -42,6 +42,7 @@ import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { hasActiveJob } from './backups/records';
 import { copyDeployment } from './deployments';
+import { publicPorts, takenPorts } from './public-ports';
 import { drain } from './nodes';
 import { appliedConfig, getStaged, saveStaged } from './staging';
 
@@ -181,7 +182,7 @@ export function moveServices(ctx: Ctx, fromId: string, input: MoveServices): Mov
 	return ctx.db.transaction((tx) => {
 		const from = requireNode(tx, fromId);
 		const to = requireNode(tx, input.to);
-		const plan = planFor(tx, from, to, input.services ?? null);
+		const plan = planFor(tx, ctx.settings, from, to, input.services ?? null);
 		if (input.dryRun || plan.problems.length || plan.services.some((s) => s.problems.length)) {
 			return plan;
 		}
@@ -217,6 +218,7 @@ export function drainTo(ctx: Ctx, nodeId: string, to: string): DrainResult {
 
 function planFor(
 	db: DbOrTx,
+	settings: Ctx['settings'],
 	from: NodeRow,
 	to: NodeRow,
 	picked: { serviceId: string; environmentId: string }[] | null
@@ -292,6 +294,11 @@ function planFor(
 		}
 		if (!servesEnvironment(to, dep.environmentId, pools)) {
 			itemProblems.push(`${to.name} belongs to another environment's pool`);
+		}
+		const ports = publicPorts(dep.config);
+		itemProblems.push(...takenPorts(db, settings, to.id, dep, ports));
+		if (ports.length && !to.info?.features?.includes('public-ports')) {
+			itemProblems.push(`${to.name}'s agent can't open public ports: update it`);
 		}
 		const gpus = dep.config.deploy.gpus?.count ?? 0;
 		if (gpus && gpus * dep.config.deploy.replicas > targetGpus) {

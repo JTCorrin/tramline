@@ -21,6 +21,7 @@ import {
 	ServiceFile,
 	ServiceSource,
 	Template,
+	TemplateService,
 	StageVariables,
 	UpdateNode,
 	UpdateNodePool,
@@ -28,9 +29,11 @@ import {
 	UpdateProject,
 	UpdatePublicTunnel,
 	Variable,
+	isLimited,
 	mergeConfig,
 	parseReferences,
-	replaceReferences
+	replaceReferences,
+	reservedPort
 } from './index';
 
 describe('variable references', () => {
@@ -535,5 +538,49 @@ describe('contract hardening', () => {
 				scannedAt: new Date().toISOString()
 			}).success
 		).toBe(false);
+	});
+});
+
+describe('public ports', () => {
+	const parse = (publicPorts: unknown[]) =>
+		ServiceConfigPatch.safeParse({ networking: { publicPorts } });
+	const open = (port: number, allow = ['0.0.0.0/0']) => ({ port, target: port, allow });
+
+	it("aren't ones the machine or Tramline uses", () => {
+		for (const [port, what] of [
+			[22, 'SSH'],
+			[443, 'public domains'],
+			[30_500, 'Postgres TCP proxies']
+		] as const) {
+			expect(reservedPort(port)).toBe(what);
+			expect(parse([open(port)]).error?.issues[0]?.message).toBe(
+				`Port ${port} is kept for ${what}`
+			);
+		}
+		expect(reservedPort(25)).toBeNull();
+		expect(parse([open(25), open(993)]).success).toBe(true);
+		expect(parse([open(25), open(25)]).success).toBe(false);
+	});
+
+	it('say who may connect, by IPv4 address', () => {
+		for (const allow of [[], ['::/0'], ['mail.example.com']]) {
+			expect(parse([open(993, allow)]).success).toBe(false);
+		}
+		expect(isLimited({ allow: ['203.0.113.7', '198.51.100.0/24'] })).toBe(true);
+		expect(isLimited({ allow: ['203.0.113.7', '0.0.0.0/0'] })).toBe(false);
+	});
+
+	it("can't come with a template", () => {
+		const service = (networking: object) =>
+			TemplateService.safeParse({
+				key: 'mail',
+				name: 'mail',
+				image: `mail@sha256:${'a'.repeat(64)}`,
+				config: { networking }
+			});
+		expect(service({ port: 80 }).success).toBe(true);
+		expect(service({ publicPorts: [open(25)] }).error?.issues[0]?.message).toContain(
+			"can't open public ports"
+		);
 	});
 });

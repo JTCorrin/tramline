@@ -83,7 +83,8 @@ export class DockerRuntime implements ContainerRuntime {
 						imageId: info.Image,
 						volumes: (info.Mounts ?? []).flatMap((m) =>
 							m.Type === 'volume' && m.Name ? [m.Name] : []
-						)
+						),
+						ports: hostPorts(info.HostConfig?.PortBindings)
 					};
 				} catch (error) {
 					if (statusCode(error) === 404) return null; // removed since we listed it
@@ -160,12 +161,7 @@ export class DockerRuntime implements ContainerRuntime {
 				...(spec.security.readOnlyRootFilesystem
 					? { ReadonlyRootfs: true, Tmpfs: { '/tmp': 'rw,noexec,nosuid,size=64m' } }
 					: {}),
-				PortBindings: Object.fromEntries(
-					ports.map((p) => [
-						`${p.container}/${p.protocol ?? 'tcp'}`,
-						[{ HostPort: String(p.host), ...(p.hostIp ? { HostIp: p.hostIp } : {}) }]
-					])
-				),
+				PortBindings: portBindings(ports),
 				...(spec.sysctls ? { Sysctls: spec.sysctls } : {}),
 				Binds: spec.binds,
 				...(spec.autoRemove ? { AutoRemove: true } : {}),
@@ -503,6 +499,26 @@ function lines(stream: Readable, onLine: (line: string) => void) {
 	return new Promise<void>((resolve) => {
 		readline.createInterface({ input: stream }).on('line', onLine).on('close', resolve);
 	});
+}
+
+/** Host ports by the container port they reach: Docker takes a list for each, as several can share one. */
+export function portBindings(ports: NonNullable<RunSpec['ports']>) {
+	const bindings: Record<string, { HostPort: string; HostIp?: string }[]> = {};
+	for (const p of ports) {
+		(bindings[`${p.container}/${p.protocol ?? 'tcp'}`] ??= []).push({
+			HostPort: String(p.host),
+			...(p.hostIp ? { HostIp: p.hostIp } : {})
+		});
+	}
+	return bindings;
+}
+
+/** The host ports in a container's bindings: what it asked for, running or not. */
+export function hostPorts(bindings: Record<string, { HostPort?: string }[] | null> | undefined) {
+	return Object.values(bindings ?? {})
+		.flatMap((b) => b ?? [])
+		.map((b) => Number(b.HostPort))
+		.filter((port) => port > 0);
 }
 
 /**

@@ -13,7 +13,7 @@ import {
 	withTls
 } from './converge/sidecars';
 import { LABELS, type ContainerRuntime, type ManagedContainer, type RunSpec } from './runtime';
-import { toRunSpec } from './spec';
+import { limitedPorts, toRunSpec } from './spec';
 import type { Certificate } from './tls';
 
 export { SCAN_CONNECTIONS_PER_MINUTE, TLS_DIR };
@@ -244,7 +244,12 @@ export class Converger {
 						[LABELS.role]: 'volume'
 					});
 				}
-				await this.#releaseVolumes(spec, stale);
+				// a port meant for some addresses never listens before the firewall limits it
+				const unlimited = await this.#firewall.limits(limitedPorts(tls.get(name)!));
+				if (unlimited) {
+					throw new Error(`Its public ports can't be limited to some addresses: ${unlimited}`);
+				}
+				await this.#takeOver(spec, stale);
 				log(`starting ${name}`);
 				await this.runtime.run(withTls(spec, tls.get(name)!, this.options.certificates));
 				this.errors.delete(name);
@@ -328,14 +333,20 @@ export class Converger {
 
 	/**
 	 * Stops containers on their way out that still have one of this one's
-	 * volumes, without draining them. Two databases on one data directory
-	 * corrupt it, and neither can see the other's lock from its own container.
-	 * If one can't be stopped this throws, so the new one doesn't start.
+	 * volumes or public ports, without draining them. Two databases on one data
+	 * directory corrupt it, and neither can see the other's lock from its own
+	 * container; two containers can't publish one port. If one can't be stopped
+	 * this throws, so the new one doesn't start.
 	 */
-	async #releaseVolumes(spec: RunSpec, stale: ManagedContainer[]) {
-		const wanted = new Set((spec.volumes ?? []).map((v) => v.name));
-		for (const old of stale.filter((c) => c.volumes?.some((v) => wanted.has(v)))) {
-			(this.options.log ?? quiet)(`stopping ${old.name}, which has ${spec.name}'s volume`);
+	async #takeOver(spec: RunSpec, stale: ManagedContainer[]) {
+		const volumes = new Set((spec.volumes ?? []).map((v) => v.name));
+		const ports = new Set((spec.ports ?? []).map((p) => p.host));
+		for (const old of [...stale]) {
+			const volume = old.volumes?.some((v) => volumes.has(v));
+			const port = old.ports?.find((p) => ports.has(p));
+			if (!volume && port === undefined) continue;
+			const has = volume ? `${spec.name}'s volume` : `port ${port}, which ${spec.name} needs`;
+			(this.options.log ?? quiet)(`stopping ${old.name}: it has ${has}`);
 			await this.#stop(old);
 			this.#leaving.delete(old.name);
 			stale.splice(stale.indexOf(old), 1);

@@ -90,6 +90,10 @@ export const TemplateService = z.object({
 			message: "A template can't open private networks; an admin opens them after installing",
 			path: ['networking', 'privateNetworks']
 		})
+		.refine((config) => !config.networking?.publicPorts?.length, {
+			message: "A template can't open public ports; an admin opens them after installing",
+			path: ['networking', 'publicPorts']
+		})
 		.default({}),
 	variables: z.record(VariableKey, z.union([z.string().max(4096), GeneratedValue])).default({}),
 	/** Where it sits on the canvas, relative to the template's first service. */

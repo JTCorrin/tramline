@@ -15,6 +15,7 @@ import { requireEnvironment } from './access';
 import type { Ctx } from './context';
 import { toDto as deploymentDto } from './deployments';
 import { publicHosts } from './public-host';
+import { publicPortProblem } from './public-ports';
 import { bucketVariables, ensureBuckets, grantsIn } from './buckets/lifecycle';
 import { builtinVariables, resolveVariables } from './resolve';
 import { describeConfigChanges, scopeOf } from './staging';
@@ -106,6 +107,11 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 		throw new AppError('conflict', 'There are no changes to deploy');
 	}
 
+	const pending = affected.map((svc) => ({
+		serviceId: svc.service.id,
+		environmentId,
+		config: svc.effective
+	}));
 	for (const svc of affected) {
 		const schedule = svc.effective.deploy.cronSchedule;
 		if (schedule) {
@@ -140,6 +146,18 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 				`${svc.service.name} has a volume, so it runs a single replica`
 			);
 		}
+		const problem = publicPortProblem(
+			ctx.db,
+			ctx.settings,
+			{
+				serviceId: svc.service.id,
+				environmentId,
+				kind: svc.service.kind,
+				config: svc.effective
+			},
+			pending
+		);
+		if (problem) throw new AppError('conflict', `${svc.service.name}: ${problem}`);
 		const { publicDomain, port } = svc.effective.networking;
 		if (publicDomain && !port) {
 			throw new AppError(
