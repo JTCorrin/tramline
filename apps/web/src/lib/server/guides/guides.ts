@@ -23,12 +23,17 @@ export interface GuideDefinition extends Pick<
 const isMail = (svc: ServiceState) =>
 	(svc.effective.networking.publicPorts ?? []).some((p) => p.port === 25);
 
-/** The address the internet reaches a guide's machine at, as far as Tramline knows. */
-const addressOf = ({ machine }: Facts) => {
+/** What to call the machine its ports open on, which needs its name when there are two. */
+const machineName = (facts: Facts) =>
+	facts.forwarded && facts.front ? `**${facts.front.name}**` : 'the machine';
+
+/** The address the internet reaches a guide's service at, as far as Tramline knows. */
+const addressOf = (facts: Facts) => {
+	const machine = facts.front;
 	// its provider's word for it, or else where other nodes reach it, which can be on a LAN
 	const known = [machine?.publicAddress, machine?.meshEndpoint?.replace(/:\d+$/, '')];
 	const address = known.find((ip) => ip && isIPv4(ip) && !isPrivateAddress(ip));
-	return address ? `\`${address}\`` : 'the machine’s public IPv4 address';
+	return address ? `\`${address}\`` : `${machineName(facts)}’s public IPv4 address`;
 };
 const mailName = (facts: Facts) => facts.domains[0]?.hostname ?? 'mail.example.com';
 
@@ -323,15 +328,17 @@ export const GUIDES: GuideDefinition[] = [
 			{
 				id: 'add',
 				title: 'Add the mail server',
-				body: 'Under **Run on**, choose a machine with a public IPv4 address that won’t change. A small VPS with 2 GB of memory is enough. Only an install admin can add it, because it opens ports to the internet.',
+				body: 'Under **Run on**, choose a machine with a public IPv4 address that won’t change. A small VPS with 2 GB of memory is enough. To keep your mail at home instead, run it there and choose the VPS under **Ports open on**. Only an install admin can add it, because it opens ports to the internet.',
 				done: (facts) => facts.target !== null,
 				action: { type: 'template', label: 'Open the template', template: 'mail' }
 			},
 			{
 				id: 'send',
 				title: 'Check the machine may send mail',
-				body: 'Most providers block outgoing port 25 on new accounts. Ask their support to open it, or set `RELAY_HOST`, `RELAY_USER` and `RELAY_PASSWORD` to send through a relay. If it’s blocked, the service’s log says so.',
-				done: ({ target }) => !!target?.effectiveVariables.RELAY_HOST,
+				body: (facts) =>
+					`Most providers block outgoing port 25 on new accounts. ${facts.forwarded ? `Your mail goes out from ${machineName(facts)}, so ask` : 'Ask'} their support to open it, or set \`RELAY_HOST\`, \`RELAY_USER\` and \`RELAY_PASSWORD\`${facts.forwarded ? ' on the `mail-out` service' : ''} to send through a relay. If it’s blocked, ${facts.forwarded ? 'that' : 'the'} service’s log says so.`,
+				// behind another machine it always has one: the service that sends from there
+				done: (facts) => !facts.forwarded && !!facts.target?.effectiveVariables.RELAY_HOST,
 				tickable: true,
 				action: { type: 'docs', label: 'Which providers block it', page: 'mail', anchor: 'sending' }
 			},
@@ -358,8 +365,9 @@ export const GUIDES: GuideDefinition[] = [
 			{
 				id: 'edge',
 				title: 'Let the certificate authority in',
-				body: 'Its certificate comes from Let’s Encrypt, which has to reach the machine on port 80. On **Nodes**, open the machine and turn on **Edge**. If it has a firewall of its own, let port 80 through there.',
-				done: (facts) => !!facts.machine?.edge,
+				body: (facts) =>
+					`Its certificate comes from Let’s Encrypt, which has to reach ${machineName(facts)} on port 80. On **Nodes**, open ${facts.forwarded ? 'it' : 'the machine'} and turn on **Edge**. If it has a firewall of its own, let port 80 through there.`,
+				done: (facts) => !!facts.front?.edge,
 				action: { type: 'page', label: 'Open Nodes', page: 'nodes' }
 			},
 			{
@@ -379,7 +387,7 @@ export const GUIDES: GuideDefinition[] = [
 				id: 'reverse',
 				title: 'Set the reverse DNS',
 				body: (facts) =>
-					`At the machine’s provider, set the reverse DNS (or PTR) of ${addressOf(facts)} to \`${mailName(facts)}\`. Many mail servers refuse mail without it. If you send through a relay, tick this.`
+					`At ${machineName(facts)}’s provider, set the reverse DNS (or PTR) of ${addressOf(facts)} to \`${mailName(facts)}\`. Many mail servers refuse mail without it. If you send through a relay, tick this.`
 			},
 			{
 				id: 'try',

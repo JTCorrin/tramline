@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SERVICE_CONFIG,
 	mergeConfig,
+	webPort,
 	type DesiredMesh,
 	type MeshForward,
 	type MeshLink,
@@ -218,17 +219,20 @@ export function meshExports(db: DbOrTx): MeshExport[] {
 			const alias = privateDomain(serviceName, environmentName);
 			// as on one node, public traffic only goes to a live deployment
 			const live = dep.status === 'active' || dep.status === 'crashed';
-			const hosts = live
-				? [
-						...(domain && config.networking.publicDomain ? [{ host: domain, custom: false }] : []),
-						...(hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []).map((d) => ({
-							host: d.hostname,
-							custom: true,
-							...(d.route === 'tunnel' ? { tunnel: true } : {}),
-							...(d.private ? { gate: d.id } : {})
-						}))
-					]
-				: [];
+			const hosts =
+				live && webPort(config)
+					? [
+							...(domain && config.networking.publicDomain
+								? [{ host: domain, custom: false }]
+								: []),
+							...(hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []).map((d) => ({
+								host: d.hostname,
+								custom: true,
+								...(d.route === 'tunnel' ? { tunnel: true } : {}),
+								...(d.private ? { gate: d.id } : {})
+							}))
+						]
+					: [];
 			return [
 				{
 					serviceId: dep.serviceId,

@@ -1,4 +1,4 @@
-import type { OpenedService } from '@tramline/contracts';
+import { webPort, type OpenedService } from '@tramline/contracts';
 import { and, eq, gt, lte } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 import { Resolver } from 'node:dns/promises';
@@ -58,7 +58,7 @@ export async function open(
 ): Promise<OpenedService> {
 	const { service: svc } = requireInstance(ctx, serviceId, environmentId);
 	const config = services.getConfig(ctx, serviceId, environmentId);
-	if (!(config.applied ?? config.effective).networking.port) {
+	if (!webPort(config.applied ?? config.effective)) {
 		throw new AppError(
 			'validation_failed',
 			`${svc.name} has no port to open. Set one under Settings → Networking, and deploy.`

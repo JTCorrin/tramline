@@ -58,6 +58,27 @@
 			onsave={(v) => stage({ port: toNumber(v) })}
 		/>
 	</Setting>
+	{#if config.networking.port && (config.networking.privatePort || config.networking.publicPorts?.length)}
+		<div class="flex items-center justify-between gap-4 rounded-lg border p-3">
+			<div>
+				<div class="flex items-center gap-2 text-sm font-medium">
+					Only for other services
+					{#if staged('privatePort')}
+						<span class="size-1.5 rounded-full bg-amber-400"></span>
+					{/if}
+				</div>
+				<p class="text-xs text-muted-foreground">
+					For a port that isn't a website: no domain leads to it, and its own domains are just for
+					its certificate.
+				</p>
+			</div>
+			<Switch
+				checked={!!config.networking.privatePort}
+				onCheckedChange={(checked) => stage({ privatePort: checked })}
+				aria-label="Only for other services"
+			/>
+		</div>
+	{/if}
 	<div class="flex items-center justify-between gap-4 rounded-lg border p-3">
 		<div>
 			<div class="flex items-center gap-2 text-sm font-medium">
@@ -66,10 +87,15 @@
 					<span class="size-1.5 rounded-full bg-amber-400"></span>
 				{/if}
 			</div>
-			<p class="text-xs text-muted-foreground">Generate a public HTTPS URL on deploy.</p>
+			<p class="text-xs text-muted-foreground">
+				{config.networking.privatePort
+					? 'Its port is only for other services.'
+					: 'Generate a public HTTPS URL on deploy.'}
+			</p>
 		</div>
 		<Switch
-			checked={config.networking.publicDomain}
+			checked={config.networking.publicDomain && !config.networking.privatePort}
+			disabled={config.networking.privatePort}
 			onCheckedChange={(checked) => stage({ publicDomain: checked })}
 			aria-label="Public domain"
 		/>

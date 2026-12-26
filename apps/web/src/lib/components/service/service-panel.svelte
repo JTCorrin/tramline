@@ -8,7 +8,12 @@
 	import type { Workspace } from '#lib/resources/workspace.svelte.js';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
 	import XIcon from '@lucide/svelte/icons/x';
-	import type { CanvasService, ServiceConfigPatch, ServiceConfigView } from '@tramline/contracts';
+	import {
+		webPort,
+		type CanvasService,
+		type ServiceConfigPatch,
+		type ServiceConfigView
+	} from '@tramline/contracts';
 	import { tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import BackupsPanel from './backups-panel.svelte';
@@ -83,7 +88,7 @@
 	}
 
 	// a private service with a port: Tramline's sign-in guards its own address
-	const openable = $derived(!service.url && !!view?.applied?.networking.port);
+	const openable = $derived(!service.url && !!view?.applied && !!webPort(view.applied));
 	let opening = $state(false);
 
 	async function openPrivate() {
@@ -274,7 +279,7 @@
 								serviceId={service.id}
 								environmentId={workspace.environmentId}
 								version={workspace.version}
-								hasPort={view?.effective.networking.port !== null}
+								hasPort={!!view && webPort(view.effective) !== null}
 								opensPorts={!!view?.effective.networking.publicPorts?.length}
 								certificate={view?.effective.networking.certificate ?? null}
 								oncertificate={(certificate) => stage({ networking: { certificate } })}

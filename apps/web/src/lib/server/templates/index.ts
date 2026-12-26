@@ -58,6 +58,7 @@ export function summary(
 ): TemplateSummary {
 	const config = (s: Template['services'][number]) => mergeConfig(DEFAULT_SERVICE_CONFIG, s.config);
 	const requests = template.services
+		.filter((s) => !s.front)
 		.map((s) => replicaRequest(config(s)))
 		.reduce((sum, r) => ({ memoryMb: sum.memoryMb + r.memoryMb, cpus: sum.cpus + r.cpus }), {
 			memoryMb: 0,
@@ -81,7 +82,8 @@ export function summary(
 			image: s.image,
 			publicDomain: !!config(s).networking.publicDomain,
 			volume: !!config(s).volume.mountPath,
-			publicPorts: (config(s).networking.publicPorts ?? []).map((p) => p.port)
+			publicPorts: (config(s).networking.publicPorts ?? []).map((p) => p.port),
+			front: s.front
 		})),
 		requests: {
 			memoryMb: requests.memoryMb,
@@ -171,6 +173,22 @@ function rewrite(text: string, names: Map<string, string>, answers: Record<strin
 		const name = names.get(namespace);
 		return name ? `\${{ ${name}.${key} }}` : whole;
 	});
+}
+
+/** The template as it's installed: what's only for ports that open on another machine is in it, or not. */
+function laidOut(template: Template, forwarded: boolean): Template {
+	if (!forwarded) return { ...template, services: template.services.filter((s) => !s.front) };
+	return {
+		...template,
+		services: template.services.map((s) => ({
+			...s,
+			config: {
+				...s.config,
+				networking: { ...s.config.networking, ...s.forwarded?.networking }
+			},
+			variables: { ...s.variables, ...s.forwarded?.variables }
+		}))
+	};
 }
 
 /** Each service's variables for one environment: generated values made, the rest as written. */
@@ -284,11 +302,13 @@ export function install(ctx: Ctx, projectId: string, input: InstallTemplate): In
 export function installTemplate(
 	ctx: Ctx,
 	projectId: string,
-	template: Template,
+	whole: Template,
 	input: InstallTemplate
 ): InstalledTemplate {
 	requireProject(ctx, projectId);
 	const parsed = InstallSchema.parse(input);
+	const front = parsed.portsNode === parsed.node ? null : parsed.portsNode;
+	const template = laidOut(whole, !!front);
 	// a template saved before templates refused them: only an install admin opens private networks
 	if (template.services.some((s) => s.config.networking?.privateNetworks?.length)) {
 		requireInstallAdmin(ctx, 'open private networks past containment');
@@ -299,18 +319,21 @@ export function installTemplate(
 		if (!parsed.node) {
 			throw new AppError(
 				'validation_failed',
-				`${template.name} opens ports to the internet: choose the machine they open on`
+				front
+					? `Choose the machine ${template.name} runs on`
+					: `${template.name} opens ports to the internet: choose the machine they open on`
 			);
 		}
+	} else if (front) {
+		throw new AppError('validation_failed', `${template.name} doesn't open ports to the internet`);
 	}
 	for (const id of [parsed.environment, parsed.deploy]) {
 		if (id && requireEnvironment(ctx, id).projectId !== projectId) throw notFound('Environment');
 	}
-	if (
-		parsed.node &&
-		!ctx.db.select({ id: node.id }).from(node).where(eq(node.id, parsed.node)).get()
-	) {
-		throw notFound('Node');
+	for (const id of [parsed.node, front]) {
+		if (id && !ctx.db.select({ id: node.id }).from(node).where(eq(node.id, id)).get()) {
+			throw notFound('Node');
+		}
 	}
 	const answers = answersFor(template, parsed.answers);
 	// variables get the domain exactly as the service does: a certificate is for that spelling
@@ -375,6 +398,7 @@ export function installTemplate(
 			}));
 			// start order names the services by what they're called on the canvas
 			const dependsOn = s.config.deploy?.dependsOn?.map((key) => names.get(key) ?? key);
+			const runsOn = s.front ? front : parsed.node;
 			const config = mergeConfig(DEFAULT_SERVICE_CONFIG, {
 				...s.config,
 				source: { type: 'image', image: s.image },
@@ -382,7 +406,7 @@ export function installTemplate(
 					...s.config.deploy,
 					...(files ? { files } : {}),
 					...(dependsOn ? { dependsOn } : {}),
-					...(parsed.node ? { node: parsed.node } : {})
+					...(runsOn ? { node: runsOn } : {})
 				}
 			});
 			const row = tx
@@ -401,7 +425,10 @@ export function installTemplate(
 			const host = s.domain ? answers[s.domain.question]! : null;
 			const elsewhere = mergeConfig(config, { networking: { publicPorts: [] } });
 			const here = mergeConfig(config, {
-				networking: { certificate: s.domain?.certificate ? host : null }
+				networking: {
+					certificate: s.domain?.certificate ? host : null,
+					publicPortsNode: config.networking.publicPorts?.length ? front : null
+				}
 			});
 			for (const env of environments) {
 				tx.insert(serviceInstance).values({ serviceId: row.id, environmentId: env.id }).run();

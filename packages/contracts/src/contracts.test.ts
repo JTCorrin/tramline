@@ -33,7 +33,8 @@ import {
 	mergeConfig,
 	parseReferences,
 	replaceReferences,
-	reservedPort
+	reservedPort,
+	webPort
 } from './index';
 
 describe('variable references', () => {
@@ -584,5 +585,52 @@ describe('public ports', () => {
 		expect(service({ privateNetworks: ['10.0.0.0/8'] }).error?.issues[0]?.message).toContain(
 			"can't open private networks"
 		);
+	});
+
+	it('lead a domain to the service’s port, unless that’s only for other services', () => {
+		const port = (networking: object) =>
+			webPort(mergeConfig(DEFAULT_SERVICE_CONFIG, { networking }));
+		expect(port({ port: 8080 })).toBe(8080);
+		expect(port({ port: 2526, privatePort: true })).toBeNull();
+		expect(port({})).toBeNull();
+	});
+
+	it('can come with a part of a template for when they open on another machine', () => {
+		const service = (key: string, rest: object = {}) => ({
+			key,
+			name: key,
+			image: `mail@sha256:${'a'.repeat(64)}`,
+			...rest
+		});
+		const issues = (...services: object[]) =>
+			Template.safeParse({
+				id: 'mail',
+				version: 1,
+				name: 'Mail',
+				tagline: 'Mail',
+				description: '',
+				icon: 'mail',
+				services
+			}).error?.issues.map((i) => i.message) ?? [];
+		const opens = { config: { networking: { publicPorts: [open(25)] } } };
+		const forwarded = { networking: { port: 2526, privatePort: true } };
+		const front = service('send', { front: true });
+
+		expect(issues(service('mail', { ...opens, forwarded }), front)).toEqual([]);
+		expect(issues(service('mail', { forwarded }))).toEqual([
+			'mail says what changes when its ports are forwarded, but opens none'
+		]);
+		// there's no machine in front without ports to pass on, and it opens none of its own
+		expect(issues(service('mail'), front)).toHaveLength(1);
+		expect(issues(service('mail', opens), { ...front, ...opens })).toHaveLength(1);
+		// that part can't reach further than the ports
+		expect(
+			issues(
+				service('mail', {
+					...opens,
+					forwarded: { networking: { privateNetworks: ['10.0.0.0/8'] } }
+				})
+			)
+		).toHaveLength(1);
 	});
 });

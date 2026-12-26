@@ -54,6 +54,9 @@
 	let nodes = $state<NodeSummary[]>([]);
 	const ANY = 'any';
 	let runOn = $state(ANY);
+	/** The machine its public ports open on: the one it runs on, unless chosen. */
+	const SAME = 'same';
+	let portsOn = $state(SAME);
 	let answers = $state<Record<string, string>>({});
 	let projectName = $state('');
 	let pending = $state<'add' | 'deploy' | null>(null);
@@ -120,12 +123,20 @@
 	/** Ports it opens to the internet, on the machine chosen for it. */
 	const ports = $derived(template?.services.flatMap((s) => s.publicPorts) ?? []);
 	const chosenNode = $derived(nodes.find((n) => n.id === runOn));
+	/** Another machine those open on, which passes connections on to the one it runs on. */
+	const front = $derived(
+		ports.length && chosenNode && portsOn !== runOn
+			? nodes.find((n) => n.id === portsOn)
+			: undefined
+	);
+	const services = $derived(template?.services.filter((s) => front || !s.front) ?? []);
 
 	// a fresh form for each template
 	$effect(() => {
 		if (!template) return;
 		answers = Object.fromEntries(template.questions.map((q) => [q.key, q.default ?? '']));
 		projectName = template.name;
+		portsOn = SAME;
 		done = null;
 	});
 
@@ -133,6 +144,8 @@
 		if (!open) done = null;
 	});
 
+	/** How many services it adds whichever machine its ports open on. */
+	const always = (t: TemplateSummary) => t.services.filter((s) => !s.front).length;
 	const memory = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 	const shortImage = (image: string) => image.split('@')[0]!;
 	const missing = $derived(
@@ -165,6 +178,7 @@
 				answers,
 				position,
 				node: runOn === ANY ? null : runOn,
+				portsNode: front?.id ?? null,
 				environment: target.environmentId,
 				deploy: deploy ? target.environmentId : null
 			});
@@ -305,13 +319,13 @@
 						</Select.Root>
 						<Field.Description data-testid="template-placement">
 							{#if chosenNode}
-								Every service runs on {chosenNode.name}{free(chosenNode) <
+								{front ? 'It' : 'Every service'} runs on {chosenNode.name}{free(chosenNode) <
 								template.requests.memoryMb
 									? `, which has ${memory(free(chosenNode))} free of the ${memory(template.requests.memoryMb)} they reserve: some will wait for room`
 									: ''}.
 							{:else if ports.length}
 								{nodes.length
-									? 'Its ports open on this machine’s address.'
+									? 'Its ports open on this machine’s address, unless you choose another below.'
 									: 'No machine is online for it to open its ports on.'}
 							{:else if !nodes.length}
 								No node is online, so its services will wait for one.
@@ -326,12 +340,38 @@
 							{/if}
 							The canvas shows where each one lands.
 						</Field.Description>
-						{#if ports.length}
+					</Field.Field>
+					{#if ports.length}
+						<Field.Field>
+							<Field.Label for="template-ports-node">Ports open on</Field.Label>
+							<Select.Root
+								type="single"
+								value={front?.id ?? SAME}
+								disabled={!chosenNode}
+								onValueChange={(v) => (portsOn = v)}
+							>
+								<Select.Trigger id="template-ports-node" class="w-full" aria-label="Ports open on"
+									>{front?.name ?? 'The same machine'}</Select.Trigger
+								>
+								<Select.Content>
+									<Select.Item value={SAME}>The same machine</Select.Item>
+									{#each nodes.filter((n) => n.id !== runOn) as n (n.id)}
+										<Select.Item value={n.id}>{n.name}</Select.Item>
+									{/each}
+								</Select.Content>
+							</Select.Root>
 							<Field.Description data-testid="template-ports">
 								Opens TCP ports {ports.join(', ')} to the internet, so only an install admin can add it.
+								{#if front}
+									People connect to {front.name}, which passes everything on to {chosenNode!
+										.name}.{#each services.filter((s) => s.front) as s (s.key)}
+										{` The ${s.name} service runs on ${front.name}.`}{/each}
+								{:else}
+									To run it at home, choose a public machine here, such as a small VPS.
+								{/if}
 							</Field.Description>
-						{/if}
-					</Field.Field>
+						</Field.Field>
+					{/if}
 					{#each template.questions as q (q.key)}
 						<Field.Field>
 							<Field.Label for="template-{q.key}">
@@ -353,10 +393,10 @@
 				</div>
 				<aside class="space-y-3 text-sm">
 					<div class="font-medium">
-						{template.services.length} service{template.services.length === 1 ? '' : 's'}
+						{services.length} service{services.length === 1 ? '' : 's'}
 					</div>
 					<ul class="space-y-1.5" data-testid="template-services">
-						{#each template.services as s (s.key)}
+						{#each services as s (s.key)}
 							<li class="rounded-md border px-2.5 py-1.5">
 								<div class="flex items-center gap-1.5">
 									<span class="font-medium">{s.name}</span>
@@ -452,7 +492,7 @@
 										class="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-muted-foreground"
 									>
 										<Badge variant="secondary"
-											>{t.services.length} service{t.services.length === 1 ? '' : 's'}</Badge
+											>{always(t)} service{always(t) === 1 ? '' : 's'}</Badge
 										>
 										<span>~{memory(t.requests.memoryMb)} memory</span>
 										{#if t.requests.diskGb}<span>· ~{t.requests.diskGb} GB disk</span>{/if}

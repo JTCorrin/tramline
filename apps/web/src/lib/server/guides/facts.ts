@@ -58,6 +58,18 @@ export class Facts {
 		return id ? (this.ctx.db.select().from(node).where(eq(node.id, id)).get() ?? null) : null;
 	}
 
+	/** The machine its public ports open on: another one, or its own. */
+	get front() {
+		const id = this.target?.effective.networking.publicPortsNode;
+		if (!id) return this.machine;
+		return this.ctx.db.select().from(node).where(eq(node.id, id)).get() ?? null;
+	}
+
+	/** Its ports open on another machine than the one it runs on. */
+	get forwarded() {
+		return this.front?.id !== this.machine?.id;
+	}
+
 	/** The certificate its service was given, or is waiting for. */
 	get certificate() {
 		return this.target
