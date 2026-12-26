@@ -87,6 +87,42 @@ test.describe('on a real machine', () => {
 		}
 	};
 
+	/** What a command says, or how it failed. */
+	const say = (...args: string[]) => {
+		try {
+			return `$ ${args.join(' ')}\n${sudo(...args)}`;
+		} catch (error) {
+			const { stderr, stdout } = error as { stderr?: string; stdout?: string };
+			return `$ ${args.join(' ')}\n${stdout ?? ''}${stderr ?? String(error)}`;
+		}
+	};
+
+	// how far a connection got: only the machine's own rules and counters can say
+	test.afterEach(async ({ page }, testInfo) => {
+		if (testInfo.status !== testInfo.expectedStatus && testInfo.status !== 'skipped') {
+			const report = [
+				say('ip', 'netns', 'exec', 'tl-client', 'curl', '-sv', '-m', '4', `http://${HOST}:5080/`),
+				say('curl', '-sv', '-m', '4', `http://${HOST}:5080/`),
+				say('docker', 'ps', '--format', '{{.Names}} {{.Ports}}'),
+				say('docker', 'version', '--format', '{{.Server.Version}}'),
+				say('ip', 'addr'),
+				say('ip', 'route'),
+				say('ip', '-n', 'tl-client', 'addr'),
+				say('iptables', '-t', 'raw', '-S', '-v'),
+				say('iptables', '-t', 'nat', '-S', '-v'),
+				say('iptables', '-S', '-v'),
+				say('nft', 'list', 'tables'),
+				say('sysctl', 'net.ipv4.ip_forward', 'net.ipv4.conf.tl-out.forwarding'),
+				say('sysctl', 'net.ipv4.conf.all.rp_filter', 'net.ipv4.conf.tl-out.rp_filter')
+			].join('\n\n');
+			await testInfo.attach('network', { body: report, contentType: 'text/plain' });
+			console.log(report);
+		}
+		// lets go of the ports, for a retry
+		const projectId = new URL(page.url()).pathname.split('/').at(-1)!;
+		await page.request.delete(`/api/v1/projects/${projectId}`);
+	});
+
 	test("the service sees who connects, and a limited port lets in only who's listed", async ({
 		page
 	}) => {
