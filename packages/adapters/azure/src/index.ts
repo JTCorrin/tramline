@@ -6,11 +6,22 @@ import {
 	type Offer,
 	type ProviderNode,
 	type Region,
-	sanitizeMachineName
+	sanitizeMachineName,
+	portSources
 } from '@tramline/adapter-sdk';
 import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
-import { AzureClient, AzureError, type ClientOptions } from './client';
+import { AzureClient, AzureError, find, type ClientOptions } from './client';
+import {
+	change,
+	NETWORK_API,
+	openPorts,
+	portsGroup,
+	portsGroupId,
+	removePorts,
+	securityGroupTurn,
+	type Place
+} from './firewall';
 import { AzurePrices, EGRESS_PER_GB, type PriceOptions } from './prices';
 
 /**
@@ -25,7 +36,9 @@ import { AzurePrices, EGRESS_PER_GB, type PriceOptions } from './prices';
  * tagged ones. Each region gets a network and a security group that opens
  * the mesh port (UDP 51820). An edge node's NIC joins the region's
  * application security group `tramline-edge-<region>`, which a rule in that
- * security group opens TCP 80 and 443 to. See docs/adapters/azure.md for the roles.
+ * security group opens TCP 80 and 443 to. A machine whose services have public
+ * ports gets an application security group and rules of its own (see
+ * firewall.ts). See docs/adapters/azure.md for the roles.
  *
  * A spot VM is evicted by deleting it. Its NIC and OS disk go with it
  * (`deleteOption: 'Delete'`, as for every VM), and its public address goes
@@ -38,7 +51,6 @@ export const MESH_PORT = 51820;
 export const EDGE_PORTS = ['80', '443'];
 export const DEFAULT_IMAGE = 'Canonical:ubuntu-24_04-lts:server:latest';
 const COMPUTE_API = 'api-version=2024-07-01';
-const NETWORK_API = 'api-version=2024-05-01';
 const RESOURCES_API = 'api-version=2021-04-01';
 const SUBSCRIPTION_API = 'api-version=2022-12-01';
 /** The network each region's nodes join; nodes reach each other over the mesh, not this. */
@@ -226,14 +238,12 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 	/** A resource ID, as Azure writes them in references. */
 	const id = (api: AzureClient, path: string) => `/subscriptions/${api.subscription}/${path}`;
 
-	async function find<T>(api: AzureClient, path: string): Promise<T | null> {
-		try {
-			return await api.get<T>(path);
-		} catch (error) {
-			if (error instanceof AzureError && error.status === 404) return null;
-			throw error;
-		}
-	}
+	/** Where a machine's public ports are opened. */
+	const place = (api: AzureClient, creds: AzureCredentials): Place => ({
+		api,
+		base: `${group(creds)}/providers/Microsoft.Network`,
+		pollMs: options.pollMs
+	});
 
 	async function addressOf(api: AzureClient, creds: AzureCredentials, name: string) {
 		const ip = await find<PublicIp>(api, `${paths(creds, name).ip}?${NETWORK_API}`);
@@ -262,25 +272,29 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 				priority: 1000
 			}
 		};
-		const existing = await find<{ properties: { securityRules?: { name: string }[] } }>(
-			api,
-			`${nsg}?${NETWORK_API}`
-		);
-		if (!existing) {
-			await api.run('PUT', `${nsg}?${NETWORK_API}`, {
-				location,
-				tags,
-				properties: { securityRules: creds.openMeshPort ? [rule] : [] }
-			});
-		} else if (
-			creds.openMeshPort &&
-			!existing.properties.securityRules?.some((r) => r.name === rule.name)
-		) {
-			// added on its own, so rules someone else added stay
-			await api.run('PUT', `${nsg}/securityRules/${rule.name}?${NETWORK_API}`, {
-				properties: rule.properties
-			});
-		}
+		// in turn: a PUT of the whole group replaces its rules, so one made since it was
+		// found missing, with other machines' rules in it, must not be written over
+		await securityGroupTurn(place(api, creds), location, async () => {
+			const existing = await find<{ properties: { securityRules?: { name: string }[] } }>(
+				api,
+				`${nsg}?${NETWORK_API}`
+			);
+			if (!existing) {
+				await api.run('PUT', `${nsg}?${NETWORK_API}`, {
+					location,
+					tags,
+					properties: { securityRules: creds.openMeshPort ? [rule] : [] }
+				});
+			} else if (
+				creds.openMeshPort &&
+				!existing.properties.securityRules?.some((r) => r.name === rule.name)
+			) {
+				// added on its own, so rules someone else added stay
+				await api.run('PUT', `${nsg}/securityRules/${rule.name}?${NETWORK_API}`, {
+					properties: rule.properties
+				});
+			}
+		});
 
 		const vnet = `${base}/virtualNetworks/tramline-${location}`;
 		const subnet = `${vnet}/subnets/nodes`;
@@ -330,21 +344,64 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 			);
 		}
 		if (!found.properties.securityRules?.some((r) => r.name === 'tramline-edge')) {
-			await api.run('PUT', `${nsg}/securityRules/tramline-edge?${NETWORK_API}`, {
-				properties: {
-					description: 'Tramline: edge nodes serve public domains',
-					protocol: 'Tcp',
-					sourceAddressPrefix: '*',
-					sourcePortRange: '*',
-					destinationApplicationSecurityGroups: [{ id: id(api, asg) }],
-					destinationPortRanges: EDGE_PORTS,
-					access: 'Allow',
-					direction: 'Inbound',
-					priority: 1010
-				}
-			});
+			const at = place(api, creds);
+			await securityGroupTurn(at, location, () =>
+				change(at, 'PUT', `${nsg}/securityRules/tramline-edge`, {
+					properties: {
+						description: 'Tramline: edge nodes serve public domains',
+						protocol: 'Tcp',
+						sourceAddressPrefix: '*',
+						sourcePortRange: '*',
+						destinationApplicationSecurityGroups: [{ id: id(api, asg) }],
+						destinationPortRanges: EDGE_PORTS,
+						access: 'Allow',
+						direction: 'Inbound',
+						priority: 1010
+					}
+				})
+			);
 		}
 		return id(api, asg);
+	}
+
+	/** Puts a NIC in an application security group, or takes it out; its other groups stay. */
+	async function setNicGroup(
+		api: AzureClient,
+		creds: AzureCredentials,
+		name: string,
+		groupId: string,
+		member: boolean
+	) {
+		const path = paths(creds, name).nic;
+		const nic = await find<Nic>(api, `${path}?${NETWORK_API}`);
+		if (!nic) {
+			if (member) throw new AdapterError(`There is no VM ${name}`);
+			return;
+		}
+		const same = (ref: IdRef) => ref.id.toLowerCase() === groupId.toLowerCase();
+		const configs = nic.properties.ipConfigurations ?? [];
+		const isIn = (c: (typeof configs)[number]) =>
+			(c.properties.applicationSecurityGroups ?? []).some(same);
+		if (configs.every((c) => isIn(c) === member)) return;
+		await change(place(api, creds), 'PUT', path, {
+			location: nic.location,
+			tags: nic.tags,
+			properties: {
+				...nic.properties,
+				ipConfigurations: configs.map((config) => {
+					const others = (config.properties.applicationSecurityGroups ?? []).filter(
+						(ref) => !same(ref)
+					);
+					return {
+						...config,
+						properties: {
+							...config.properties,
+							applicationSecurityGroups: member ? [...others, { id: groupId }] : others
+						}
+					};
+				})
+			}
+		});
 	}
 
 	/** Deletes what Tramline made for a VM, in the order Azure allows; skips anything untagged. */
@@ -364,6 +421,8 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 				if (!(error instanceof AzureError && error.status === 404)) throw error;
 			}
 		}
+		// last: nothing else is in the group once the NIC is gone
+		await removePorts(place(api, creds), name);
 	}
 
 	async function* pages<T>(api: AzureClient, path: string) {
@@ -385,6 +444,7 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 		gpus: false,
 		inventory: true,
 		edgePorts: true,
+		publicPorts: true,
 		restart: true
 	};
 
@@ -680,32 +740,35 @@ export function azureAdapter(options: ClientOptions & PriceOptions = {}) {
 						api,
 						`${group(creds)}/providers/Microsoft.Network/applicationSecurityGroups/tramline-edge-${vm.location}`
 					);
-			const same = (ref: IdRef) => ref.id.toLowerCase() === edgeGroup.toLowerCase();
-			const configs = nic.properties.ipConfigurations ?? [];
-			if (
-				configs.every((c) => (c.properties.applicationSecurityGroups ?? []).some(same) === open)
-			) {
+			await setNicGroup(api, creds, name, edgeGroup, open);
+		},
+
+		async setPorts(creds, nodeId, ports) {
+			const api = client(creds);
+			const name = assertNodeId(nodeId);
+			const wanted = portSources(ports);
+			const path = paths(creds, name);
+			const at = place(api, creds);
+			const vm = await find<Vm>(api, `${path.vm}?${COMPUTE_API}`);
+			const nic = vm && (await find<Nic>(api, `${path.nic}?${NETWORK_API}`));
+			if (!vm || !nic) {
+				// a machine that's gone has nothing open
+				if (wanted.length) throw new AdapterError(`There is no VM ${name}`);
+				await removePorts(at, name);
 				return;
 			}
-			await api.run('PUT', `${path.nic}?${NETWORK_API}`, {
-				location: nic.location,
-				tags: nic.tags,
-				properties: {
-					...nic.properties,
-					ipConfigurations: configs.map((config) => {
-						const others = (config.properties.applicationSecurityGroups ?? []).filter(
-							(ref) => !same(ref)
-						);
-						return {
-							...config,
-							properties: {
-								...config.properties,
-								applicationSecurityGroups: open ? [...others, { id: edgeGroup }] : others
-							}
-						};
-					})
-				}
-			});
+			if (!tagged(vm) || !tagged(nic)) {
+				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
+			}
+			// the NIC joins the group last when opening and leaves it first when closing, so
+			// rules a VM of the same name left behind never apply to this one
+			if (wanted.length) {
+				await openPorts(at, name, vm.location, wanted);
+				await setNicGroup(api, creds, name, portsGroupId(at, name), true);
+			} else if (await portsGroup(at, name)) {
+				await setNicGroup(api, creds, name, portsGroupId(at, name), false);
+				await removePorts(at, name);
+			}
 		}
 	});
 	return adapter;

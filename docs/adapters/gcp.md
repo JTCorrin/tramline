@@ -29,7 +29,7 @@ Click **Connect**, then **Test connection**. Then delete the downloaded file.
 
 **Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **Compute Engine → VM instances** with the label `tramline=node`.
 
-**6. Clean up.** Click **Remove** on the node. Tramline deletes the VM and its disk. The firewall rule `tramline-mesh-default` stays; it costs nothing.
+**6. Clean up.** Click **Remove** on the node. Tramline deletes the VM and its disk. The firewall rules `tramline-mesh-default` and `tramline-edge-default` stay; they cost nothing.
 
 **If it goes wrong**
 
@@ -47,8 +47,8 @@ Click **Connect**, then **Test connection**. Then delete the downloaded file.
 
 1. Under IAM & Admin → Service Accounts, create an account, e.g. `tramline`.
 2. Give it these roles on the project:
-   - **Compute Instance Admin (v1)** to create, read and delete VMs, and to tag edge nodes (`compute.instances.setTags`).
-   - **Compute Security Admin** to add the firewall rules for the mesh and for edge nodes. Without it, turn off "Open the mesh port" and allow UDP 51820 to VMs tagged `tramline` yourself, and allow TCP 80 and 443 to VMs tagged `tramline-edge` if you'll have edge nodes.
+   - **Compute Instance Admin (v1)** to create, read and delete VMs, and to tag edge nodes and nodes with public ports (`compute.instances.setTags`).
+   - **Compute Security Admin** to add the firewall rules for the mesh, for edge nodes and for services' public ports, and to change and delete the last (`compute.firewalls.list`, `create`, `update` and `delete`). Without it, Tramline can't open public ports; turn off "Open the mesh port" and allow UDP 51820 to VMs tagged `tramline` yourself, and allow TCP 80 and 443 to VMs tagged `tramline-edge` if you'll have edge nodes.
 3. Open the account → Keys → Add key → Create new key → JSON. The file downloads once.
 
 Paste the file's contents into Nodes → Compute accounts → Google Cloud, or load the file there. Tramline stores it encrypted and never shows it again, so delete the download afterwards.
@@ -83,7 +83,13 @@ VMs enroll over the internet, so Tramline needs an address they can reach. That 
 - **VMs** named after the node, with the label `tramline=node` and the network tag `tramline`. They have a public address and **no service account**, so a compromised node has no Google Cloud access.
 - **Placement:** you choose a region, and Tramline uses its first zone that has the size and room for it, trying the next one when a zone is out of capacity.
 - **Firewall:** one rule per network, `tramline-mesh-<network>`, allowing UDP 51820 to the `tramline` tag. Nodes offer their public address as their mesh endpoint, so nodes elsewhere reach them directly.
-- **Edge nodes:** turning on a node's Edge switch adds the network tag `tramline-edge` to its VM, and creates one rule per network the first time, `tramline-edge-<network>`, allowing TCP 80 and 443 from anywhere to that tag and nothing else. Turning it off removes the tag; the rule stays and matches nothing. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private. SSH stays closed.
+- **Edge nodes:** turning on a node's Edge switch adds the network tag `tramline-edge` to its VM, and creates one rule per network the first time, `tramline-edge-<network>`, allowing TCP 80 and 443 from anywhere to that tag and nothing else. Turning it off removes the tag; the rule stays and matches nothing. Caddy on the node only answers for hostnames with a public domain, and services only open ports on the node when you give them [public ports](../public-ports.md), so the rest of it stays private. SSH stays closed.
+- **Public ports:** when a service on a node has [public ports](../public-ports.md), its VM gets a network tag of its own, `tramline-ports-<hash>`, and firewall rules `tramline-ports-<hash>-<hash>` that open those ports to that tag only.
+  - There is one rule for each different list of addresses: ports open to anyone share one. Each rule's description names the VM.
+  - When ports change, new rules are made before old ones are deleted, so a port that stays keeps working. After a port closes, connections already open [may last until they end](https://docs.cloud.google.com/firewall/docs/firewalls); new ones are refused.
+  - When the last port closes, the tag comes off the VM and the rules are deleted. Removing the node deletes them too.
+  - Rules count towards the project's quota of VPC firewall rules, and a rule can list [up to 5,000 address ranges](https://docs.cloud.google.com/firewall/docs/quotas).
+- **Sending mail:** Google Cloud [blocks outgoing connections to port 25](https://docs.cloud.google.com/compute/docs/tutorials/sending-mail) on the internet in most projects. A mail server can receive mail, but has to send through a relay on port 587 or 465, which aren't blocked.
 - **Prices:** list prices in USD, from the Compute Engine part of the Cloud Billing catalog, read once a day for every region: each size's vCPUs at its family's core rate plus its memory at the family's RAM rate (a shared-core `e2-micro`, `e2-small` or `e2-medium` counts as 0.25, 0.5 or 1 vCPU). Committed-use, custom and sole-tenant rates aren't used, and a size whose rates aren't in the catalog shows no price rather than a guess. Spot prices come the same way from the "Spot Preemptible" rates, and a size without them shows no spot price. Egress is Premium Tier's first internet tier, $0.12 per GB.
 - **Spot nodes:** a spot node is a [Spot VM](https://cloud.google.com/compute/docs/instances/spot) (provisioning model `SPOT`), with the extra label `tramline-spot=true`. Google can take it back at any time, with up to 30 seconds to shut down. Tramline sets its termination action to `DELETE`, so a reclaimed VM is deleted with its disk rather than left stopped, and Tramline replaces the node. Spot VMs don't restart on their own or live-migrate during host maintenance. They need no extra role; they use the project's preemptible quota in a region that has one, and its standard quota otherwise.
 - **Safety:** Tramline only lists, deletes and tags VMs with its label, so a key with wider permissions still can't touch your other VMs.
@@ -95,6 +101,6 @@ TRAMLINE_GCP_KEY_FILE=key.json TRAMLINE_GCP_REGION=us-central1 \
   pnpm --filter @tramline/adapter-gcp test
 ```
 
-It creates an `e2-micro`, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewall rules stay, for the next run.
+It creates an `e2-micro`, checks that it's listed, opens and closes its edge ports and public ports, deletes it, and checks nothing is left behind. The shared firewall rules stay, for the next run.
 
 With the [bucket roles](#buckets-optional) in place, the same command also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes the bucket again.

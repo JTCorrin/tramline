@@ -35,6 +35,26 @@ const encode = (value: string) =>
 		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
 	);
 
+/** EC2's numbered list parameters: `Filter.1.Name`, `Filter.1.Value.1`, … */
+export function filters(values: Record<string, string[]>) {
+	const params: Record<string, string> = {};
+	Object.entries(values).forEach(([name, list], i) => {
+		params[`Filter.${i + 1}.Name`] = name;
+		list.forEach((value, j) => (params[`Filter.${i + 1}.Value.${j + 1}`] = value));
+	});
+	return params;
+}
+
+/** Tags to give what's made: `TagSpecification.1.Tag.1.Key`, … */
+export function tags(prefix: string, values: Record<string, string>) {
+	const params: Record<string, string> = {};
+	Object.entries(values).forEach(([key, value], i) => {
+		params[`${prefix}.Tag.${i + 1}.Key`] = key;
+		params[`${prefix}.Tag.${i + 1}.Value`] = value;
+	});
+	return params;
+}
+
 export class AwsClient {
 	readonly #fetch: typeof fetch;
 
@@ -262,6 +282,13 @@ function explain(code: string | null, message: string, region: string) {
 			return 'AWS is still verifying this account; it can create instances once that finishes (usually within minutes, sometimes hours).';
 		case 'VcpuLimitExceeded':
 			return `The account’s vCPU quota in ${region} doesn’t allow this: ${message} Request more under Service Quotas → EC2, or pick a smaller size.`;
+		case 'RulesPerSecurityGroupLimitExceeded':
+			return `The account’s quota of rules per security group in ${region} doesn’t allow this: ${message} Allow fewer addresses on the service’s public ports, or request more under Service Quotas → Amazon VPC.`;
+		case 'SecurityGroupsPerInterfaceLimitExceeded':
+		case 'SecurityGroupsPerInstanceLimitExceeded':
+			return `The instance has as many security groups as ${region} allows: ${message} Take one off it, or request more under Service Quotas → Amazon VPC.`;
+		case 'SecurityGroupLimitExceeded':
+			return `The account’s quota of security groups in ${region} doesn’t allow this: ${message} Delete some, or request more under Service Quotas → Amazon VPC.`;
 		case 'MaxSpotInstanceCountExceeded':
 			return `The account’s spot vCPU quota in ${region} doesn’t allow this: ${message} It’s separate from the on-demand one; request more under Service Quotas → EC2 (“All Standard … Spot Instance Requests”), or use on-demand.`;
 		default:

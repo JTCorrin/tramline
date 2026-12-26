@@ -8,7 +8,8 @@ import {
 	type Offer,
 	type ProviderNode,
 	type Region,
-	sanitizeMachineName
+	sanitizeMachineName,
+	portSources
 } from '@tramline/adapter-sdk';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -21,6 +22,7 @@ import {
 	type Operation,
 	type ServiceAccountKey
 } from './client';
+import { forgetRules, portsTag, setRules } from './firewall';
 import { loadRates, PREMIUM_EGRESS_PER_GB, priceOf, type RateTable } from './prices';
 import { gcpStorage } from './storage';
 
@@ -30,7 +32,8 @@ import { gcpStorage } from './storage';
  * no service account of their own, and the `tramline` label and network
  * tag; the adapter only ever deletes VMs with the label. A firewall rule
  * opens the mesh port (UDP 51820) to VMs with the tag. An edge node also gets
- * the `tramline-edge` tag, which another rule opens TCP 80 and 443 to. A spot
+ * the `tramline-edge` tag, which another rule opens TCP 80 and 443 to, and a VM
+ * whose services have public ports a tag and rules of its own (see firewall.ts). A spot
  * node is a Spot VM, which Google deletes rather than stops when it takes it back.
  *
  * A region is offered as a whole; the VM goes in its first zone that has
@@ -87,7 +90,7 @@ const credentials = z.object({
 		.meta({
 			title: 'Service account key (JSON)',
 			description:
-				'From IAM & Admin → Service Accounts → Keys → Add key → JSON. The account needs Compute Instance Admin (v1), and Compute Security Admin to open the mesh port and edge nodes’ TCP 80 and 443.',
+				'From IAM & Admin → Service Accounts → Keys → Add key → JSON. The account needs Compute Instance Admin (v1), and Compute Security Admin to open the mesh port, edge nodes’ TCP 80 and 443, and services’ public ports.',
 			secret: true,
 			multiline: true,
 			placeholder: '{ "type": "service_account", … }'
@@ -329,6 +332,35 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		return vm;
 	}
 
+	/**
+	 * Adds a network tag to a VM, or takes it off. Tags are replaced as a whole;
+	 * Google refuses that when they changed since they were read, so they're read again.
+	 * https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/setTags
+	 */
+	async function setTag(api: GcpClient, id: string, tag: string, on: boolean) {
+		const { zone, name } = splitId(id);
+		for (let attempt = 1; ; attempt++) {
+			const vm = await find(api, id);
+			if (!vm) {
+				if (on) throw new AdapterError(`There is no VM ${id}`);
+				return;
+			}
+			const items = vm.tags?.items ?? [];
+			if (items.includes(tag) === on) return;
+			try {
+				await api.wait(
+					await api.call('POST', `zones/${zone}/instances/${name}/setTags`, {
+						items: on ? [...items, tag] : items.filter((t) => t !== tag),
+						fingerprint: vm.tags?.fingerprint
+					})
+				);
+				return;
+			} catch (error) {
+				if (!(error instanceof GoogleError && error.status === 412) || attempt === 3) throw error;
+			}
+		}
+	}
+
 	/** A firewall rule, created the first time; there is one of each per network. */
 	async function ensureRule(
 		api: GcpClient,
@@ -439,6 +471,7 @@ export function gcpAdapter(options: GcpOptions = {}) {
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			diskResize: true,
 			restart: true,
 			// a stopped VM gives up an ephemeral external IP, and gets a new one as it starts
@@ -643,17 +676,19 @@ export function gcpAdapter(options: GcpOptions = {}) {
 		async destroyNode(creds, id) {
 			const api = client(creds);
 			const vm = await find(api, id);
-			if (!vm) return;
-			if (!vm.labels?.[LABEL]) {
+			if (vm && !vm.labels?.[LABEL]) {
 				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
 			}
-			const { zone, name } = splitId(id);
-			try {
-				await api.wait(await api.call('DELETE', `zones/${zone}/instances/${name}`));
-			} catch (error) {
-				if (error instanceof GoogleError && error.status === 404) return;
-				throw error;
+			if (vm) {
+				const { zone, name } = splitId(id);
+				try {
+					await api.wait(await api.call('DELETE', `zones/${zone}/instances/${name}`));
+				} catch (error) {
+					if (!(error instanceof GoogleError && error.status === 404)) throw error;
+				}
 			}
+			// also for a VM Google took back, or whose rules an earlier call couldn't delete
+			await forgetRules(api, id, !!vm?.tags?.items?.includes(portsTag(id)));
 		},
 
 		async setEdge(creds, id, open) {
@@ -679,6 +714,27 @@ export function gcpAdapter(options: GcpOptions = {}) {
 					fingerprint: vm.tags?.fingerprint
 				})
 			);
+		},
+
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const wanted = portSources(ports);
+			const vm = await find(api, id);
+			if (!vm) {
+				// a machine that's gone has nothing open
+				if (wanted.length) throw new AdapterError(`There is no VM ${id}`);
+				await forgetRules(api, id, false);
+				return;
+			}
+			if (!vm.labels?.[LABEL]) {
+				throw new AdapterError(`${vm.name} wasn't created by Tramline, so it was left alone`);
+			}
+			const network = last(vm.networkInterfaces?.[0]?.network ?? creds.network);
+			// the tag comes last when opening and goes first when closing, so rules a VM
+			// of the same name left behind never apply to this one
+			if (!wanted.length) await setTag(api, id, portsTag(id), false);
+			await setRules(api, { id, network }, wanted);
+			if (wanted.length) await setTag(api, id, portsTag(id), true);
 		},
 
 		async resizeDisk(creds, id, sizeGb) {

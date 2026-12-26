@@ -29,7 +29,7 @@ Click **Connect**, then **Test connection**.
 
 **Create machine** takes up to a minute while the cloud creates it. The node then shows _Waiting to enroll_ for a few minutes while it boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In the console it appears under **EC2 → Instances** with the tag `tramline=node`.
 
-**6. Clean up.** Click **Remove** on the node. Tramline terminates the instance, which deletes its disk. The security group `tramline-mesh` stays; it costs nothing.
+**6. Clean up.** Click **Remove** on the node. Tramline terminates the instance, which deletes its disk. The security groups `tramline-mesh` and `tramline-edge` stay; they cost nothing.
 
 **If it goes wrong**
 
@@ -65,6 +65,7 @@ Click **Connect**, then **Test connection**.
    				"ec2:DescribeVpcs",
    				"ec2:DescribeSubnets",
    				"ec2:DescribeSecurityGroups",
+   				"ec2:DescribeSecurityGroupRules",
    				"ec2:DescribeSpotPriceHistory"
    			],
    			"Resource": "*"
@@ -117,6 +118,13 @@ Click **Connect**, then **Test connection**.
    			"Resource": "*"
    		},
    		{
+   			"Sid": "PublicPorts",
+   			"Effect": "Allow",
+   			"Action": ["ec2:RevokeSecurityGroupIngress", "ec2:DeleteSecurityGroup"],
+   			"Resource": "arn:aws:ec2:*:*:security-group/*",
+   			"Condition": { "StringEquals": { "aws:ResourceTag/tramline": "ports" } }
+   		},
+   		{
    			"Sid": "EdgeOnlyTagged",
    			"Effect": "Allow",
    			"Action": "ec2:ModifyInstanceAttribute",
@@ -139,7 +147,7 @@ Click **Connect**, then **Test connection**.
    }
    ```
 
-   The conditions mean the key can only start instances tagged `tramline=node`, and only terminate those, so it can't touch your other instances even if it leaks. `Ports` creates the security groups below and their rules; leave it out and turn off "Open the mesh port" if you manage the security groups yourself. `RestartOnlyTagged` lets **Restart** on the Nodes page reboot (or start) instances tagged `tramline=node`, and **Change size** stop and start them, and no others; leave it out and restart or resize them in the EC2 console instead. Changing the type itself is `ec2:ModifyInstanceAttribute`, in `EdgeOnlyTagged`. `EdgeOnlyTagged` and `EdgeGroups` let the Edge switch change the security groups of instances tagged `tramline=node`, and no others; leave them out if no node of this account will be an edge node. `Prices` reads AWS's public price list, and nothing in your account; without it everything still works, but sizes show their price as unknown. Likewise `ec2:DescribeSpotPriceHistory` only reads current spot prices; without it sizes show no spot price. Spot instances need nothing more: the same `RunInstances` statements cover them, since Tramline doesn't tag the spot request itself.
+   The conditions mean the key can only start instances tagged `tramline=node`, and only terminate those, so it can't touch your other instances even if it leaks. `Ports` creates the security groups below and their rules; leave it out and turn off "Open the mesh port" if you manage the security groups yourself. `RestartOnlyTagged` lets **Restart** on the Nodes page reboot (or start) instances tagged `tramline=node`, and **Change size** stop and start them, and no others; leave it out and restart or resize them in the EC2 console instead. Changing the type itself is `ec2:ModifyInstanceAttribute`, in `EdgeOnlyTagged`. `EdgeOnlyTagged` and `EdgeGroups` let the Edge switch change the security groups of instances tagged `tramline=node`, and no others; leave them out if no node of this account will be an edge node or run a service with public ports. `PublicPorts` lets Tramline remove rules from, and delete, the security groups it makes for services' public ports (tagged `tramline=ports`), and no others. It comes with `ec2:DescribeSecurityGroupRules` under `Read`. If your policy is from before Tramline opened public ports, add both. `Prices` reads AWS's public price list, and nothing in your account; without it everything still works, but sizes show their price as unknown. Likewise `ec2:DescribeSpotPriceHistory` only reads current spot prices; without it sizes show no spot price. Spot instances need nothing more: the same `RunInstances` statements cover them, since Tramline doesn't tag the spot request itself.
 
 2. Under IAM → Users, create a user, e.g. `tramline`, with no console access, and attach the policy.
 3. Open the user → Security credentials → Create access key → "Application running outside AWS". Copy both the access key ID and the secret; the secret is shown once.
@@ -252,7 +260,13 @@ Instances enroll over the internet, so Tramline needs an address they can reach.
 - **Spot instances:** a spot node is a one-time spot request with no maximum price, so it pays the current spot price, never more than on-demand. Tramline tries the zone with the lowest spot price first. When AWS needs the capacity back it gives two minutes' notice and terminates the instance (it isn't stopped), deleting its disk; the node then counts as gone and Tramline replaces it.
 - **Placement:** you choose a region, and Tramline uses its first availability zone with room, trying the next when one is out of capacity.
 - **Security group:** `tramline-mesh` in each region's default VPC, allowing UDP 51820 from anywhere and nothing else inbound. Nodes offer their public address as their mesh endpoint, so nodes elsewhere reach them directly.
-- **Edge nodes:** turning on a node's Edge switch adds its instance to the security group `tramline-edge` (created in the default VPC the first time), which allows TCP 80 and 443 from anywhere (IPv4 and IPv6) and nothing else. Turning it off removes the instance from the group again; the instance's other groups, `tramline-mesh` included, stay. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private. SSH stays closed.
+- **Edge nodes:** turning on a node's Edge switch adds its instance to the security group `tramline-edge` (created in the default VPC the first time), which allows TCP 80 and 443 from anywhere (IPv4 and IPv6) and nothing else. Turning it off removes the instance from the group again; the instance's other groups, `tramline-mesh` included, stay. Caddy on the node only answers for hostnames with a public domain, and services only open ports on the node when you give them [public ports](../public-ports.md), so the rest of it stays private. SSH stays closed.
+- **Public ports:** when a service on a node has [public ports](../public-ports.md), its instance gets a security group of its own, `tramline-ports-<instance ID>`, tagged `tramline=ports`.
+  - It allows each port over TCP from the addresses you chose, and nothing else. Rules you add to it yourself are removed; use a group of your own for those.
+  - When ports change, new rules are added before old ones are removed, so a port that stays keeps working. After a port closes, connections already open from addresses you listed [may last until they end](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html); new ones are refused.
+  - When the last port closes, the instance leaves the group and the group is deleted. Removing the node does the same. If AWS won't delete the group as the node is removed, Tramline tries again the next time it changes ports or removes a node in that region; until then the group belongs to no instance, so it opens nothing.
+  - AWS allows [60 rules a group and 5 groups an instance](https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html) unless you ask for more. Each address on each port is one rule. Tramline uses at most three of the groups.
+- **Sending mail:** AWS [blocks outgoing connections to port 25](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-resource-limits.html#port-25-throttle) on the internet by default. A mail server can receive mail, but not deliver it to other servers, until AWS lifts this for your account: [ask for it](https://repost.aws/knowledge-center/ec2-port-25-throttle), or send through a relay on port 587 or 465.
 - **Safety:** Tramline only lists, terminates and changes the security groups of instances with its tag.
 
 ## Conformance against a real account
@@ -262,6 +276,6 @@ TRAMLINE_AWS_KEY_ID=AKIA… TRAMLINE_AWS_SECRET=… TRAMLINE_AWS_REGION=us-east-
   pnpm --filter @tramline/adapter-aws test
 ```
 
-It starts a `t3.micro`, checks that it's listed, opens and closes its edge ports, terminates it, and checks nothing is left behind. The security groups stay, for the next run.
+It starts a `t3.micro`, checks that it's listed, opens and closes its edge ports and public ports, terminates it, and checks nothing is left behind. The shared security groups stay, for the next run.
 
 With the [bucket statements and boundary](#buckets-optional) in place, the same command also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes the bucket again.

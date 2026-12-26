@@ -17,7 +17,7 @@ Only an install admin can, because it opens a port on one of your machines to th
 - **Tramline created the machine:** it opens the ports in the provider's firewall too, a few seconds after you deploy, and closes them once no service uses them. If the provider refuses, the service's public ports setting says why, and Tramline keeps trying. Lambda and Proxmox are the exceptions: open the ports yourself.
 - **You added the machine yourself**, or it's behind a router: let the ports through there. Tramline only opens them on the machine.
 
-Many providers also block **outgoing** connections to port 25 on new accounts, which stops a mail server from sending. Ask their support to lift it.
+Many providers also block **outgoing** connections to port 25, which stops a mail server from delivering mail. Some lift it if you ask their support. With the others, send through a mail relay instead. Your provider's page under **Machines** in these docs says which.
 
 ## How it works
 
