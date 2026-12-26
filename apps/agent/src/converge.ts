@@ -12,7 +12,7 @@ import {
 	TLS_DIR,
 	withTls
 } from './converge/sidecars';
-import { LABELS, type ContainerRuntime, type ManagedContainer } from './runtime';
+import { LABELS, type ContainerRuntime, type ManagedContainer, type RunSpec } from './runtime';
 import { toRunSpec } from './spec';
 import type { Certificate } from './tls';
 
@@ -244,6 +244,7 @@ export class Converger {
 						[LABELS.role]: 'volume'
 					});
 				}
+				await this.#releaseVolumes(spec, stale);
 				log(`starting ${name}`);
 				await this.runtime.run(withTls(spec, tls.get(name)!, this.options.certificates));
 				this.errors.delete(name);
@@ -322,6 +323,22 @@ export class Converger {
 				if (!deleted.has(volume.name) || volume.labels[LABELS.node] !== nodeId) continue;
 				if (await this.runtime.removeVolume(volume.name)) log(`removed volume ${volume.name}`);
 			}
+		}
+	}
+
+	/**
+	 * Stops containers on their way out that still have one of this one's
+	 * volumes, without draining them. Two databases on one data directory
+	 * corrupt it, and neither can see the other's lock from its own container.
+	 * If one can't be stopped this throws, so the new one doesn't start.
+	 */
+	async #releaseVolumes(spec: RunSpec, stale: ManagedContainer[]) {
+		const wanted = new Set((spec.volumes ?? []).map((v) => v.name));
+		for (const old of stale.filter((c) => c.volumes?.some((v) => wanted.has(v)))) {
+			(this.options.log ?? quiet)(`stopping ${old.name}, which has ${spec.name}'s volume`);
+			await this.#stop(old);
+			this.#leaving.delete(old.name);
+			stale.splice(stale.indexOf(old), 1);
 		}
 	}
 

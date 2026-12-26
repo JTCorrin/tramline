@@ -80,7 +80,10 @@ export class DockerRuntime implements ContainerRuntime {
 						restartCount: info.RestartCount,
 						startedAt: running ? info.State.StartedAt : null,
 						imageDigest: await this.#digest(info.Image),
-						imageId: info.Image
+						imageId: info.Image,
+						volumes: (info.Mounts ?? []).flatMap((m) =>
+							m.Type === 'volume' && m.Name ? [m.Name] : []
+						)
 					};
 				} catch (error) {
 					if (statusCode(error) === 404) return null; // removed since we listed it

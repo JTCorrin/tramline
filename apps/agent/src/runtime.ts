@@ -117,6 +117,8 @@ export interface ManagedContainer {
 	imageDigest?: string | null;
 	/** The ID of the image it runs (`sha256:…`). */
 	imageId?: string;
+	/** The named volumes it mounts. */
+	volumes?: string[];
 }
 
 export interface RunSpec {

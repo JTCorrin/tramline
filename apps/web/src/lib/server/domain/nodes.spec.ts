@@ -25,7 +25,8 @@ const hello = (memoryMb = 8192): AgentHello => ({
 	arch: 'arm64',
 	cpus: 4,
 	memoryMb,
-	docker: { version: '27.0.0' }
+	docker: { version: '27.0.0' },
+	features: ['volume-handover']
 });
 
 /** An install with its local node online, and a project; the seeded user signed up first. */

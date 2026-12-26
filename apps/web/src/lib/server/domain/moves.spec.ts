@@ -34,6 +34,7 @@ const hello = (n: number, endpoint: string | null, memoryMb = 8192): AgentHello 
 	cpus: 4,
 	memoryMb,
 	docker: { version: '27.0.0' },
+	features: ['volume-handover'],
 	mesh: { publicKey: KEY(n), endpoint }
 });
 
