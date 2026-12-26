@@ -1,6 +1,7 @@
 import {
 	DEFAULT_SERVICE_CONFIG,
 	ExportTemplate as ExportSchema,
+	Hostname,
 	InstallTemplate as InstallSchema,
 	mergeConfig,
 	parseReferences,
@@ -22,6 +23,7 @@ import { requireEnvironment, requireProject } from '../domain/access';
 import { requireInstallAdmin } from '../domain/admins';
 import * as changes from '../domain/changes';
 import type { Ctx } from '../domain/context';
+import { addUnchecked } from '../domain/domains';
 import { sealsChanged } from '../nodes/seals';
 import { diffConfig, saveStaged, scopeOf } from '../domain/staging';
 import { publish } from '../events';
@@ -30,13 +32,14 @@ import { replicaRequest } from '../nodes/placement';
 import { convex } from './convex';
 import { issueConvexAdminKey } from './convex-key';
 import { forgejo } from './forgejo';
+import { mail } from './mail';
 import { n8n } from './n8n';
 import { supabase } from './supabase';
 import * as own from './organization';
 import { uptimeKuma } from './uptime-kuma';
 
 /** Tramline's gallery, in the order it's shown. Each one is checked when Tramline starts. */
-export const TEMPLATES: Template[] = [supabase, convex, n8n, forgejo, uptimeKuma].map(
+export const TEMPLATES: Template[] = [supabase, convex, n8n, forgejo, mail, uptimeKuma].map(
 	(t: TemplateInput) => TemplateSchema.parse(t)
 );
 
@@ -77,7 +80,8 @@ export function summary(
 			icon: s.database ?? s.icon ?? null,
 			image: s.image,
 			publicDomain: !!config(s).networking.publicDomain,
-			volume: !!config(s).volume.mountPath
+			volume: !!config(s).volume.mountPath,
+			publicPorts: (config(s).networking.publicPorts ?? []).map((p) => p.port)
 		})),
 		requests: {
 			memoryMb: requests.memoryMb,
@@ -258,6 +262,14 @@ function answersFor(template: Template, given: Record<string, string>) {
 	return answers;
 }
 
+/** The domain given as an answer, as a hostname. */
+function domainAnswer(template: Template, question: string, answers: Record<string, string>) {
+	const host = Hostname.safeParse(answers[question]);
+	if (host.success) return host.data;
+	const label = template.questions.find((q) => q.key === question)?.label ?? question;
+	throw new AppError('validation_failed', `${label}: ${host.error.issues[0]!.message}`);
+}
+
 /**
  * Adds a template's services to a project, staged in every environment like
  * any new service: each environment gets its own generated secrets, sealed.
@@ -281,9 +293,18 @@ export function installTemplate(
 	if (template.services.some((s) => s.config.networking?.privateNetworks?.length)) {
 		requireInstallAdmin(ctx, 'open private networks past containment');
 	}
-	if (parsed.deploy) {
-		const env = requireEnvironment(ctx, parsed.deploy);
-		if (env.projectId !== projectId) throw notFound('Environment');
+	const opensPorts = template.services.some((s) => s.config.networking?.publicPorts?.length);
+	if (opensPorts) {
+		requireInstallAdmin(ctx, 'open ports to the internet');
+		if (!parsed.node) {
+			throw new AppError(
+				'validation_failed',
+				`${template.name} opens ports to the internet: choose the machine they open on`
+			);
+		}
+	}
+	for (const id of [parsed.environment, parsed.deploy]) {
+		if (id && requireEnvironment(ctx, id).projectId !== projectId) throw notFound('Environment');
 	}
 	if (
 		parsed.node &&
@@ -318,7 +339,10 @@ export function installTemplate(
 			.select({ id: environment.id, name: environment.name })
 			.from(environment)
 			.where(eq(environment.projectId, projectId))
+			.orderBy(environment.createdAt, environment.id)
 			.all();
+		// two environments can't open the same ports on a machine, or have the same domain
+		const main = parsed.environment ?? parsed.deploy ?? environments[0]?.id;
 		const perEnvironment = new Map(
 			environments.map((env) => [env.id, variablesFor(template, names, answers, now)])
 		);
@@ -370,12 +394,20 @@ export function installTemplate(
 				})
 				.returning()
 				.get();
+			const host = s.domain ? domainAnswer(template, s.domain.question, answers) : null;
+			const elsewhere = mergeConfig(config, { networking: { publicPorts: [] } });
+			const here = mergeConfig(config, {
+				networking: { certificate: s.domain?.certificate ? host : null }
+			});
 			for (const env of environments) {
 				tx.insert(serviceInstance).values({ serviceId: row.id, environmentId: env.id }).run();
+				if (host && env.id === main) {
+					addUnchecked(ctx, tx, { serviceId: row.id, environmentId: env.id, hostname: host });
+				}
 				const values = perEnvironment.get(env.id)!.get(s.key)!;
 				saveStaged(tx, env.id, row.id, {
 					create: true,
-					config: diffConfig(DEFAULT_SERVICE_CONFIG, config),
+					config: diffConfig(DEFAULT_SERVICE_CONFIG, env.id === main ? here : elsewhere),
 					variables: {
 						set: Object.fromEntries(
 							Object.entries(values).map(([key, value]) => [key, ctx.secrets.encrypt(value)])

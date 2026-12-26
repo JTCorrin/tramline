@@ -27,6 +27,8 @@ export type GuideSummary = z.infer<typeof GuideSummary>;
 /** What a step's button opens. A guide never changes anything by itself. */
 export const GuideAction = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('add'), label: z.string(), kind: z.enum(['repo', 'postgres']) }),
+	/** A template of the gallery's, ready to fill in. */
+	z.object({ type: z.literal('template'), label: z.string(), template: z.string() }),
 	/** The guide's service, on one of its tabs. */
 	z.object({
 		type: z.literal('service'),

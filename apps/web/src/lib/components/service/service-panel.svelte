@@ -261,6 +261,9 @@
 								environmentId={workspace.environmentId}
 								version={workspace.version}
 								hasPort={view?.effective.networking.port !== null}
+								opensPorts={!!view?.effective.networking.publicPorts?.length}
+								certificate={view?.effective.networking.certificate ?? null}
+								oncertificate={(certificate) => stage({ networking: { certificate } })}
 							/>
 						{/snippet}
 					</ServiceSettings>

@@ -18,6 +18,16 @@ export interface GuideDefinition extends Pick<
 	finish: Text<Facts>;
 }
 
+const isMail = (svc: ServiceState) =>
+	(svc.effective.networking.publicPorts ?? []).some((p) => p.port === 25);
+
+/** The address people reach a guide's machine at, as far as Tramline knows. */
+const addressOf = (facts: Facts) => {
+	const address = /^(\d+(?:\.\d+){3}):\d+$/.exec(facts.machine?.meshEndpoint ?? '')?.[1];
+	return address ? `\`${address}\`` : 'the machine’s public IPv4 address';
+};
+const mailName = (facts: Facts) => facts.domains[0]?.hostname ?? 'mail.example.com';
+
 const isApp = (svc: ServiceState) => ['repo', 'image', 'empty'].includes(svc.service.kind);
 
 /** The variable each kind of database offers its address in. */
@@ -282,5 +292,106 @@ export const GUIDES: GuideDefinition[] = [
 			const domain = facts.domains.find((d) => d.status === 'verified');
 			return `It’s live at \`https://${domain?.hostname ?? 'your domain'}\`. The certificate can take a minute the first time.`;
 		}
+	},
+	{
+		id: 'mail-server',
+		title: 'Run a mail server',
+		summary: 'Email for your own domain, from an empty canvas to a message sent.',
+		topic: 'Deploy',
+		keywords: [
+			'email',
+			'smtp',
+			'imap',
+			'postfix',
+			'dovecot',
+			'webmail',
+			'roundcube',
+			'mailcow',
+			'dkim',
+			'spf',
+			'dmarc',
+			'mx'
+		],
+		docs: 'mail',
+		about: isMail,
+		suggest: (facts) => facts.state.services.some(isMail),
+		steps: [
+			{
+				id: 'add',
+				title: 'Add the mail server',
+				body: 'Under **Run on**, choose a machine with a public IPv4 address that won’t change. A small VPS with 2 GB of memory is enough. Only an install admin can add it, because it opens ports to the internet.',
+				done: (facts) => facts.target !== null,
+				action: { type: 'template', label: 'Open the template', template: 'mail' }
+			},
+			{
+				id: 'send',
+				title: 'Check the machine may send mail',
+				body: 'Most providers block outgoing port 25 on new accounts. Ask their support to open it, or set `RELAY_HOST`, `RELAY_USER` and `RELAY_PASSWORD` to send through a relay. If it’s blocked, the service’s log says so.',
+				done: ({ target }) => !!target?.effectiveVariables.RELAY_HOST,
+				tickable: true,
+				action: { type: 'docs', label: 'Which providers block it', page: 'mail', anchor: 'sending' }
+			},
+			{
+				id: 'point',
+				title: 'Point its name at the machine',
+				body: (facts) =>
+					`Where you manage your domain’s DNS, add an \`A\` record for \`${mailName(facts)}\` with ${addressOf(facts)}. Don’t add an \`AAAA\` record, and at Cloudflare choose **DNS only**.`,
+				done: (facts) => !!facts.certificate?.status.expiresAt,
+				tickable: true
+			},
+			{
+				id: 'prove',
+				title: 'Prove the name is yours',
+				body: 'Add the `TXT` record shown under **Custom domains** too, then click **Check now**.',
+				done: (facts) => facts.domains.some((domain) => domain.status === 'verified'),
+				action: {
+					type: 'service',
+					label: 'Show the record',
+					tab: 'settings',
+					section: 'networking'
+				}
+			},
+			{
+				id: 'edge',
+				title: 'Let the certificate authority in',
+				body: 'Its certificate comes from Let’s Encrypt, which has to reach the machine on port 80. On **Nodes**, open the machine and turn on **Edge**. If it has a firewall of its own, let port 80 through there.',
+				done: (facts) => !!facts.machine?.edge,
+				action: { type: 'page', label: 'Open Nodes', page: 'nodes' }
+			},
+			{
+				id: 'deploy',
+				title: 'Deploy it',
+				body: 'Click **Deploy** on the bar at the top of the canvas. The mail server waits for its certificate, which takes a minute once the steps above are done. Its log says what it’s waiting for.',
+				done: (facts) => facts.running(facts.target) && !!facts.certificate?.status.expiresAt,
+				action: { type: 'service', label: 'Watch the log', tab: 'deployments' }
+			},
+			{
+				id: 'records',
+				title: 'Add the mail records',
+				body: 'The service’s log lists them, under `DNS records`: `MX` brings mail here, and the three `TXT` records stop yours from being taken for spam.',
+				action: { type: 'service', label: 'Show the log', tab: 'deployments' }
+			},
+			{
+				id: 'reverse',
+				title: 'Set the reverse DNS',
+				body: (facts) =>
+					`At the machine’s provider, set the reverse DNS (or PTR) of ${addressOf(facts)} to \`${mailName(facts)}\`. Many mail servers refuse mail without it. If you send through a relay, tick this.`
+			},
+			{
+				id: 'try',
+				title: 'Send a message',
+				body: 'Open the webmail service’s address, and sign in with your email address and the password shown when you added the template. Write to an address you have somewhere else, then reply from there.'
+			},
+			{
+				id: 'backup',
+				title: 'Back it up',
+				body: 'Everyone’s mail is on this one machine. Click **Back up now**, and set a schedule.',
+				done: (facts) => facts.backedUp,
+				optional: true,
+				action: { type: 'service', label: 'Open backups', tab: 'backups' }
+			}
+		],
+		finish: (facts) =>
+			`Your mail server is running. In a mail app, use \`${mailName(facts)}\` for both servers: IMAP on port 993 and SMTP on port 465, both with SSL/TLS.`
 	}
 ];

@@ -38,7 +38,8 @@ export const DOCS_NAV = [
 		title: 'Templates',
 		pages: [
 			{ slug: 'templates', title: 'Templates' },
-			{ slug: 'supabase', title: 'Supabase' }
+			{ slug: 'supabase', title: 'Supabase' },
+			{ slug: 'mail', title: 'Mail server' }
 		]
 	},
 	{

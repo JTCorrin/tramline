@@ -66,6 +66,13 @@ export function save(ctx: Ctx, input: TemplateInput, galleryIds: Set<string>): T
 		);
 	}
 	const parsed = result.data;
+	const open = parsed.services.find((s) => s.config.networking?.publicPorts?.length);
+	if (open) {
+		throw new AppError(
+			'validation_failed',
+			`${open.name}: a saved template can't open public ports; an admin opens them after installing`
+		);
+	}
 	if (galleryIds.has(parsed.id)) {
 		throw new AppError(
 			'conflict',
@@ -304,6 +311,8 @@ export function exportEnvironment(
 				);
 			}
 			delete config.networking.publicPorts;
+			// it goes with a domain, which stays with this service
+			delete config.networking.certificate;
 			if (config.networking.tcpAllowlist?.length) {
 				notes.push(
 					`${s.service.name}'s TCP proxy allowlist was left out; add addresses after installing.`

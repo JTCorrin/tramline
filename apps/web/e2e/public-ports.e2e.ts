@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { connect } from 'node:tls';
 import {
 	ALL_NODES_ONLINE,
 	becomeInstallAdmin,
@@ -121,6 +122,86 @@ test.describe('on a real machine', () => {
 		// lets go of the ports, for a retry
 		const projectId = new URL(page.url()).pathname.split('/').at(-1)!;
 		await page.request.delete(`/api/v1/projects/${projectId}`);
+	});
+
+	test("a service that does its own TLS is given its domain's certificate", async ({ page }) => {
+		await becomeInstallAdmin(page);
+		await page.goto('/');
+		await createProject(page, 'Certificate');
+		await expect(page.getByTestId('node-status')).toHaveText(ALL_NODES_ONLINE, {
+			timeout: 30_000
+		});
+		const nodes = (await (await page.request.get('/api/v1/nodes')).json()) as {
+			id: string;
+			name: string;
+		}[];
+		const local = nodes.find((n) => n.name === 'local')!.id;
+		const projectId = new URL(page.url()).pathname.split('/').at(-1)!;
+		const environmentId = await currentEnvironment(page);
+		const created = await page.request.post('/api/v1/services', {
+			data: { projectId, kind: 'image', source: { type: 'image', image: 'nginx:1.27' } }
+		});
+		const { id } = (await created.json()) as { id: string };
+		const dir = '/etc/tramline/certificate';
+		const staged = await page.request.patch(
+			`/api/v1/services/${id}/config?environmentId=${environmentId}`,
+			{
+				data: {
+					build: { scan: 'off' },
+					deploy: {
+						node: local,
+						startCommand: `until [ -s ${dir}/tls.key ]; do sleep 1; done; exec nginx -g 'daemon off;'`,
+						files: [
+							{
+								path: '/etc/nginx/conf.d/default.conf',
+								content: `server { listen 5443 ssl; ssl_certificate ${dir}/tls.crt; ssl_certificate_key ${dir}/tls.key; return 200; }`
+							}
+						]
+					},
+					networking: { publicPorts: [{ port: 5443, target: 5443, allow: ['0.0.0.0/0'] }] }
+				}
+			}
+		);
+		expect(staged.ok(), await staged.text()).toBe(true);
+
+		// a .localhost name needs no proof, and its certificate comes from the ingress's own authority
+		await serviceNode(page, 'nginx').click();
+		await page.getByRole('tab', { name: 'Settings' }).click();
+		const domains = page.getByTestId('custom-domains');
+		await domains.getByLabel('Custom domain').fill('mail-cert.localhost');
+		await domains.getByRole('button', { name: 'Add', exact: true }).click();
+		await domains.getByLabel('Give the service its certificate').click();
+		await expect(domains.getByLabel('Give the service its certificate')).toBeChecked();
+		const deployed = await page.request.post(`/api/v1/environments/${environmentId}/deploy`, {
+			data: {}
+		});
+		expect(deployed.ok(), await deployed.text()).toBe(true);
+
+		/** The names on the certificate it serves, once that's one from the ingress's authority. */
+		const names = async () => {
+			let ca: string;
+			try {
+				const root = '/data/caddy/pki/authorities/local/root.crt';
+				ca = sudo('docker', 'exec', `tramline-ingress-${local}`, 'cat', root);
+			} catch {
+				return '';
+			}
+			return new Promise<string>((resolve) => {
+				const socket = connect(
+					{ host: '127.0.0.1', port: 5443, servername: 'mail-cert.localhost', ca },
+					() => {
+						resolve(socket.getPeerCertificate().subjectaltname ?? '');
+						socket.destroy();
+					}
+				);
+				socket.on('error', () => resolve(''));
+				socket.setTimeout(4_000, () => socket.destroy(new Error('timeout')));
+			});
+		};
+		await expect.poll(names, { timeout: 300_000 }).toBe('DNS:mail-cert.localhost');
+		await expect(domains.getByTestId('domain-certificate')).toContainText('It has a certificate', {
+			timeout: 30_000
+		});
 	});
 
 	test("the service sees who connects, and a limited port lets in only who's listed", async ({

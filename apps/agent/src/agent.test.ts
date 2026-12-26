@@ -1,4 +1,5 @@
 import type { AgentHello, AgentReport, DesiredState, LogLine } from '@tramline/contracts';
+import { selfSignedCertificate } from './tls';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,6 +102,29 @@ describe('Agent', () => {
 		expect(logs).toContain('cleaning up images failed: Docker went away');
 		// the report went out regardless
 		expect(calls.reports.at(-1)!.containers).toHaveLength(1);
+	});
+
+	it('hands out certificates, and says until when each lasts', async () => {
+		const runtime = new FakeRuntime();
+		const desired = desiredState();
+		desired.certificates = [{ host: 'mail.example.com', containers: ['tl-dep_1-0'] }];
+		const { client, calls } = fakeClient([desired]);
+		const agent = agentWith(runtime, client);
+		await agent.hello();
+		expect(calls.hellos[0]!.features).toContain('certificates');
+		await agent.sync();
+		await agent.tick();
+		expect(calls.reports.at(-1)!.certificates).toEqual([
+			{ host: 'mail.example.com', expiresAt: null }
+		]);
+		const { cert, key } = selfSignedCertificate(['mail.example.com']);
+		runtime.execOutput.set('mail.example.com', cert + key);
+		// the ingress isn't asked again for a few seconds
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+		await agent.tick();
+		vi.restoreAllMocks();
+		expect(calls.reports.at(-1)!.certificates![0]!.expiresAt).not.toBeNull();
+		expect(runtime.archives.has('tl-dep_1-0:/')).toBe(true);
 	});
 
 	it('reports Docker outages and says hello again when Docker comes back', async () => {

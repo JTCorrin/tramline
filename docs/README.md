@@ -17,7 +17,7 @@
 - [Service settings](service-settings.md): replicas, health checks, memory, volumes and schedules
 - [Databases](databases.md)
 - [Backups](backups.md)
-- [Templates](templates.md): whole stacks in one go, and [Supabase](supabase.md) in detail
+- [Templates](templates.md): whole stacks in one go, and [Supabase](supabase.md) and a [mail server](mail.md) in detail
 - [Builds](builds.md): pre-deploy commands, memory, the image registry and build machines
 - [Networking and domains](networking.md)
 - [Buckets](buckets.md)

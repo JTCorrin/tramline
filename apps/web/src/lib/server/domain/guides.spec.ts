@@ -1,4 +1,7 @@
 import { and, eq } from 'drizzle-orm';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	backup,
@@ -7,9 +10,12 @@ import {
 	deployment,
 	drill,
 	githubInstallation,
+	node,
 	volume
 } from '../db/schema';
 import { newId } from '../ids';
+import { ensureLocalNode } from '../nodes/registry';
+import * as templates from '../templates';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as canvas from './canvas';
 import * as changes from './changes';
@@ -335,5 +341,44 @@ describe('what each guide checks', () => {
 		ctx.db.update(customDomain).set({ status: 'verified' }).run();
 		expect(done()).toHaveLength(4);
 		expect(canvas.get(ctx, env.id).guides[0]!.finish).toContain('https://app.example.com');
+	});
+});
+
+describe('the mail server guide', () => {
+	it('follows the template from added to running', () => {
+		const { ctx, project, env, add, done } = setup();
+		grantInstallAdmin(ctx);
+		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.net' };
+		const { node: local } = ensureLocalNode(
+			ctx.db,
+			mkdtempSync(path.join(tmpdir(), 'tramline-guide-'))
+		);
+		const step = (id: string) => canvas.get(ctx, env.id).guides[0]!.steps.find((s) => s.id === id)!;
+		expect(suggested(ctx, env.id)).not.toContain('mail-server');
+		add('mail-server');
+		expect(done()).toEqual([]);
+
+		ctx.db.update(node).set({ meshEndpoint: '203.0.113.9:51820' }).run();
+		templates.install(ctx, project.id, {
+			template: 'mail',
+			node: local.id,
+			answers: { MAIL_HOSTNAME: 'mail.example.com', FIRST_MAILBOX: 'ann@example.com' }
+		});
+		expect(suggested(ctx, env.id)).toContain('mail-server');
+		// the machine Tramline runs on is an edge node already
+		expect(done()).toEqual(['add', 'edge']);
+		expect(step('point').body).toContain('`mail.example.com` with `203.0.113.9`');
+
+		ctx.db.update(customDomain).set({ status: 'verified' }).run();
+		expect(done()).toContain('prove');
+
+		deployAll(ctx, env.id);
+		ctx.db.update(deployment).set({ nodeId: local.id }).run();
+		expect(done()).not.toContain('deploy');
+		ctx.db
+			.update(node)
+			.set({ certificates: [{ host: 'mail.example.com', expiresAt: '2027-03-01T00:00:00.000Z' }] })
+			.run();
+		expect(done()).toEqual(['add', 'point', 'prove', 'edge', 'deploy']);
 	});
 });

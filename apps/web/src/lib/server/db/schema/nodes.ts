@@ -120,6 +120,10 @@ export const node = sqliteTable('node', {
 	 * through, on a machine an adapter created. Null until there's one.
 	 */
 	machinePorts: text('machine_ports', { mode: 'json' }).$type<MachinePorts>(),
+	/** The certificates its agent last said it has, or waits for, to give to services. */
+	certificates: text('certificates', { mode: 'json' }).$type<
+		{ host: string; expiresAt: string | null }[]
+	>(),
 	...timestamps
 });
 

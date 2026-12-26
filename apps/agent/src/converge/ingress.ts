@@ -23,7 +23,14 @@ export class IngressController {
 	 */
 	publishRoutes(nodeId: string, desired: DesiredState) {
 		const name = ingressName(nodeId);
-		const config = JSON.stringify(caddyConfig(desired.ingress), null, 2);
+		const config = JSON.stringify(
+			caddyConfig(
+				desired.ingress,
+				(desired.certificates ?? []).map((c) => c.host)
+			),
+			null,
+			2
+		);
 		this.#routes = this.#routes.then(async () => {
 			if (!this.#up || config === this.#applied) return;
 			const log = this.log();

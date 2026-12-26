@@ -14,6 +14,7 @@ Some pages here have a **Put on my canvas** button, which does the same.
 | Add a database and connect it     | Give an app its database's address without copying it     |
 | Set up backups and test a restore | Back up on a schedule, and prove a backup can be restored |
 | Use your own domain               | Serve an app at your own name over HTTPS                  |
+| Run a mail server                 | Get email working at your own domain                      |
 
 ### On the Nodes canvas
 

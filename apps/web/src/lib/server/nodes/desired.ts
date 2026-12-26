@@ -55,7 +55,7 @@ import {
 } from './names';
 import { backupJobs, backupNetworks } from '../domain/backups';
 import { movingAway, staleCopies, transferJobs, transferRoutes } from '../domain/moves';
-import { verifiedHostnames } from '../domain/domains';
+import { certificateHost, verifiedHostnames } from '../domain/domains';
 import { openGates } from '../domain/open';
 import { desiredTunnel, TUNNEL_INGRESS_PORT, tunnelIngressNode } from '../domain/public-access';
 import { preDeployRuns, preparing } from './predeploy';
@@ -184,6 +184,7 @@ export function buildDesiredState(
 	// served through the Cloudflare tunnel, by the node that runs its connector
 	const tunnelRoutes: IngressRoute[] = [];
 	const servesTunnel = tunnelIngressNode(db) === nodeId;
+	const certificates = new Map<string, string[]>();
 	const networks = new Set<string>();
 
 	for (const { deployment: dep, domain, icon, kind, organizationId } of rows) {
@@ -356,6 +357,10 @@ export function buildDesiredState(
 				...argsFor(config),
 				...(bucket ? { bucket } : {})
 			});
+			const host = certificateHost(config, hostnames.get(`${dep.serviceId}:${dep.environmentId}`));
+			if (host) {
+				certificates.set(host, [...(certificates.get(host) ?? []), containerName(dep.id, replica)]);
+			}
 		}
 
 		// public traffic only ever goes to the live deployment, which is what makes swaps zero-downtime
@@ -465,6 +470,10 @@ export function buildDesiredState(
 		controlPlaneUpdate: pendingUpdate(db, nodeId),
 		// only on spot machines, so other nodes' desired states don't change
 		...(spotNotice ? { spotNotice } : {}),
+		// likewise
+		...(certificates.size
+			? { certificates: [...certificates].map(([host, names]) => ({ host, containers: names })) }
+			: {}),
 		ingress: {
 			httpPort: settings.ingressPort,
 			tls: usesTls(settings),

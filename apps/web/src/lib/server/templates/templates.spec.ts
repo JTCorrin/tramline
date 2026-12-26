@@ -101,7 +101,7 @@ const vars = (ctx: ReturnType<typeof setup>['ctx'], environmentId: string, servi
 describe('the gallery', () => {
 	it('has templates that parse, with their images pinned by digest', () => {
 		expect(templates.TEMPLATES.map((t) => t.id)).toEqual(
-			expect.arrayContaining(['supabase', 'convex', 'n8n', 'forgejo', 'uptime-kuma'])
+			expect.arrayContaining(['supabase', 'convex', 'n8n', 'forgejo', 'mail', 'uptime-kuma'])
 		);
 		for (const t of templates.TEMPLATES) {
 			for (const s of t.services) expect(s.image).toMatch(/@sha256:[0-9a-f]{64}$/);

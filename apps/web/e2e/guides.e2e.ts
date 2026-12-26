@@ -166,3 +166,23 @@ test('machines’ guides are found by searching, on Nodes and in a project', asy
 	await lambda.getByRole('button', { name: 'Remove guide' }).click();
 	await expect(lambda).toBeHidden();
 });
+
+test('the mail server guide opens its template, which says what it opens and wants a machine', async ({
+	page
+}) => {
+	await signUp(page);
+	await createProject(page, 'Mail');
+	await page.goto('/docs/mail');
+	await page.getByTestId('docs-guide').getByRole('button', { name: 'Put on my canvas' }).click();
+	await page.getByRole('menuitem', { name: 'Mail' }).click();
+	await expect(guide(page)).toContainText('Run a mail server');
+	await guide(page).getByRole('button', { name: 'Open the template' }).click();
+
+	const dialog = page.getByTestId('template-dialog');
+	await expect(dialog.getByTestId('template-ports')).toContainText('25, 465, 587, 993');
+	await dialog.getByLabel('Mail server’s name').fill('mail.example.com');
+	await dialog.getByLabel('First email address').fill('ann@example.com');
+	await expect(dialog.getByLabel('Run on')).toContainText('Choose a machine');
+	await expect(dialog.getByRole('button', { name: 'Add to canvas' })).toBeDisabled();
+	if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/mail-template.png` });
+});

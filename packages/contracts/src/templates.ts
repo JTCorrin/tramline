@@ -90,11 +90,13 @@ export const TemplateService = z.object({
 			message: "A template can't open private networks; an admin opens them after installing",
 			path: ['networking', 'privateNetworks']
 		})
-		.refine((config) => !config.networking?.publicPorts?.length, {
-			message: "A template can't open public ports; an admin opens them after installing",
-			path: ['networking', 'publicPorts']
-		})
 		.default({}),
+	/**
+	 * The question whose answer is a domain of the user's: it's added to the
+	 * service, to be proven with DNS as any custom domain is. With
+	 * `certificate`, the service is given its certificate too.
+	 */
+	domain: z.object({ question: z.string(), certificate: z.boolean().default(false) }).optional(),
 	variables: z.record(VariableKey, z.union([z.string().max(4096), GeneratedValue])).default({}),
 	/** Where it sits on the canvas, relative to the template's first service. */
 	position: z.object({ x: z.number(), y: z.number() }).default({ x: 0, y: 0 })
@@ -129,6 +131,13 @@ export const Template = z
 	.superRefine((template, ctx) => {
 		const keys = new Set(template.services.map((s) => s.key));
 		for (const s of template.services) {
+			const { domain } = s;
+			if (domain && !template.questions.some((q) => q.key === domain.question && q.required)) {
+				ctx.addIssue({
+					code: 'custom',
+					message: `${s.key}'s domain is the answer to ${domain.question}, which isn't a required question`
+				});
+			}
 			for (const key of s.config.deploy?.dependsOn ?? []) {
 				if (!keys.has(key) || key === s.key) {
 					ctx.addIssue({
@@ -162,7 +171,9 @@ export const TemplateSummary = z.object({
 			icon: z.string().nullable(),
 			image: z.string(),
 			publicDomain: z.boolean(),
-			volume: z.boolean()
+			volume: z.boolean(),
+			/** TCP ports it opens to the internet, on the machine chosen for it. */
+			publicPorts: z.array(z.number())
 		})
 	),
 	/** What its services reserve together, so it's clear what it needs from a node. */
@@ -214,6 +225,11 @@ export const InstallTemplate = z
 		position: z.object({ x: z.number(), y: z.number() }).optional(),
 		/** Run all its services on this node (its id); null lets Tramline choose one with room for each. */
 		node: EntityId.nullable().default(null),
+		/**
+		 * The environment that gets what only one can have, public ports and
+		 * domains: the one it's deployed in, unless this says, or else the first.
+		 */
+		environment: EntityId.nullable().default(null),
 		/** Deploy it in this environment straight away, instead of leaving it staged. */
 		deploy: EntityId.nullable().default(null)
 	})

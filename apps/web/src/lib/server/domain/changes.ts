@@ -158,6 +158,15 @@ export function deploy(ctx: Ctx, environmentId: string): Deployment[] {
 			pending
 		);
 		if (problem) throw new AppError('conflict', `${svc.service.name}: ${problem}`);
+		if (networking.certificate) {
+			const { cronSchedule, readOnlyRootFilesystem } = svc.effective.deploy;
+			const why = cronSchedule
+				? "a service that runs on a schedule can't be given a certificate"
+				: readOnlyRootFilesystem
+					? "a certificate can't be written to a read-only filesystem: turn that off, or the certificate"
+					: null;
+			if (why) throw new AppError('conflict', `${svc.service.name}: ${why}`);
+		}
 		const { publicDomain, port } = svc.effective.networking;
 		if (publicDomain && !port) {
 			throw new AppError(

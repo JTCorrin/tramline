@@ -110,10 +110,11 @@ export function create(
 			const original = source
 				? effectiveConfig(appliedConfig(tx, svc.id, source.id), getStaged(tx, source.id, svc.id))
 				: DEFAULT_SERVICE_CONFIG;
-			// a public port belongs to one service on its machine, and an install admin opens it
+			// a public port belongs to one service on its machine, and an install admin opens it;
+			// a domain, and so its certificate, belongs to one service in one environment
 			const copied = {
 				...original,
-				networking: { ...original.networking, publicPorts: [] }
+				networking: { ...original.networking, publicPorts: [], certificate: null }
 			};
 			const config = preview ? preview.adjust(copied) : copied;
 			// a self-hosted bucket's Garage gets a secret of its own, and starts empty

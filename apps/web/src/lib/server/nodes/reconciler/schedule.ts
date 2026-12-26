@@ -204,6 +204,18 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		candidates = capable;
 	}
 
+	// a certificate: an older agent would leave it waiting for one for ever
+	if (dep.config.networking.certificate && candidates.length) {
+		const capable = candidates.filter((n) => n.info?.features?.includes('certificates'));
+		if (!capable.length) {
+			const names = candidates.map((n) => n.name).join(', ');
+			return {
+				message: `Waiting for a node whose agent can give this service its certificate: update the agent on ${names}`
+			};
+		}
+		candidates = capable;
+	}
+
 	// public ports: an older agent would run it with none of them open, and a limit on who
 	// may connect needs the node's firewall. It's pinned, so there's one node to look at
 	const ports = publicPorts(dep.config);

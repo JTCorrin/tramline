@@ -570,7 +570,7 @@ describe('public ports', () => {
 		expect(isLimited({ allow: ['203.0.113.7', '0.0.0.0/0'] })).toBe(false);
 	});
 
-	it("can't come with a template", () => {
+	it('can come with a template, unlike private networks', () => {
 		const service = (networking: object) =>
 			TemplateService.safeParse({
 				key: 'mail',
@@ -579,8 +579,10 @@ describe('public ports', () => {
 				config: { networking }
 			});
 		expect(service({ port: 80 }).success).toBe(true);
-		expect(service({ publicPorts: [open(25)] }).error?.issues[0]?.message).toContain(
-			"can't open public ports"
+		// only Tramline's own: saving one that does is refused by the control plane
+		expect(service({ publicPorts: [open(25)] }).success).toBe(true);
+		expect(service({ privateNetworks: ['10.0.0.0/8'] }).error?.issues[0]?.message).toContain(
+			"can't open private networks"
 		);
 	});
 });

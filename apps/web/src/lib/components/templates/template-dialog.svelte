@@ -117,6 +117,8 @@
 	const roomy = $derived(
 		template ? nodes.filter((n) => free(n) >= template.requests.memoryMb) : []
 	);
+	/** Ports it opens to the internet, on the machine chosen for it. */
+	const ports = $derived(template?.services.flatMap((s) => s.publicPorts) ?? []);
 	const chosenNode = $derived(nodes.find((n) => n.id === runOn));
 
 	// a fresh form for each template
@@ -135,6 +137,9 @@
 	const shortImage = (image: string) => image.split('@')[0]!;
 	const missing = $derived(
 		template?.questions.filter((q) => q.required && !answers[q.key]?.trim()) ?? []
+	);
+	const incomplete = $derived(
+		missing.length > 0 || (!project && !projectName.trim()) || (ports.length > 0 && !chosenNode)
 	);
 	const secretEnvironments = $derived(
 		new Set((done?.secrets ?? []).map((s) => s.environment)).size
@@ -160,6 +165,7 @@
 				answers,
 				position,
 				node: runOn === ANY ? null : runOn,
+				environment: target.environmentId,
 				deploy: deploy ? target.environmentId : null
 			});
 			done = result;
@@ -286,10 +292,12 @@
 							<Select.Trigger id="template-node" class="w-full" aria-label="Run on"
 								>{chosenNode
 									? `${chosenNode.name} · ${memory(free(chosenNode))} free`
-									: 'Any node with room'}</Select.Trigger
+									: ports.length
+										? 'Choose a machine'
+										: 'Any node with room'}</Select.Trigger
 							>
 							<Select.Content>
-								<Select.Item value={ANY}>Any node with room</Select.Item>
+								{#if !ports.length}<Select.Item value={ANY}>Any node with room</Select.Item>{/if}
 								{#each nodes as n (n.id)}
 									<Select.Item value={n.id}>{n.name} · {memory(free(n))} free</Select.Item>
 								{/each}
@@ -301,6 +309,10 @@
 								template.requests.memoryMb
 									? `, which has ${memory(free(chosenNode))} free of the ${memory(template.requests.memoryMb)} they reserve: some will wait for room`
 									: ''}.
+							{:else if ports.length}
+								{nodes.length
+									? 'Its ports open on this machine’s address.'
+									: 'No machine is online for it to open its ports on.'}
 							{:else if !nodes.length}
 								No node is online, so its services will wait for one.
 							{:else if roomy.length}
@@ -314,6 +326,11 @@
 							{/if}
 							The canvas shows where each one lands.
 						</Field.Description>
+						{#if ports.length}
+							<Field.Description data-testid="template-ports">
+								Opens TCP ports {ports.join(', ')} to the internet, so only an install admin can add it.
+							</Field.Description>
+						{/if}
 					</Field.Field>
 					{#each template.questions as q (q.key)}
 						<Field.Field>
@@ -386,17 +403,13 @@
 								: 's'} staged in {project.environmentName}.
 						</span>
 					{/if}
-					<Button
-						type="submit"
-						variant="outline"
-						disabled={pending !== null || missing.length > 0 || (!project && !projectName.trim())}
-					>
+					<Button type="submit" variant="outline" disabled={pending !== null || incomplete}>
 						{#if pending === 'add'}<Loader2Icon class="animate-spin" />{/if}
 						Add to canvas
 					</Button>
 					<Button
 						type="button"
-						disabled={pending !== null || missing.length > 0 || (!project && !projectName.trim())}
+						disabled={pending !== null || incomplete}
 						onclick={() => install(true)}
 					>
 						{#if pending === 'deploy'}<Loader2Icon class="animate-spin" />{/if}
