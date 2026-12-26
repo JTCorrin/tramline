@@ -41,7 +41,9 @@ export const AGENT_FEATURES = [
 	'control-plane-update',
 	'buckets',
 	'registry',
-	'bucket-relay'
+	'bucket-relay',
+	// stops a container that's on its way out before starting another on its volume
+	'volume-handover'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 

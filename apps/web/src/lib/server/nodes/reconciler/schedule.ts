@@ -203,6 +203,24 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 		candidates = capable;
 	}
 
+	// replacing a service that has a volume: an agent from before it handed volumes over would
+	// start the new container while the old one is still writing to the same data
+	if (home) {
+		const n = candidates.find((c) => !c.info?.features?.includes('volume-handover'));
+		const replaces = placed.some(
+			(d) =>
+				d.id !== dep.id &&
+				d.serviceId === dep.serviceId &&
+				d.environmentId === dep.environmentId &&
+				nodesOf(d).includes(home)
+		);
+		if (n && replaces) {
+			return {
+				message: `Waiting for ${n.name}'s agent, which could damage this service's data by starting the new version before the old one stops: update it`
+			};
+		}
+	}
+
 	// a self-hosted bucket: its agent loads keys into Garage, which an older one can't
 	if (candidates.length && isBucket(db, dep.serviceId)) {
 		const capable = candidates.filter((n) => n.info?.features?.includes('buckets'));
