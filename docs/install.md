@@ -30,7 +30,7 @@ docker compose pull && docker compose up -d
 
 Replace `<this machine>` with the address you'll open it at, such as `192.168.1.20`.
 
-**Keep a copy of `.env` somewhere safe.** `TRAMLINE_SECRET_KEY` encrypts every secret Tramline stores. Without it, neither the database nor a backup of it can be read. Never run the `printf` line again on an install that has data: it makes a new key.
+**Keep a copy of `.env` somewhere safe.** `TRAMLINE_SECRET_KEY` encrypts every secret Tramline stores. Without it, neither the database nor a backup of it can be read. [Set up recovery](recovery.md#prepare-now) before you rely on this install. Never run the `printf` line again on an install that has data: it makes a new key.
 
 ## Claim it
 

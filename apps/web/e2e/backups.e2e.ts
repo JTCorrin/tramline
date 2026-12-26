@@ -191,16 +191,22 @@ test('snapshots this install’s database, drills it, and the restore command re
 	expect(snapshot).toMatch(/\.sqlite\.gz\.enc$/);
 	expect(magic(snapshot!)).toBe('TLB1');
 
-	// the restore command, as an operator would run it (--check only: the test install keeps running)
-	const output = execFileSync('pnpm', ['restore-control-plane', '--check'], {
-		cwd: path.resolve(import.meta.dirname, '..'),
-		encoding: 'utf8',
-		env: {
-			...process.env,
-			...controlPlaneBackupEnv(),
-			TRAMLINE_SECRET_KEY: 'e2e-only-secret-key-not-for-production-use'
-		}
-	});
+	// the restore command, as the image runs it
+	const restore = (option: string) =>
+		execFileSync('node', ['server.js', 'restore', option], {
+			cwd: path.resolve(import.meta.dirname, '..'),
+			encoding: 'utf8',
+			stdio: 'pipe',
+			env: {
+				...process.env,
+				...controlPlaneBackupEnv(),
+				TRAMLINE_DATABASE_PATH: 'data/e2e.db',
+				TRAMLINE_SECRET_KEY: 'e2e-only-secret-key-not-for-production-use'
+			}
+		});
+	const output = restore('--check');
+	// never over the database of an install that's running
+	expect(() => restore('--yes')).toThrow('Tramline is still running');
 	expect(output).toContain("decrypts and passes SQLite's integrity check");
 	expect(output).toMatch(/[1-9]\d* organizations/);
 });

@@ -71,6 +71,7 @@ export const DOCS_NAV = [
 		pages: [
 			{ slug: 'configuration', title: 'Settings' },
 			{ slug: 'updating', title: 'Updates' },
+			{ slug: 'recovery', title: 'Recover Tramline' },
 			{ slug: 'monitoring', title: 'Logs, metrics and alerts' },
 			{ slug: 'team', title: 'People and accounts' },
 			{ slug: 'agents', title: 'AI agents and MCP' },

@@ -39,6 +39,6 @@ Click **Restore** on a backup and confirm.
 
 ## What isn't backed up
 
-- **Tramline's own database,** which holds your projects, settings and encrypted secrets. Set `TRAMLINE_BACKUP_S3_*` to [back it up too](configuration.md#backups-of-tramlines-own-database).
+- **Tramline's own database,** which holds your projects, settings and encrypted secrets. Set `TRAMLINE_BACKUP_S3_*` to back it up too, and read [Recover Tramline](recovery.md) before you need it.
 - **`TRAMLINE_SECRET_KEY`.** Every backup is encrypted with it. Keep a copy somewhere other than the server: without it, no backup can be read.
 - **Buckets on your canvas,** unless their provider keeps copies.

@@ -1,4 +1,5 @@
-// Starts the production build: `pnpm start`.
+// Starts the production build: `pnpm start`. `node server.js restore` restores Tramline's own
+// database from a backup instead (scripts/restore-control-plane.ts).
 //
 // adapter-node takes each request's protocol from PROTOCOL_HEADER, and assumes https without one.
 // Tramline knows its own URL, so unless a proxy is trusted to say (PROTOCOL_HEADER is set), the
@@ -7,6 +8,11 @@
 import http from 'node:http';
 import process from 'node:process';
 import { CLIENT_IP_HEADER, clientIp, trustedProxies } from './client-ip.js';
+
+if (process.argv[2] === 'restore') {
+	await import('./build/restore.js');
+	process.exit();
+}
 
 const HEADER = 'x-tramline-protocol';
 const own =

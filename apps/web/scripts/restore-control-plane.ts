@@ -1,13 +1,14 @@
 /**
  * Restores Tramline's own database from an encrypted snapshot.
  *
- *   pnpm --filter @tramline/web restore-control-plane --list
- *   pnpm --filter @tramline/web restore-control-plane --check [--snapshot <key>]
- *   pnpm --filter @tramline/web restore-control-plane --yes [--snapshot <key>]
+ *   docker compose run --rm web restore --list
+ *   docker compose run --rm web restore --check [--snapshot <key>]
+ *   docker compose run --rm web restore --yes [--snapshot <key>]
  *
- * Reads TRAMLINE_SECRET_KEY, TRAMLINE_DATABASE_PATH and TRAMLINE_BACKUP_S3_*
- * from the environment (and apps/web/.env). Stop Tramline before restoring:
- * the current database is kept next to the restored one.
+ * From a checkout, it's `pnpm --filter @tramline/web restore-control-plane`
+ * instead, which also reads apps/web/.env. It needs TRAMLINE_SECRET_KEY,
+ * TRAMLINE_DATABASE_PATH and TRAMLINE_BACKUP_S3_*. It refuses to restore while
+ * Tramline is running, and keeps the current database next to the restored one.
  */
 import { parseArgs } from 'node:util';
 import {
@@ -19,6 +20,7 @@ import {
 } from '../src/lib/server/backups/control-plane';
 
 const { values } = parseArgs({
+	args: process.argv.slice(2).filter((arg, i) => i > 0 || arg !== 'restore'),
 	options: {
 		list: { type: 'boolean' },
 		check: { type: 'boolean' },
@@ -35,23 +37,29 @@ if (!bucket || !secret) {
 }
 const key = snapshotKey(secret);
 
-if (values.list) {
-	const snapshots = await listSnapshots(bucket);
-	console.log(snapshots.length ? snapshots.join('\n') : 'No snapshots yet.');
-} else if (values.check) {
-	const result = await drillControlPlane(bucket, key, { name: values.snapshot });
-	console.log(`${result.snapshot} decrypts and passes SQLite's integrity check:`);
-	console.log(
-		`  ${result.organizations} organizations, ${result.projects} projects, ${result.deployments} deployments`
-	);
-} else if (values.yes) {
-	const database = process.env.TRAMLINE_DATABASE_PATH || 'data/tramline.db';
-	const { snapshot, kept } = await restoreControlPlane(bucket, key, database, {
-		name: values.snapshot
-	});
-	console.log(`Restored ${database} from ${snapshot}.`);
-	console.log(`The previous database is at ${kept}. Start Tramline again.`);
-} else {
-	console.error('Stop Tramline first, then run with --yes to restore (or --list, --check).');
+try {
+	if (values.list) {
+		const snapshots = await listSnapshots(bucket);
+		console.log(snapshots.length ? snapshots.join('\n') : 'No snapshots yet.');
+	} else if (values.check) {
+		const result = await drillControlPlane(bucket, key, { name: values.snapshot });
+		console.log(`${result.snapshot} decrypts and passes SQLite's integrity check:`);
+		console.log(
+			`  ${result.organizations} organizations, ${result.projects} projects, ${result.deployments} deployments`
+		);
+	} else if (values.yes) {
+		const database = process.env.TRAMLINE_DATABASE_PATH || 'data/tramline.db';
+		const { snapshot, kept } = await restoreControlPlane(bucket, key, database, {
+			name: values.snapshot
+		});
+		console.log(`Restored ${database} from ${snapshot}.`);
+		if (kept) console.log(`The previous database is at ${kept}.`);
+		console.log('Start Tramline again.');
+	} else {
+		console.error('Stop Tramline first, then run with --yes to restore (or --list, --check).');
+		process.exit(1);
+	}
+} catch (error) {
+	console.error(error instanceof Error ? error.message : error);
 	process.exit(1);
 }
