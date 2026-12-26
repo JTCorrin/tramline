@@ -10,13 +10,15 @@ import {
 	FIREWALL_CONFIG_PATH,
 	FIREWALL_STATUS_PATH,
 	firewallName,
+	portKey,
 	type ContainerCounters,
 	type FirewallConfig,
-	type FirewallStatus
+	type FirewallStatus,
+	type LimitedPort
 } from '../firewall';
 import { meshContainerName, meshNetworkName } from '../mesh';
-import { LABELS, type ContainerRuntime, type RunSpec } from '../runtime';
-import { hash } from '../spec';
+import { LABELS, type ContainerRuntime, type ManagedContainer, type RunSpec } from '../runtime';
+import { hash, limitedPorts } from '../spec';
 
 /**
  * New connections a minute past which a container counts as scanning: far
@@ -92,6 +94,24 @@ export class FirewallController {
 		}
 	}
 
+	/**
+	 * Waits until the firewall limits these public ports to who may connect.
+	 * Returns why it doesn't, in which case nothing may listen on them.
+	 */
+	async limits(ports: LimitedPort[], timeoutMs = 30_000): Promise<string | null> {
+		if (!ports.length) return null;
+		if (!this.#last?.[1]) return 'containment is off on this node (TRAMLINE_CONTAINMENT=off)';
+		const [nodeId] = this.#last;
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			const status = await this.#read(firewallName(nodeId));
+			if (status && status.state !== 'active') return status.detail ?? "its firewall isn't working";
+			if (status && ports.every((p) => status.ports?.includes(portKey(p)))) return null;
+			if (Date.now() > deadline) return "the node's firewall didn't answer in time";
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+	}
+
 	async #ensure(nodeId: string, image: string | undefined, desired: DesiredState): Promise<void> {
 		const name = firewallName(nodeId);
 		if (!image) {
@@ -128,6 +148,7 @@ export class FirewallController {
 					.map(async (c) => Object.values(await addresses(c.name)))
 			)
 		).flat();
+		const ports = this.#ports(nodeId, desired, containers);
 		const config: FirewallConfig = {
 			workloads: await subnets(environments),
 			// other containers on the host may share this one with builders
@@ -140,6 +161,7 @@ export class FirewallController {
 			allow: placed
 				.filter(({ c }) => c.privateNetworks?.length)
 				.map(({ c, ip }) => ({ source: ip, destinations: c.privateNetworks! })),
+			...(ports.length ? { ports } : {}),
 			containers: placed.map(({ c, ip }) => ({ name: c.name, ip }))
 		};
 
@@ -184,6 +206,22 @@ export class FirewallController {
 			this.#asked = this.now();
 			void this.#ask(name, new Map(desired.containers.map((c) => [c.name, c.deploymentId])));
 		}
+	}
+
+	/**
+	 * Every limited port: the desired containers', and those of containers that
+	 * are on their way out, which still listen until they're removed.
+	 */
+	#ports(nodeId: string, desired: DesiredState, containers: ManagedContainer[]): LimitedPort[] {
+		const ports = new Map<number, LimitedPort>();
+		for (const c of containers) {
+			const label = c.labels[LABELS.limitedPorts];
+			if (c.labels[LABELS.node] !== nodeId || !label) continue;
+			for (const p of JSON.parse(label) as LimitedPort[]) ports.set(p.port, p);
+		}
+		// a port that's open to anyone now stays limited until the old container is gone
+		for (const c of desired.containers) for (const p of limitedPorts(c)) ports.set(p.port, p);
+		return [...ports.values()].sort((a, b) => a.port - b.port);
 	}
 
 	/** The firewall's status file, or null if it hasn't one yet or doesn't answer. */

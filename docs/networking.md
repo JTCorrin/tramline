@@ -6,6 +6,7 @@ Each service in an environment can be reached in a few ways:
 - **A generated public domain:** in **Settings → Networking**, give the service a **port** and turn on **Public domain**. It's served at `<service>-<id>.<base domain>`, over HTTPS once `TRAMLINE_BASE_DOMAIN` is a real domain pointed at your edge nodes. Without one, it's a `*.localhost` name that only works on the machine Tramline runs on.
 - **A domain of your own** (below), through the tunnel or through DNS you manage.
 - **Databases from outside:** Postgres can have a TLS-only **TCP proxy**, open only to the addresses you allow.
+- **Anything that isn't HTTP**, like mail: a [public port](public-ports.md) on the machine it runs on.
 - **Just for you and your team:** **Open** on a private service (below).
 
 Inside the service, `TRAMLINE_PUBLIC_DOMAIN` is the address the public uses: its first verified custom domain if it has one, else its generated domain. Publishing a domain shows as a change on the changes bar; deploy it and the service's containers get the new address.

@@ -303,6 +303,62 @@ export const CIDR = z
 	.trim()
 	.pipe(z.union([z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6()]));
 
+/** Host ports Tramline or the machine itself uses, and what for: no service can take one. */
+const RESERVED_PORTS: [first: number, last: number, what: string][] = [
+	[22, 22, 'SSH'],
+	[80, 80, 'public domains'],
+	[443, 443, 'public domains'],
+	[2375, 2376, 'Docker'],
+	[3000, 3000, 'Tramline'],
+	[8780, 8780, "the tunnel's connector"],
+	[30_000, 32_767, 'Postgres TCP proxies']
+];
+
+/** What a host port is kept for, or null when a service may have it. */
+export const reservedPort = (port: number) =>
+	RESERVED_PORTS.find(([first, last]) => port >= first && port <= last)?.[2] ?? null;
+
+/**
+ * A TCP port opened to the internet on the machine the service runs on, for
+ * what isn't HTTP: mail, a game server, SSH for Git. Connections go straight
+ * to the container, which sees each client's own address.
+ */
+export const PublicPort = z
+	.object({
+		/** The port on the machine's public address. */
+		port: z
+			.number()
+			.int()
+			.min(1)
+			.max(65535)
+			.refine((port) => !reservedPort(port), {
+				error: (issue) => {
+					const port = issue.input as number;
+					return `Port ${port} is kept for ${reservedPort(port)}`;
+				}
+			}),
+		/** The port the service listens on, in its container. */
+		target: z.number().int().min(1).max(65535),
+		/**
+		 * Who may connect: IPv4 addresses or blocks, `0.0.0.0/0` for anyone. IPv4
+		 * only, as Docker relays IPv6 itself, which hides the client's address.
+		 */
+		allow: z
+			.array(
+				z
+					.string()
+					.trim()
+					.pipe(z.union([z.ipv4(), z.cidrv4()]))
+			)
+			.min(1, 'Say who may connect: addresses, or 0.0.0.0/0 for anyone')
+			.max(50)
+	})
+	.strict();
+export type PublicPort = z.infer<typeof PublicPort>;
+
+/** Whether a port lets in only some addresses, which the node's firewall then has to enforce. */
+export const isLimited = (port: { allow: string[] }) => !port.allow.some((a) => a.endsWith('/0'));
+
 export const NetworkingConfig = z.object({
 	port: z.number().int().min(1).max(65535).nullable(),
 	publicDomain: z.boolean(),
@@ -319,7 +375,19 @@ export const NetworkingConfig = z.object({
 	 * is blocked otherwise; the cloud metadata endpoint never opens. Missing on
 	 * services saved before containment, which means none.
 	 */
-	privateNetworks: z.array(PRIVATE_CIDR).max(50).optional()
+	privateNetworks: z.array(PRIVATE_CIDR).max(50).optional(),
+	/**
+	 * TCP ports open to the internet on the machine the service is pinned to
+	 * (`deploy.node`). Only an install admin changes them. The service then runs
+	 * one replica, and stops before its replacement starts. Missing means none.
+	 */
+	publicPorts: z
+		.array(PublicPort)
+		.max(20)
+		.refine((ports) => new Set(ports.map((p) => p.port)).size === ports.length, {
+			message: 'Two entries open the same port'
+		})
+		.optional()
 });
 
 /** Absolute path inside the container, e.g. `/var/lib/postgresql/data`. */
@@ -396,7 +464,8 @@ export const DEFAULT_SERVICE_CONFIG: ServiceConfig = {
 		publicDomain: false,
 		tcpProxy: false,
 		tcpAllowlist: [],
-		privateNetworks: []
+		privateNetworks: [],
+		publicPorts: []
 	},
 	volume: { mountPath: null }
 };

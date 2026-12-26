@@ -298,6 +298,12 @@ export function exportEnvironment(
 				);
 			}
 			delete config.networking.privateNetworks;
+			if (config.networking.publicPorts?.length) {
+				notes.push(
+					`${s.service.name} has ports open to the internet here (${config.networking.publicPorts.map((p) => p.port).join(', ')}); that's for an admin to open again after installing.`
+				);
+			}
+			delete config.networking.publicPorts;
 			if (config.networking.tcpAllowlist?.length) {
 				notes.push(
 					`${s.service.name}'s TCP proxy allowlist was left out; add addresses after installing.`

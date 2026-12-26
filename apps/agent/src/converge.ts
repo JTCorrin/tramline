@@ -13,7 +13,7 @@ import {
 	withTls
 } from './converge/sidecars';
 import { LABELS, type ContainerRuntime, type ManagedContainer } from './runtime';
-import { toRunSpec } from './spec';
+import { limitedPorts, toRunSpec } from './spec';
 import type { Certificate } from './tls';
 
 export { SCAN_CONNECTIONS_PER_MINUTE, TLS_DIR };
@@ -243,6 +243,11 @@ export class Converger {
 						[LABELS.node]: nodeId,
 						[LABELS.role]: 'volume'
 					});
+				}
+				// a port meant for some addresses never listens before the firewall limits it
+				const unlimited = await this.#firewall.limits(limitedPorts(tls.get(name)!));
+				if (unlimited) {
+					throw new Error(`Its public ports can't be limited to some addresses: ${unlimited}`);
 				}
 				log(`starting ${name}`);
 				await this.runtime.run(withTls(spec, tls.get(name)!, this.options.certificates));

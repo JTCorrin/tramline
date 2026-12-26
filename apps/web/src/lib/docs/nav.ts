@@ -21,6 +21,7 @@ export const DOCS_NAV = [
 			{ slug: 'environments', title: 'Environments and previews' },
 			{ slug: 'service-settings', title: 'Service settings' },
 			{ slug: 'networking', title: 'Networking and domains' },
+			{ slug: 'public-ports', title: 'Public ports' },
 			{ slug: 'builds', title: 'Builds' },
 			{ slug: 'gpus', title: 'GPUs' }
 		]

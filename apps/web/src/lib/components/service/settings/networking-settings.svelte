@@ -10,6 +10,7 @@
 	import type { Snippet } from 'svelte';
 	import CommitInput from '../commit-input.svelte';
 	import Setting from '../setting.svelte';
+	import PublicPorts from './public-ports.svelte';
 
 	let {
 		service,
@@ -126,6 +127,9 @@
 				{/if}
 			{/if}
 		</div>
+	{/if}
+	{#if service.kind !== 'database' && service.kind !== 'bucket'}
+		<PublicPorts {view} {onstage} />
 	{/if}
 	<Setting
 		label="Private networks"

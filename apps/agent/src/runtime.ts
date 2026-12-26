@@ -186,5 +186,7 @@ export const LABELS = {
 	deployment: 'tramline.deployment',
 	/** Set on workloads with a volume: they get longer to shut down cleanly. */
 	stateful: 'tramline.stateful',
-	replica: 'tramline.replica'
+	replica: 'tramline.replica',
+	/** The host ports a workload publishes to some addresses only (JSON), for the firewall. */
+	limitedPorts: 'tramline.limited-ports'
 } as const;

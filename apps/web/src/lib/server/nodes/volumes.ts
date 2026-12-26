@@ -1,6 +1,7 @@
 import { and, eq, isNull, or } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client';
 import { deployment, volume } from '../db/schema';
+import { publicPorts } from '../domain/public-ports';
 import { newId } from '../ids';
 
 export type VolumeRow = typeof volume.$inferSelect;
@@ -74,6 +75,7 @@ const LIVE: DeploymentRow['status'][] = ['deploying', 'active', 'crashed'];
  * newest may run, and only once the older ones' containers are gone. GPU
  * services are too when the newest was given GPUs an older one still holds
  * (a node with one GPU, say); with GPUs to spare they swap like any other.
+ * And so is a service with a public port, which one container can hold at a time.
  *
  * `withContainers` holds the deployments whose containers a node still reports.
  */
@@ -110,6 +112,19 @@ export function recreatePlan(
 		byService
 	).values()) {
 		plan(group, (older, newest) => gpusOf(older).some((gpu) => gpusOf(newest).includes(gpu)));
+	}
+	for (const group of Map.groupBy(
+		live.filter((d) => publicPorts(d.config).length),
+		byService
+	).values()) {
+		plan(
+			group,
+			(older, newest) =>
+				older.nodeId === newest.nodeId &&
+				publicPorts(older.config).some((p) =>
+					publicPorts(newest.config).some((q) => q.port === p.port)
+				)
+		);
 	}
 	/** `stopped`: older deployment → the one replacing it. `waiting`: may not start yet. */
 	return { stopped, waiting };

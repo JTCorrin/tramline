@@ -41,7 +41,8 @@ export const AGENT_FEATURES = [
 	'control-plane-update',
 	'buckets',
 	'registry',
-	'bucket-relay'
+	'bucket-relay',
+	'public-ports'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -185,6 +186,18 @@ export const DesiredContainer = z.object({
 	 * e.g. a database on the LAN. Only sent when there are some.
 	 */
 	privateNetworks: z.array(PRIVATE_CIDR).min(1).max(50).optional(),
+	/**
+	 * TCP ports to publish on the host's IPv4 addresses, and who may connect
+	 * (`0.0.0.0/0` for anyone). The agent starts a container whose ports are
+	 * limited only once the firewall enforces it. Only sent when there are some.
+	 */
+	publicPorts: z
+		.array(
+			z.object({ port: z.number().int(), target: z.number().int(), allow: z.array(z.string()) })
+		)
+		.min(1)
+		.max(20)
+		.optional(),
 	/**
 	 * Files written into the container before it starts, their references
 	 * resolved. Only sent when there are some.

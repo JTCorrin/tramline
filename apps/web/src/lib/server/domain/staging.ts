@@ -1,6 +1,8 @@
 import {
 	DEFAULT_SERVICE_CONFIG,
+	isLimited,
 	mergeConfig,
+	type PublicPort,
 	type ServiceConfig,
 	type ServiceConfigPatch
 } from '@tramline/contracts';
@@ -112,11 +114,23 @@ export function describeConfigChanges(base: ServiceConfig, target: ServiceConfig
 	for (const section of SECTIONS) {
 		for (const [key, value] of Object.entries(target[section])) {
 			const before = (base[section] as Record<string, unknown>)[key];
+			if (key === 'publicPorts') {
+				const ports = (config: ServiceConfig) =>
+					(config.networking.publicPorts ?? []).map(portLabel).join('; ') || '—';
+				if (ports(base) !== ports(target)) {
+					lines.push(`public ports: ${ports(base)} → ${ports(target)}`);
+				}
+				continue;
+			}
 			if (!same(before, value)) lines.push(`${section}.${key}: ${show(before)} → ${show(value)}`);
 		}
 	}
 	return lines;
 }
+
+/** e.g. `5000 to container port 80 for 203.0.113.7`. */
+const portLabel = (p: PublicPort) =>
+	`${p.port} to container port ${p.target} for ${isLimited(p) ? p.allow.join(', ') : 'anyone'}`;
 
 export function sourceLabel(config: ServiceConfig | null) {
 	const source = config?.source;

@@ -38,6 +38,15 @@ export const PRIVATE_RANGES = [
 	'198.18.0.0/15'
 ];
 
+/** A host port that lets in only some addresses. */
+export interface LimitedPort {
+	port: number;
+	allow: string[];
+}
+
+/** Names a limit, so the agent can tell which ones the rules now enforce. */
+export const portKey = ({ port, allow }: LimitedPort) => `${port} ${allow.join(',')}`;
+
 export interface FirewallConfig {
 	/** Environment networks' subnets: fully contained. */
 	workloads: string[];
@@ -49,6 +58,8 @@ export interface FirewallConfig {
 	exempt: string[];
 	/** Private ranges a service may reach, by its containers' addresses. */
 	allow: { source: string; destinations: string[] }[];
+	/** Public ports only these addresses may connect to. */
+	ports?: LimitedPort[];
 	/** Service containers, by address, whose blocked attempts and new connections are counted. */
 	containers?: { name: string; ip: string }[];
 }
@@ -70,6 +81,8 @@ export interface FirewallStatus {
 	generation?: string;
 	/** The builders the rules now contain. */
 	builders?: string[];
+	/** The limited ports the rules now enforce (`portKey`). */
+	ports?: string[];
 	/** Per container, since this daemon started, across rule replacements. */
 	counters?: Record<string, ContainerCounters>;
 	at: string;
@@ -134,6 +147,14 @@ export function firewallRules(config: FirewallConfig) {
 
 	// replies, and connections to published ports (the ingress, TCP proxies), always pass
 	egress(`-m conntrack --ctstate RELATED,ESTABLISHED ${tag} -j RETURN`);
+	// a public port with an allowlist: matched by the port the client asked for, so the rule can
+	// be there before its container is. Without valid addresses it lets nobody in
+	for (const { port, allow } of config.ports ?? []) {
+		if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+		const to = `-p tcp -m conntrack --ctstate DNAT --ctorigdstport ${port}`;
+		for (const source of allow.filter(valid)) egress(`-s ${source} ${to} -j RETURN`);
+		egress(`${to} -j DROP`);
+	}
 	egress('-m conntrack --ctstate DNAT -j RETURN');
 	for (const ip of config.exempt.filter(valid)) egress(`-s ${ip} -j RETURN`);
 	for (const subnet of [...workloads, ...metadataOnly]) {
@@ -345,12 +366,14 @@ export async function runFirewallDaemon(file: string, options: FirewallDaemonOpt
 			// what each container tried, every ten checks or so
 			if (backend && applied && Date.now() - counted > 10 * interval) {
 				counted = Date.now();
+				const enforced = JSON.parse(applied) as FirewallConfig;
 				status({
 					state: 'active',
 					backend,
 					detail: null,
 					generation: instance,
-					builders: (JSON.parse(applied) as FirewallConfig).builders ?? [],
+					builders: enforced.builders ?? [],
+					ports: (enforced.ports ?? []).map(portKey),
 					counters: total(carried, await readCounters(backend, options.exec))
 				});
 			}

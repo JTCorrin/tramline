@@ -14,6 +14,7 @@ import { publish } from '../events';
 import { newId } from '../ids';
 import { requireInstance, requireProject, requireService } from './access';
 import { requireInstallAdmin } from './admins';
+import { publicPorts } from './public-ports';
 import type { Ctx } from './context';
 import { appliedConfig, diffConfig, effectiveConfig, getStaged, saveStaged } from './staging';
 import { DATABASE_TEMPLATES } from './templates';
@@ -196,6 +197,14 @@ export function stageConfig(
 		}
 	}
 	const target = effectiveConfig(next, { config: patch });
+	const ports = publicPorts(target);
+	if (JSON.stringify(publicPorts(next)) !== JSON.stringify(ports)) {
+		requireInstallAdmin(ctx, 'change which ports are open to the internet');
+	}
+	// the pin says which machine they're open on
+	if (ports.length && next.deploy.node !== target.deploy.node) {
+		requireInstallAdmin(ctx, 'choose the machine public ports open on');
+	}
 
 	saveStaged(ctx.db, environmentId, serviceId, {
 		...staged,
