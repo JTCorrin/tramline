@@ -92,6 +92,13 @@ export interface NodeSpec {
 	spot?: boolean;
 }
 
+/** A TCP port a service opens on its machine, and who may connect to it. */
+export interface MachinePort {
+	port: number;
+	/** IPv4 addresses and CIDR ranges; `0.0.0.0/0` is anyone. Never empty. */
+	allow: string[];
+}
+
 /** What changing a machine's size does, on this provider. */
 export interface ResizeCapability {
 	/** It can move to a smaller size as well as a bigger one. */
@@ -129,6 +136,12 @@ export interface AdapterCapabilities {
 	 * firewall is the person's own (a home router, say).
 	 */
 	edgePorts: boolean;
+	/**
+	 * `setPorts` opens services' public TCP ports to one machine in the
+	 * provider's firewall. Missing where the firewall is the person's own, or
+	 * the provider has none for a single machine; they open them there.
+	 */
+	publicPorts?: boolean;
 	/**
 	 * `resizeDisk` grows a machine's disk from Tramline. Missing means it can't;
 	 * the person then grows it with their provider.
@@ -288,6 +301,17 @@ export interface ComputeAdapter<Creds = unknown> {
 	 * machine, or closing a closed one, succeeds.
 	 */
 	setEdge?(creds: Creds, id: string, open: boolean): Promise<void>;
+	/**
+	 * Makes these the only public ports open to this machine, each to the
+	 * addresses in its `allow`: it replaces what an earlier call opened, and an
+	 * empty list closes them all. The mesh port and `setEdge`'s ports aren't
+	 * public ports: they stay as they are, whichever is called first or last.
+	 * Other machines' ports never change. A port that stays keeps working
+	 * while others change. Required when `capabilities.publicPorts` is true.
+	 * Idempotent; for a machine that's gone, an empty list succeeds and any
+	 * other throws. `destroyNode` cleans up whatever this made.
+	 */
+	setPorts?(creds: Creds, id: string, ports: MachinePort[]): Promise<void>;
 	/**
 	 * Grows the machine's boot disk to `sizeGb` and restarts it, so its OS grows
 	 * the filesystem as it boots (Ubuntu's cloud images do). Disks only grow:

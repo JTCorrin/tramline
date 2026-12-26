@@ -2,14 +2,22 @@ import { conformance, type NodeSpec } from '@tramline/adapter-sdk';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { API } from './client';
 import { RATES_URL } from './currency';
-import { hetznerAdapter, serverName, type HetznerCredentials } from './index';
+import {
+	hetznerAdapter,
+	MAX_FIREWALLS_PER_SERVER,
+	MAX_RULES,
+	serverName,
+	type HetznerCredentials
+} from './index';
 
 /**
  * A fake Hetzner Cloud API: enough of servers, server types, images,
  * locations, Primary IPs, firewalls, SSH keys and actions. Lists come three
  * to a page, so paging is exercised, and every action reports "running"
  * once before it finishes, so waiting is too. Deleting a server deletes its
- * Primary IPs that have auto_delete, as Hetzner does.
+ * Primary IPs that have auto_delete, as Hetzner does. A firewall's rules
+ * reach a server only once the action finishes, so `open` sees what a server
+ * really lets in, and a firewall that's on a server can't be deleted.
  */
 
 const TOKEN = 'a'.repeat(64);
@@ -31,7 +39,10 @@ interface FakeServer {
 	location: { name: string };
 	server_type: { name: string };
 	image: { id: number };
-	public_net: { ipv4: { id: number; ip: string } | null; firewalls: { id: number }[] };
+	public_net: {
+		ipv4: { id: number; ip: string } | null;
+		firewalls: { id: number; status: string }[];
+	};
 	body?: Record<string, unknown>;
 }
 interface FakeIp {
@@ -48,6 +59,10 @@ interface FakeFirewall {
 	name: string;
 	labels: Labels;
 	rules: Record<string, unknown>[];
+	/** What it lets in on each server: the rules of the last action that finished there. */
+	live?: Map<number, Record<string, unknown>[]>;
+	/** Where else someone applied it. */
+	selector?: string;
 }
 interface FakeKey {
 	id: number;
@@ -70,6 +85,10 @@ let serverActions: string[];
 let readOnly: boolean;
 let unavailable: Set<string>;
 let failing: Set<string>;
+/** Firewall commands whose next action fails. */
+let failingActions: Set<string>;
+/** How many times Hetzner still finds a firewall in use after it's off its server. */
+let lag: number;
 /** The account's currency, as `GET /pricing` gives it; and whether the ECB's rates can be had. */
 let currency: string;
 let ratesDown: boolean;
@@ -177,6 +196,8 @@ function reset() {
 	readOnly = false;
 	unavailable = new Set();
 	failing = new Set();
+	failingActions = new Set();
+	lag = 0;
 	seq = 1000;
 	// someone else's server in the same project
 	servers.set(1, {
@@ -215,6 +236,55 @@ function selects(selector: string | null, labels: Labels) {
 	const [key, value] = selector.split('=');
 	return labels[key!] === value;
 }
+
+/** Starts putting a firewall on a server, taking it off, or giving the server its new rules. */
+function firewallAction(command: string, firewall: FakeFirewall, server: FakeServer) {
+	const live = (firewall.live ??= new Map());
+	if (failingActions.delete(command)) {
+		return action(command, undefined, { code: 'action_failed', message: `${command} failed` });
+	}
+	const list = server.public_net.firewalls;
+	const at = list.find((f) => f.id === firewall.id);
+	if (command === 'remove_firewall') {
+		return action(command, () => {
+			server.public_net.firewalls = list.filter((f) => f.id !== firewall.id);
+			live.delete(server.id);
+		});
+	}
+	const entry = at ?? { id: firewall.id, status: 'pending' };
+	entry.status = 'pending';
+	if (!at) list.push(entry);
+	const { rules } = firewall;
+	return action(command, () => {
+		entry.status = 'applied';
+		live.set(server.id, rules);
+	});
+}
+
+/** Hetzner's checks on a rule list. */
+function badRules(rules: Record<string, unknown>[]) {
+	if (rules.length > MAX_RULES) return true;
+	return rules.some((rule) =>
+		(rule.source_ips as string[]).some((ip) => {
+			// host bits must be empty; IPv4 only is checked, as far as the tests go
+			const [address, bits] = ip.split('/');
+			if (!bits) return true;
+			if (address!.includes(':')) return false;
+			const value = address!.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+			return value % 2 ** (32 - Number(bits)) !== 0;
+		})
+	);
+}
+
+const firewallJson = ({ live: _live, selector, ...firewall }: FakeFirewall) => ({
+	...firewall,
+	applied_to: [
+		...[...servers.values()]
+			.filter((s) => s.public_net.firewalls.some((f) => f.id === firewall.id))
+			.map((s) => ({ type: 'server', server: { id: s.id } })),
+		...(selector ? [{ type: 'label_selector', label_selector: { selector } }] : [])
+	]
+});
 
 const byName = <T extends { name: string }>(url: URL, all: Iterable<T>) => {
 	const name = url.searchParams.get('name');
@@ -272,44 +342,55 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	}
 
 	if (path === 'firewalls') {
-		if (method === 'GET') return json({ firewalls: byName(url, firewalls.values()) });
+		if (method === 'GET') {
+			return json({ firewalls: byName(url, firewalls.values()).map(firewallJson) });
+		}
+		if (firewalls.size >= 50) {
+			return apiError(403, 'resource_limit_exceeded', 'firewall limit exceeded');
+		}
+		if (badRules(body.rules)) return apiError(422, 'invalid_input', 'invalid rules');
 		if ([...firewalls.values()].some((f) => f.name === body.name)) {
 			return apiError(409, 'uniqueness_error', 'name is already used');
 		}
 		const firewall = { id: ++seq, name: body.name, labels: body.labels ?? {}, rules: body.rules };
 		firewalls.set(firewall.id, firewall);
-		return json({ firewall, actions: [] }, 201);
+		const applied = (body.apply_to ?? []).map((to: { server: { id: number } }) =>
+			firewallAction('apply_firewall', firewall, servers.get(to.server.id)!)
+		);
+		return json({ firewall: firewallJson(firewall), actions: applied }, 201);
+	}
+	if ((m = path.match(/^firewalls\/(\d+)$/)) && method === 'DELETE') {
+		const firewall = firewalls.get(Number(m[1]));
+		if (!firewall) return apiError(404, 'not_found', 'firewall not found');
+		if (firewallJson(firewall).applied_to.length || lag-- > 0) {
+			return apiError(422, 'resource_in_use', 'firewall is still in use');
+		}
+		firewalls.delete(firewall.id);
+		return new Response(null, { status: 204 });
 	}
 	if ((m = path.match(/^firewalls\/(\d+)\/actions\/(\w+)$/))) {
 		const firewall = firewalls.get(Number(m[1]))!;
 		if (m[2] === 'set_rules') {
+			if (badRules(body.rules)) return apiError(422, 'invalid_input', 'invalid rules');
 			firewall.rules = body.rules;
-			return json({ actions: [action('set_firewall_rules')] }, 201);
-		}
-		const id = body[m[2] === 'apply_to_resources' ? 'apply_to' : 'remove_from'][0].server.id;
-		const server = servers.get(id);
-		if (!server) return apiError(404, 'firewall_resource_not_found', 'server not found');
-		const has = server.public_net.firewalls.some((f) => f.id === firewall.id);
-		if (m[2] === 'apply_to_resources') {
-			if (has) return apiError(422, 'firewall_already_applied', 'already applied');
+			const on = [...servers.values()].filter((s) =>
+				s.public_net.firewalls.some((f) => f.id === firewall.id)
+			);
 			return json(
-				{
-					actions: [
-						action('apply_firewall', () => server.public_net.firewalls.push({ id: firewall.id }))
-					]
-				},
+				{ actions: on.map((s) => firewallAction('set_firewall_rules', firewall, s)) },
 				201
 			);
 		}
+		const apply = m[2] === 'apply_to_resources';
+		const server = servers.get(body[apply ? 'apply_to' : 'remove_from'][0].server.id);
+		const has = server?.public_net.firewalls.some((f) => f.id === firewall.id);
+		if (!server || (!apply && !has)) {
+			return apiError(404, 'firewall_resource_not_found', 'server not found');
+		}
+		if (apply && has) return apiError(422, 'firewall_already_applied', 'already applied');
 		return json(
 			{
-				actions: [
-					action('remove_firewall', () => {
-						server.public_net.firewalls = server.public_net.firewalls.filter(
-							(f) => f.id !== firewall.id
-						);
-					})
-				]
+				actions: [firewallAction(apply ? 'apply_firewall' : 'remove_firewall', firewall, server)]
 			},
 			201
 		);
@@ -374,7 +455,10 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			image: { id: image!.id },
 			public_net: {
 				ipv4: { id: ip.id, ip: ip.ip },
-				firewalls: body.firewalls.map((f: { firewall: number }) => ({ id: f.firewall }))
+				firewalls: body.firewalls.map((f: { firewall: number }) => ({
+					id: f.firewall,
+					status: 'applied'
+				}))
 			},
 			body
 		};
@@ -466,6 +550,15 @@ const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 });
 
 const firewall = (name: string) => [...firewalls.values()].find((f) => f.name === name);
+/** What a server lets in through its own ports firewall: `25 0.0.0.0/0`. */
+const open = (id: string) =>
+	(firewall(`tramline-ports-${id}`)?.live?.get(Number(id)) ?? []).map(
+		(r) => `${r.port} ${(r.source_ips as string[]).join(' ')}`
+	);
+const applied = (id: string) =>
+	servers.get(Number(id))!.public_net.firewalls.map((f) => firewalls.get(f.id)!.name);
+const mail = { port: 25, allow: ['0.0.0.0/0'] };
+const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
 const writes = (from: number) => requests.slice(from).filter((r) => !r.startsWith('GET'));
 
 /** A type Hetzner has no room for just now. */
@@ -485,6 +578,8 @@ describe('Hetzner adapter', () => {
 			offer: 'cx23',
 			pollMs: 1
 		});
+		expect(steps).toContain('setEdge');
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('no orphans');
 		// only someone else's server, the firewalls and the SSH key are left
 		expect([...servers.keys()]).toEqual([1]);
@@ -762,8 +857,6 @@ describe('Hetzner adapter', () => {
 	it('opens TCP 80 and 443 to an edge server only, through its own firewall', async () => {
 		const node = await adapter.createNode(creds(), spec());
 		const other = await adapter.createNode(creds(), spec({ name: 'other' }));
-		const applied = (id: string) =>
-			servers.get(Number(id))!.public_net.firewalls.map((f) => firewalls.get(f.id)!.name);
 
 		await adapter.setEdge!(creds(), node.id, true);
 		expect(applied(node.id)).toEqual(['tramline-mesh', 'tramline-edge']);
@@ -812,6 +905,232 @@ describe('Hetzner adapter', () => {
 		await expect(adapter.createNode(creds(), spec({ name: 'b' }))).rejects.toThrow(
 			/SSH key tramline-no-login wasn't created by Tramline/
 		);
+	});
+
+	it('opens public ports to one server, through a firewall of its own', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const other = await adapter.createNode(creds(), spec({ name: 'other' }));
+		const name = `tramline-ports-${node.id}`;
+
+		// two servers at once don't get in each other's way
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, [admin, mail]),
+			adapter.setPorts!(creds(), other.id, [{ port: 993, allow: ['203.0.113.200/24'] }])
+		]);
+		expect(applied(node.id)).toEqual(['tramline-mesh', name]);
+		expect(firewall(name)).toMatchObject({ labels: { tramline: 'ports' } });
+		expect(firewall(name)!.rules[0]).toMatchObject({
+			direction: 'in',
+			protocol: 'tcp',
+			port: '25',
+			source_ips: ['0.0.0.0/0']
+		});
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0', '9443 198.51.100.0/24 203.0.113.7/32']);
+		// Hetzner wants ranges with empty host bits
+		expect(open(other.id)).toEqual(['993 203.0.113.0/24']);
+
+		// again, in another order, changes nothing
+		const before = requests.length;
+		await adapter.setPorts!(creds(), node.id, [
+			mail,
+			{ ...admin, allow: [...admin.allow].reverse() }
+		]);
+		expect(writes(before)).toEqual([]);
+
+		// other addresses, then one port fewer, in the same firewall and in one step
+		const { id } = firewall(name)!;
+		await adapter.setPorts!(creds(), node.id, [mail, { ...admin, allow: ['203.0.113.8'] }]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0', '9443 203.0.113.8/32']);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		expect(writes(before)).toEqual([
+			`POST firewalls/${id}/actions/set_rules`,
+			`POST firewalls/${id}/actions/set_rules`
+		]);
+
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(applied(node.id)).toEqual(['tramline-mesh']);
+		expect(firewall(name)).toBeUndefined();
+		const closed = requests.length;
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(writes(closed)).toEqual([]);
+		expect(open(other.id)).toEqual(['993 203.0.113.0/24']);
+	});
+
+	it('keeps public ports and edge ports apart, whichever comes first', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const name = `tramline-ports-${node.id}`;
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(applied(node.id)).toEqual(['tramline-mesh', 'tramline-edge', name]);
+		await adapter.setEdge!(creds(), node.id, false);
+		expect(applied(node.id)).toEqual(['tramline-mesh', name]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(applied(node.id)).toEqual(['tramline-mesh', 'tramline-edge']);
+	});
+
+	it('finishes on the next try when opening or closing a port fails half-way', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const name = `tramline-ports-${node.id}`;
+		const fails = async (command: string, ports: (typeof mail)[]) => {
+			failingActions.add(command);
+			await expect(adapter.setPorts!(creds(), node.id, ports)).rejects.toThrow(`${command} failed`);
+		};
+		// made, but not put on the server
+		await fails('apply_firewall', [mail]);
+		expect(open(node.id)).toEqual([]);
+		await adapter.setPorts!(creds(), node.id, [admin]);
+		expect(open(node.id)).toEqual(['9443 198.51.100.0/24 203.0.113.7/32']);
+
+		// Hetzner has the new rules, but the server still lets the old port in
+		await adapter.setPorts!(creds(), node.id, [admin, mail]);
+		await fails('set_firewall_rules', [mail]);
+		servers.get(Number(node.id))!.public_net.firewalls.at(-1)!.status = 'pending';
+		expect(open(node.id)).toHaveLength(2);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+
+		await fails('remove_firewall', []);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		lag = 2;
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(applied(node.id)).toEqual(['tramline-mesh']);
+		expect(firewall(name)).toBeUndefined();
+	});
+
+	it('uses the ports firewall another call for the same server just made', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, [mail]),
+			adapter.setPorts!(creds(), node.id, [mail])
+		]);
+		expect([...firewalls.values()].filter((f) => f.name.startsWith('tramline-ports'))).toHaveLength(
+			1
+		);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+	});
+
+	it('leaves servers and ports firewalls it did not make alone', async () => {
+		await expect(adapter.setPorts!(creds(), '1', [mail])).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.setPorts!(creds(), '1', [])).rejects.toThrow(/left alone/);
+		const node = await adapter.createNode(creds(), spec());
+		const name = `tramline-ports-${node.id}`;
+		firewalls.set(9, { id: 9, name, labels: {}, rules: [] });
+		for (const ports of [[mail], []]) {
+			await expect(adapter.setPorts!(creds(), node.id, ports)).rejects.toThrow(
+				new RegExp(`firewall ${name} wasn't created by Tramline`)
+			);
+		}
+		// one of Tramline's that someone also applied to servers of their own
+		firewalls.set(9, {
+			id: 9,
+			name,
+			labels: { tramline: 'ports' },
+			rules: [],
+			selector: 'env=prod'
+		});
+		for (const ports of [[mail], []]) {
+			await expect(adapter.setPorts!(creds(), node.id, ports)).rejects.toThrow(
+				/applied to more than its own server/
+			);
+		}
+		expect(firewalls.get(9)!.rules).toEqual([]);
+		// removing the node leaves it too
+		await adapter.destroyNode(creds(), node.id);
+		expect(firewalls.has(9)).toBe(true);
+	});
+
+	it('removes the ports firewall with the server, also when a try stopped half-way', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		// Hetzner takes too long to let go of it: the server is gone, the firewall isn't
+		lag = 1_000_000;
+		const hasty = hetznerAdapter({ fetch: fetcher, pollMs: 1, detachTimeoutMs: 5 });
+		await expect(hasty.destroyNode(creds(), node.id)).rejects.toThrow(/still has the firewall/);
+		expect(servers.has(Number(node.id))).toBe(false);
+		lag = 1;
+		await adapter.destroyNode(creds(), node.id);
+		expect(firewall(`tramline-ports-${node.id}`)).toBeUndefined();
+
+		// a server that went away by itself
+		const second = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), second.id, [mail]);
+		servers.delete(Number(second.id));
+		await expect(adapter.setPorts!(creds(), second.id, [mail])).rejects.toThrow(
+			`There is no server ${second.id}`
+		);
+		await adapter.setPorts!(creds(), second.id, []);
+		expect(firewall(`tramline-ports-${second.id}`)).toBeUndefined();
+	});
+
+	it('explains Hetzner’s firewall limits, and changes nothing', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const before = requests.length;
+		const many = (count: number, allow: (n: number) => string[]) =>
+			Array.from({ length: count }, (_, n) => ({ port: 1000 + n, allow: allow(n) }));
+		await expect(
+			adapter.setPorts!(
+				creds(),
+				node.id,
+				many(51, () => ['0.0.0.0/0'])
+			)
+		).rejects.toThrow(/allows 50 rules in a firewall, and this server's public ports need 51/);
+		const block = (n: number) =>
+			Array.from({ length: 200 }, (_, i) => `${n < 2 ? '203.0.113' : '198.51.100'}.${i}`);
+		await expect(
+			adapter.setPorts!(
+				creds(),
+				node.id,
+				many(4, (n) =>
+					block(n).map((ip) => (n % 2 ? `${ip}/32` : ip.replace(/\.(\d+)$/, '.$1/31')))
+				)
+			)
+		).rejects.toThrow(/500 different addresses/);
+		// more than 100 addresses for one port take two rules
+		await adapter.setPorts!(creds(), node.id, [{ port: 25, allow: block(0) }]);
+		expect(firewall(`tramline-ports-${node.id}`)!.rules).toHaveLength(2);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(writes(before).filter((r) => r === 'POST firewalls')).toHaveLength(1);
+
+		const server = servers.get(Number(node.id))!;
+		for (let id = 1; id < MAX_FIREWALLS_PER_SERVER; id++) {
+			firewalls.set(id, { id, name: `mine-${id}`, labels: {}, rules: [] });
+			server.public_net.firewalls.push({ id, status: 'applied' });
+		}
+		await expect(adapter.setPorts!(creds(), node.id, [mail])).rejects.toThrow(
+			/has 5 firewalls, the most Hetzner Cloud allows/
+		);
+		server.public_net.firewalls.splice(1);
+		for (let id = 100; firewalls.size < 50; id++) {
+			firewalls.set(id, { id, name: `mine-${id}`, labels: {}, rules: [] });
+		}
+		await expect(adapter.setPorts!(creds(), node.id, [mail])).rejects.toThrow(
+			/limit of 50 firewalls/
+		);
+	});
+
+	it('reports Hetzner’s errors, and refuses addresses that aren’t any', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		readOnly = true;
+		await expect(adapter.setPorts!(creds(), node.id, [admin])).rejects.toThrow(/may be read-only/);
+		await expect(adapter.setPorts!(creds(), node.id, [])).rejects.toThrow(/may be read-only/);
+		// what's open already needs no write
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		readOnly = false;
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		for (const allow of [[], ['somewhere'], ['203.0.113.300'], ['203.0.113.0/33']]) {
+			await expect(adapter.setPorts!(creds(), node.id, [{ port: 25, allow }])).rejects.toThrow(
+				/nobody allowed|isn't an IPv4 address/
+			);
+		}
+		// the same port twice is one port, and anyone includes everyone
+		await adapter.setPorts!(creds(), node.id, [mail, { port: 25, allow: ['203.0.113.7'] }]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
 	});
 
 	it('changes the type of a server it created, keeping its disk', async () => {

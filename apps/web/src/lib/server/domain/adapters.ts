@@ -2,7 +2,8 @@ import {
 	cloudInit,
 	mergeCredentials,
 	publicCredentials,
-	type ComputeAdapter
+	type ComputeAdapter,
+	type MachinePort
 } from '@tramline/adapter-sdk';
 import type {
 	AdapterAccount,
@@ -485,7 +486,7 @@ export async function leftovers(ctx: Ctx, id: string): Promise<LeftoverMachine[]
 }
 
 /** `leftovers` without the permission check. */
-async function unclaimed(ctx: Ctx, row: Row) {
+async function unclaimed(ctx: Pick<Ctx, 'db' | 'secrets'>, row: Row) {
 	const { adapter, creds } = connect(ctx, row);
 	if (!adapter.capabilities.inventory) return [];
 	const machines = await call(row, () => adapter.listNodes(creds));
@@ -523,7 +524,7 @@ export function namedFor(machine: string, nodeName: string) {
 }
 
 /** The one machine nothing accounts for that has this name, or null when there's none. */
-async function unclaimedNamed(ctx: Ctx, row: Row, name: string) {
+async function unclaimedNamed(ctx: Pick<Ctx, 'db' | 'secrets'>, row: Row, name: string) {
 	const matches = (await unclaimed(ctx, row)).filter((m) => namedFor(m.name, name));
 	if (matches.length > 1) {
 		throw new AppError(
@@ -540,7 +541,11 @@ async function unclaimedNamed(ctx: Ctx, row: Row, name: string) {
  * restarted before that, the node can still enroll without it, so it's found
  * again among the account's unclaimed machines by name, and recorded.
  */
-async function machineOf(ctx: Ctx, row: Row, target: typeof node.$inferSelect) {
+async function machineOf(
+	ctx: Pick<Ctx, 'db' | 'secrets'>,
+	row: Row,
+	target: typeof node.$inferSelect
+) {
 	if (target.providerNodeId) return target.providerNodeId;
 	const id = await unclaimedNamed(ctx, row, target.name);
 	if (id) ctx.db.update(node).set({ providerNodeId: id }).where(eq(node.id, target.id)).run();
@@ -731,16 +736,55 @@ export async function setMachineEdge(ctx: Ctx, target: typeof node.$inferSelect,
 	if (!opensEdgePorts(adapter)) return;
 	const machine = await machineOf(ctx, row, target);
 	if (!machine) return;
-	await call(row, () => (adapter as ComputeAdapter).setEdge!(creds, machine, open)).catch(
-		(error: AppError) => {
-			throw new AppError(
-				'conflict',
-				open
-					? `Couldn't open TCP 80 and 443 on ${target.name}, so it isn't an edge node. ${error.message}`
-					: `Couldn't close TCP 80 and 443 on ${target.name}, so it's still an edge node. ${error.message}`
-			);
-		}
+	await firewallTurn(target.id, () =>
+		call(row, () => (adapter as ComputeAdapter).setEdge!(creds, machine, open))
+	).catch((error: AppError) => {
+		throw new AppError(
+			'conflict',
+			open
+				? `Couldn't open TCP 80 and 443 on ${target.name}, so it isn't an edge node. ${error.message}`
+				: `Couldn't close TCP 80 and 443 on ${target.name}, so it's still an edge node. ${error.message}`
+		);
+	});
+}
+
+/** An adapter that opens services' public ports in the provider's firewall itself. */
+export const opensPublicPorts = (adapter: ComputeAdapter | undefined) =>
+	!!adapter?.capabilities.publicPorts && typeof adapter.setPorts === 'function';
+
+/** Sets which public ports the provider's firewall lets through to a node's machine. */
+export async function setMachinePorts(
+	ctx: Pick<Ctx, 'db' | 'secrets'>,
+	target: typeof node.$inferSelect,
+	ports: MachinePort[]
+) {
+	const row = requireAccount(ctx, target.adapterAccountId!);
+	const { adapter, creds } = connect(ctx, row);
+	const machine = await machineOf(ctx, row, target);
+	if (!machine) {
+		if (!ports.length) return;
+		throw new AppError('conflict', `${target.name}'s machine wasn't found on ${row.name}`);
+	}
+	await firewallTurn(target.id, () =>
+		call(row, () => (adapter as ComputeAdapter).setPorts!(creds, machine, ports))
 	);
+}
+
+const firewallTurns = new Map<string, Promise<unknown>>();
+
+/**
+ * One change at a time to a machine's firewall: at some providers its edge
+ * and public ports share one, which two changes at once would overwrite.
+ */
+function firewallTurn<T>(nodeId: string, change: () => Promise<T>): Promise<T> {
+	const turn = (firewallTurns.get(nodeId) ?? Promise.resolve()).then(change, change);
+	const done = turn
+		.catch(() => {})
+		.finally(() => {
+			if (firewallTurns.get(nodeId) === done) firewallTurns.delete(nodeId);
+		});
+	firewallTurns.set(nodeId, done);
+	return turn;
 }
 
 /**

@@ -223,10 +223,19 @@
 						start there until it is.
 					</p>
 				{/if}
-				<p>
-					If the provider or your router has a firewall in front of {machine.name}, let these ports
-					through there too.
-				</p>
+				{#if machine.publicPorts.by === 'manual'}
+					<p>
+						If the provider or your router has a firewall in front of {machine.name}, let these
+						ports through there too.
+					</p>
+				{:else if machine.publicPorts.error}
+					<p class="text-amber-500">
+						Tramline couldn't change {machine.name}'s ports in its provider's firewall, and will try
+						again. {machine.publicPorts.error}
+					</p>
+				{:else}
+					<p>Tramline opens these ports in the provider's firewall as well.</p>
+				{/if}
 			</div>
 		{/if}
 	{/if}

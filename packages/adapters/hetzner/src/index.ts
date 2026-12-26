@@ -2,12 +2,15 @@ import {
 	AdapterError,
 	cloudInit,
 	defineAdapter,
+	pollUntil,
 	resizeStopped,
 	sanitizeMachineName,
 	type Arch,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	portSources,
+	type PortSources
 } from '@tramline/adapter-sdk';
 import { throwawaySshKey as createThrowawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
@@ -25,18 +28,33 @@ import { hetznerStorage } from './storage';
  * ever lists and deletes labelled ones. Every server gets the firewall
  * `tramline-mesh`, which lets in UDP 51820 and nothing else. An edge node
  * also gets `tramline-edge`, which lets in TCP 80 and 443; Hetzner combines
- * the rules of every firewall on a server. See docs/adapters/hetzner.md.
+ * the rules of every firewall on a server. A machine whose services have public
+ * ports gets a firewall of its own, `tramline-ports-<server ID>`, for as long as
+ * they do. See docs/adapters/hetzner.md.
  */
 
 export const LABEL = 'tramline';
 export const MESH_PORT = 51820;
 export const MESH_FIREWALL = 'tramline-mesh';
 export const EDGE_FIREWALL = 'tramline-edge';
+/** Each machine's own firewall for its services' public ports, before its ID. */
+export const PORTS_FIREWALL = 'tramline-ports';
 /** The ports an edge node serves public domains on. */
 export const EDGE_PORTS = ['80', '443'];
 export const SSH_KEY = 'tramline-no-login';
 export const DEFAULT_IMAGE = 'ubuntu-24.04';
 const ANYWHERE = ['0.0.0.0/0', '::/0'];
+
+/**
+ * Hetzner's limits on a firewall and a server. All of a firewall's inbound
+ * rules for one source count as one effective rule.
+ * https://docs.hetzner.com/cloud/firewalls/faq/
+ * https://docs.hetzner.cloud/reference/cloud#firewall-actions-set-rules
+ */
+export const MAX_RULES = 50;
+export const MAX_EFFECTIVE_RULES = 500;
+export const MAX_SOURCES_PER_RULE = 100;
+export const MAX_FIREWALLS_PER_SERVER = 5;
 
 const credentials = z.object({
 	token: z.string().trim().min(1).regex(/^\S+$/, 'API token cannot contain whitespace').meta({
@@ -120,6 +138,7 @@ interface Firewall {
 	name: string;
 	labels?: Labels;
 	rules?: Rule[];
+	applied_to?: { type: string; server?: { id: number } | null }[];
 }
 
 interface PrimaryIp {
@@ -146,6 +165,45 @@ const EDGE_RULES: Rule[] = EDGE_PORTS.map((port) => ({
 	port,
 	source_ips: ANYWHERE
 }));
+
+/** A firewall's rules for public ports; throws when Hetzner has no room for them. */
+function portRules(ports: PortSources[]): Rule[] {
+	const rules = ports.flatMap(({ port, sources }) => {
+		const chunks: string[][] = [];
+		for (let i = 0; i < sources.length; i += MAX_SOURCES_PER_RULE) {
+			chunks.push(sources.slice(i, i + MAX_SOURCES_PER_RULE));
+		}
+		return chunks.map((source_ips) => ({
+			description: 'Tramline: a service’s public port',
+			direction: 'in' as const,
+			protocol: 'tcp',
+			port: String(port),
+			source_ips
+		}));
+	});
+	if (rules.length > MAX_RULES) {
+		throw new AdapterError(
+			`Hetzner Cloud allows ${MAX_RULES} rules in a firewall, and this server's public ports need ${rules.length}. Open fewer ports on it.`
+		);
+	}
+	const sources = new Set(ports.flatMap((p) => p.sources)).size;
+	if (sources > MAX_EFFECTIVE_RULES) {
+		throw new AdapterError(
+			`Hetzner Cloud allows ${MAX_EFFECTIVE_RULES} different addresses in a firewall, and this server's public ports list ${sources}. Combine some into ranges.`
+		);
+	}
+	return rules;
+}
+
+/** Rules as a string, whatever order Hetzner gives them in. */
+const rulesKey = (rules: Rule[]) =>
+	JSON.stringify(
+		rules
+			.map((r) =>
+				[r.direction, r.protocol, r.port ?? '', ...[...(r.source_ips ?? [])].sort()].join()
+			)
+			.sort()
+	);
 
 const ours = (labels: Labels | undefined, kind: string) => labels?.[LABEL] === kind;
 
@@ -251,6 +309,130 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 		}
 	}
 
+	/** A machine's own firewall for public ports, and whether Tramline made it for that machine alone. */
+	async function findPortsFirewall(api: HetznerClient, id: string) {
+		const firewall = await findFirewall(api, `${PORTS_FIREWALL}-${id}`);
+		if (!firewall) return null;
+		const elsewhere = (firewall.applied_to ?? []).some(
+			(to) => to.type !== 'server' || String(to.server?.id) !== id
+		);
+		return { firewall, mine: ours(firewall.labels, 'ports'), elsewhere };
+	}
+
+	/** The same, but throws when it isn't Tramline's to change. */
+	async function ownPortsFirewall(api: HetznerClient, id: string) {
+		const found = await findPortsFirewall(api, id);
+		if (!found) return null;
+		const { firewall, mine, elsewhere } = found;
+		if (!mine) {
+			throw new AdapterError(
+				`The firewall ${firewall.name} wasn't created by Tramline, so it was left alone. Rename or delete it, then try again.`
+			);
+		}
+		if (elsewhere) {
+			throw new AdapterError(
+				`The firewall ${firewall.name} is applied to more than its own server, so it was left alone. Remove it from the others, then try again.`
+			);
+		}
+		return firewall;
+	}
+
+	/** Deletes a firewall that's off its server; Hetzner may take a moment to notice that it is. */
+	async function deleteFirewall(api: HetznerClient, firewall: Firewall) {
+		await pollUntil(
+			async () => {
+				try {
+					await api.call('DELETE', `firewalls/${firewall.id}`);
+				} catch (error) {
+					if (error instanceof HetznerError && error.code === 'resource_in_use') return null;
+					if (!(error instanceof HetznerError && error.status === 404)) throw error;
+				}
+				return true;
+			},
+			{
+				pollMs: options.pollMs ?? 2_000,
+				timeoutMs: options.detachTimeoutMs ?? 60_000,
+				timeoutMessage: `Hetzner Cloud still has the firewall ${firewall.name} in use, so it couldn’t be deleted`
+			}
+		);
+	}
+
+	/** Cleans up after a server that's gone. Someone else's firewall stays. */
+	async function removePortsFirewall(api: HetznerClient, id: string) {
+		const found = await findPortsFirewall(api, id);
+		if (found?.mine && !found.elsewhere) await deleteFirewall(api, found.firewall);
+	}
+
+	const onServer = (server: Server) => [{ type: 'server', server: { id: server.id } }];
+
+	/** Applies a firewall to a server, or takes it off; fine when that's how it is already. */
+	async function applyFirewall(api: HetznerClient, firewall: number, server: Server, on: boolean) {
+		const resources = onServer(server);
+		try {
+			const result = await api.call<{ actions?: Action[] }>(
+				'POST',
+				`firewalls/${firewall}/actions/${on ? 'apply_to_resources' : 'remove_from_resources'}`,
+				on ? { apply_to: resources } : { remove_from: resources }
+			);
+			await waitAll(api, result.actions);
+		} catch (error) {
+			const done = on ? 'firewall_already_applied' : 'firewall_resource_not_found';
+			if (error instanceof HetznerError && error.code === done) return;
+			throw error;
+		}
+	}
+
+	/** Makes the server's ports firewall if it has none, and gives it exactly these rules. */
+	async function openPorts(
+		api: HetznerClient,
+		server: Server,
+		rules: Rule[],
+		retry = true
+	): Promise<void> {
+		const found = await ownPortsFirewall(api, String(server.id));
+		const applied = server.public_net?.firewalls ?? [];
+		const here = applied.find((f) => f.id === found?.id);
+		if (!here && applied.length >= MAX_FIREWALLS_PER_SERVER) {
+			throw new AdapterError(
+				`${server.name} has ${applied.length} firewalls, the most Hetzner Cloud allows, and its public ports need one. Remove one of your own from it, then try again.`
+			);
+		}
+		if (found) {
+			// the rules first, so applying it never opens what an earlier call left in it. Hetzner
+			// keeps rules it hasn't put on the server yet as "pending": those are sent again
+			if (rulesKey(found.rules ?? []) !== rulesKey(rules) || (here && here.status !== 'applied')) {
+				const result = await api.call<{ actions?: Action[] }>(
+					'POST',
+					`firewalls/${found.id}/actions/set_rules`,
+					{ rules }
+				);
+				await waitAll(api, result.actions);
+			}
+			if (!here) await applyFirewall(api, found.id, server, true);
+			return;
+		}
+		try {
+			const created = await api.call<{ actions?: Action[] }>('POST', 'firewalls', {
+				name: `${PORTS_FIREWALL}-${server.id}`,
+				labels: { [LABEL]: 'ports' },
+				rules,
+				apply_to: onServer(server)
+			});
+			await waitAll(api, created.actions);
+		} catch (error) {
+			// another call for this server made it first
+			if (retry && error instanceof HetznerError && error.code === 'uniqueness_error') {
+				return openPorts(api, server, rules, false);
+			}
+			if (error instanceof HetznerError && error.code === 'resource_limit_exceeded') {
+				throw new AdapterError(
+					'The account has reached Hetzner Cloud’s limit of 50 firewalls across its projects, and each server with public ports needs one. Delete firewalls you don’t use, then try again.'
+				);
+			}
+			throw error;
+		}
+	}
+
 	/** The project's throwaway SSH key, so Hetzner makes no root password. */
 	async function ensureSshKey(api: HetznerClient, retry = true): Promise<void> {
 		const { ssh_keys } = await api.get<{ ssh_keys: { id: number; labels?: Labels }[] }>(
@@ -314,6 +496,7 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			restart: true,
 			// the disk stays as it is, so the server can move back to a smaller type;
 			// its primary IP stays with it
@@ -516,17 +699,20 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 		async destroyNode(creds, id) {
 			const api = client(creds);
 			const server = await find(api, id);
-			if (!server) return;
-			if (!ours(server.labels, 'node')) {
-				throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+			if (server) {
+				if (!ours(server.labels, 'node')) {
+					throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+				}
+				try {
+					const result = await api.call<{ action?: Action }>('DELETE', `servers/${server.id}`);
+					await api.wait(result?.action);
+				} catch (error) {
+					if (!(error instanceof HetznerError && error.status === 404)) throw error;
+				}
 			}
-			try {
-				const result = await api.call<{ action?: Action }>('DELETE', `servers/${server.id}`);
-				await api.wait(result?.action);
-			} catch (error) {
-				if (error instanceof HetznerError && error.status === 404) return;
-				throw error;
-			}
+			// after the server, as a firewall in use can't be deleted; and when the
+			// server is already gone, as an earlier try may have stopped here
+			await removePortsFirewall(api, id);
 		},
 
 		// a reset is a hard one, like the reset button; a server that's off is powered on
@@ -644,19 +830,33 @@ export function hetznerAdapter(options: ClientOptions = {}) {
 			}
 			const applied = (server.public_net?.firewalls ?? []).some((f) => f.id === firewall);
 			if (applied === open) return;
-			const resources = [{ type: 'server', server: { id: server.id } }];
-			try {
-				const result = await api.call<{ actions?: Action[] }>(
-					'POST',
-					`firewalls/${firewall}/actions/${open ? 'apply_to_resources' : 'remove_from_resources'}`,
-					open ? { apply_to: resources } : { remove_from: resources }
-				);
-				await waitAll(api, result.actions);
-			} catch (error) {
-				const done = open ? 'firewall_already_applied' : 'firewall_resource_not_found';
-				if (error instanceof HetznerError && error.code === done) return;
-				throw error;
+			await applyFirewall(api, firewall, server, open);
+		},
+
+		// a firewall of the server's own, next to the mesh's and the edge's: Hetzner combines them,
+		// and set_rules swaps its whole list at once, so a port that stays never closes
+		// https://docs.hetzner.cloud/reference/cloud#firewall-actions-set-rules
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const rules = portRules(portSources(ports));
+			const server = await find(api, id);
+			if (!server) {
+				// a machine that's gone has nothing open
+				if (rules.length) throw new AdapterError(`There is no server ${id}`);
+				await removePortsFirewall(api, id);
+				return;
 			}
+			if (!ours(server.labels, 'node')) {
+				throw new AdapterError(`${server.name} wasn't created by Tramline, so it was left alone`);
+			}
+			if (rules.length) {
+				await openPorts(api, server, rules);
+				return;
+			}
+			const firewall = await ownPortsFirewall(api, String(server.id));
+			if (!firewall) return;
+			await applyFirewall(api, firewall.id, server, false);
+			await deleteFirewall(api, firewall);
 		}
 	});
 	return adapter;

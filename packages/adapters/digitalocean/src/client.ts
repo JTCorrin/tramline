@@ -15,6 +15,8 @@ export interface ClientOptions {
 	/** How often to check a running action; tests make it fast. */
 	pollMs?: number;
 	actionTimeoutMs?: number;
+	/** How long DigitalOcean may take to put a firewall's changes on its Droplet. */
+	firewallTimeoutMs?: number;
 }
 
 /** A DigitalOcean error, with the `id` DigitalOcean gives (`not_found`, `unprocessable_entity`, …). */

@@ -1,4 +1,4 @@
-import { conformance, type NodeSpec } from '@tramline/adapter-sdk';
+import { conformance, portSources, type NodeSpec } from '@tramline/adapter-sdk';
 import { createHash, createHmac } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -22,6 +22,9 @@ import { parseXml, text } from './xml';
  * its own, not with the client's code) and keeps instances, security groups
  * and their rules. Instances go pending → running, and shutting-down →
  * terminated, one describe at a time; terminated ones stay listed, as in EC2.
+ * Group names are unique in a VPC, a rule can't be added twice, a group has at
+ * most `ruleLimit` rules, an instance is in one to five groups, and a group an
+ * instance still uses can't be deleted, until it's terminated.
  * A fake Price List API answers GetProducts, checking its signature too, and
  * DescribeSpotPriceHistory answers with two pages of current spot prices.
  */
@@ -49,7 +52,27 @@ interface Instance {
 }
 
 let instances: Instance[];
-let groups: { id: string; region: string; name: string; vpc: string; rules: string[] }[];
+interface Rule {
+	id: string;
+	/** `tcp/25`. */
+	port: string;
+	/** An IPv4 or IPv6 block. */
+	cidr: string;
+}
+interface Group {
+	id: string;
+	region: string;
+	name: string;
+	vpc: string;
+	tags: Record<string, string>;
+	rules: Rule[];
+}
+let groups: Group[];
+let ruleLimit: number;
+/** How many deletes of a group AWS refuses after the last instance has left it. */
+let slowDetach: number;
+/** Runs before an action, e.g. to look at the state then, or to fail it with a code. */
+let before: ((action: string, params: Record<string, string>) => string | void) | null;
 let actions: string[];
 /** Instances rebooted, by ID. */
 let reboots: string[];
@@ -78,7 +101,18 @@ function reset() {
 			groups: ['sg-theirs']
 		}
 	];
-	groups = [];
+	const theirs = (id: string) => ({
+		id,
+		region: 'us-east-1',
+		name: id,
+		vpc: 'vpc-1',
+		tags: {},
+		rules: []
+	});
+	groups = [theirs('sg-theirs'), theirs('sg-default')];
+	ruleLimit = 60;
+	slowDetach = 0;
+	before = null;
 	actions = [];
 	reboots = [];
 	full = new Set();
@@ -130,6 +164,22 @@ function expectedSignature(
 		.update(`AWS4-HMAC-SHA256\n${date}\n${scope}\n${sha(canonical)}`)
 		.digest('hex');
 }
+
+/** What a numbered list holds: `GroupId.1`, `GroupId.2`, … */
+const listOf = (params: Record<string, string>, name: string) => {
+	const found: string[] = [];
+	for (let n = 1; params[`${name}.${n}`]; n++) found.push(params[`${name}.${n}`]!);
+	return found;
+};
+
+const tagsOf = (params: Record<string, string>) => {
+	const found: Record<string, string> = {};
+	for (let n = 1; params[`TagSpecification.1.Tag.${n}.Key`]; n++) {
+		found[params[`TagSpecification.1.Tag.${n}.Key`]!] =
+			params[`TagSpecification.1.Tag.${n}.Value`]!;
+	}
+	return found;
+};
 
 /** EC2's Filter.N.Name / Filter.N.Value.M, back into a map. */
 function filtersOf(params: Record<string, string>) {
@@ -295,6 +345,8 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		);
 	}
 	const filters = filtersOf(params);
+	const failure = before?.(action, params);
+	if (failure) return awsError(400, failure, `${action} failed with ${failure}`);
 
 	switch (action) {
 		case 'DescribeRegions':
@@ -357,26 +409,97 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			const found = groups.filter(
 				(g) =>
 					g.region === region &&
-					g.name === filters['group-name']![0] &&
-					g.vpc === filters['vpc-id']![0]
+					Object.entries(filters).every(([name, values]) => {
+						if (name === 'group-name') return values.includes(g.name);
+						if (name === 'vpc-id') return values.includes(g.vpc);
+						return values.includes(g.tags[name.replace(/^tag:/, '')] ?? '');
+					})
 			);
 			return xml(
 				action,
-				`<securityGroupInfo>${items(found.map((g) => `<groupId>${g.id}</groupId>`))}</securityGroupInfo>`
+				`<securityGroupInfo>${items(found.map((g) => `<groupId>${g.id}</groupId><groupName>${g.name}</groupName><vpcId>${g.vpc}</vpcId><tagSet>${items(Object.entries(g.tags).map(([k, v]) => `<key>${k}</key><value>${v}</value>`))}</tagSet>`))}</securityGroupInfo>`
+			);
+		}
+		case 'DescribeSecurityGroupRules': {
+			const group = groups.find((g) => g.id === filters['group-id']![0]);
+			return xml(
+				action,
+				`<securityGroupRuleSet>${items([
+					...(group?.rules ?? []).map((r) => {
+						const [protocol, port] = r.port.split('/');
+						const cidr = r.cidr.includes(':') ? 'cidrIpv6' : 'cidrIpv4';
+						return `<securityGroupRuleId>${r.id}</securityGroupRuleId><isEgress>false</isEgress><ipProtocol>${protocol}</ipProtocol><fromPort>${port}</fromPort><toPort>${port}</toPort><${cidr}>${r.cidr}</${cidr}>`;
+					}),
+					// every new group lets everything out
+					'<securityGroupRuleId>sgr-out</securityGroupRuleId><isEgress>true</isEgress><ipProtocol>-1</ipProtocol><fromPort>-1</fromPort><toPort>-1</toPort><cidrIpv4>0.0.0.0/0</cidrIpv4>'
+				])}</securityGroupRuleSet>`
 			);
 		}
 		case 'CreateSecurityGroup': {
+			// https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateSecurityGroup.html
+			if (!/^[\w .\-:/()#,@[\]+=&;{}!$*]{1,255}$/.test(params.GroupDescription ?? '')) {
+				return awsError(400, 'InvalidParameterValue', 'Invalid security group description');
+			}
+			if (groups.some((g) => g.region === region && g.name === params.GroupName)) {
+				return awsError(400, 'InvalidGroup.Duplicate', `${params.GroupName} already exists`);
+			}
 			const id = `sg-${++seq}`;
-			groups.push({ id, region, name: params.GroupName!, vpc: params.VpcId!, rules: [] });
+			groups.push({
+				id,
+				region,
+				name: params.GroupName!,
+				vpc: params.VpcId!,
+				tags: tagsOf(params),
+				rules: []
+			});
 			return xml(action, `<return>true</return><groupId>${id}</groupId>`);
 		}
 		case 'AuthorizeSecurityGroupIngress': {
 			const group = groups.find((g) => g.id === params.GroupId)!;
-			const rule = `${params['IpPermissions.1.IpProtocol']}/${params['IpPermissions.1.FromPort']} ${params['IpPermissions.1.IpRanges.1.CidrIp']} ${params['IpPermissions.1.Ipv6Ranges.1.CidrIpv6']}`;
-			if (group.rules.includes(rule)) {
+			const rules: Rule[] = [];
+			for (let n = 1; params[`IpPermissions.${n}.IpProtocol`]; n++) {
+				const rule = `IpPermissions.${n}`;
+				expect(params[`${rule}.ToPort`]).toBe(params[`${rule}.FromPort`]);
+				for (const [key, cidr] of Object.entries(params)) {
+					if (!key.startsWith(`${rule}.Ip`) || !/Cidr/.test(key)) continue;
+					rules.push({
+						id: `sgr-${++seq}`,
+						port: `${params[`${rule}.IpProtocol`]}/${params[`${rule}.FromPort`]}`,
+						cidr
+					});
+				}
+			}
+			// all of them, or none
+			if (group.rules.some((r) => rules.some((n) => n.port === r.port && n.cidr === r.cidr))) {
 				return awsError(400, 'InvalidPermission.Duplicate', 'the specified rule already exists');
 			}
-			group.rules.push(rule);
+			if (group.rules.length + rules.length > ruleLimit) {
+				return awsError(
+					400,
+					'RulesPerSecurityGroupLimitExceeded',
+					'The maximum number of rules per security group has been reached.'
+				);
+			}
+			group.rules.push(...rules);
+			return xml(action, '<return>true</return>');
+		}
+		case 'RevokeSecurityGroupIngress': {
+			const group = groups.find((g) => g.id === params.GroupId)!;
+			const ids = listOf(params, 'SecurityGroupRuleId');
+			if (!ids.every((id) => group.rules.some((r) => r.id === id))) {
+				return awsError(400, 'InvalidSecurityGroupRuleId.NotFound', 'The rule does not exist');
+			}
+			group.rules = group.rules.filter((r) => !ids.includes(r.id));
+			return xml(action, '<return>true</return>');
+		}
+		case 'DeleteSecurityGroup': {
+			const group = groups.find((g) => g.id === params.GroupId);
+			if (!group) return awsError(400, 'InvalidGroup.NotFound', 'The group does not exist');
+			const used = instances.some((i) => i.state !== 'terminated' && i.groups.includes(group.id));
+			if (used || slowDetach-- > 0) {
+				return awsError(400, 'DependencyViolation', `resource ${group.id} has a dependent object`);
+			}
+			groups = groups.filter((g) => g !== group);
 			return xml(action, '<return>true</return>');
 		}
 		case 'DescribeSpotPriceHistory': {
@@ -453,16 +576,11 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			if (spotQuota && params['InstanceMarketOptions.MarketType'] === 'spot') {
 				return awsError(400, 'MaxSpotInstanceCountExceeded', 'Max spot instance count exceeded');
 			}
-			const tags: Record<string, string> = {};
-			for (let n = 1; params[`TagSpecification.1.Tag.${n}.Key`]; n++) {
-				tags[params[`TagSpecification.1.Tag.${n}.Key`]!] =
-					params[`TagSpecification.1.Tag.${n}.Value`]!;
-			}
 			const instance: Instance = {
 				id: `i-${String(++seq).padStart(17, '0')}`,
 				region,
 				state: 'pending',
-				tags,
+				tags: tagsOf(params),
 				params,
 				groups: [params['NetworkInterface.1.SecurityGroupId.1'] ?? 'sg-default']
 			};
@@ -483,10 +601,22 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				instance.params.InstanceType = params['InstanceType.Value'];
 				return xml(action, '<return>true</return>');
 			}
-			instance.groups = Object.entries(params)
-				.filter(([k]) => /^GroupId\.\d+$/.test(k))
-				.sort(([a], [b]) => Number(a.slice(8)) - Number(b.slice(8)))
-				.map(([, v]) => v);
+			const ids = listOf(params, 'GroupId');
+			expect(ids.length).toBeGreaterThan(0);
+			expect(new Set(ids).size).toBe(ids.length);
+			for (const id of ids) {
+				if (!groups.some((g) => g.id === id)) {
+					return awsError(
+						400,
+						'InvalidGroup.NotFound',
+						`The security group '${id}' does not exist`
+					);
+				}
+			}
+			if (ids.length > 5) {
+				return awsError(400, 'SecurityGroupsPerInterfaceLimitExceeded', 'Too many groups.');
+			}
+			instance.groups = ids;
 			return xml(action, '<return>true</return>');
 		}
 		case 'StopInstances': {
@@ -517,7 +647,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 const fetcher = (async (input: string | URL, init: RequestInit = {}) =>
 	handle(new URL(String(input)), init)) as typeof fetch;
 
-const adapter = awsAdapter({ fetch: fetcher, now: () => clock, stopPollMs: 1 });
+const adapter = awsAdapter({ fetch: fetcher, now: () => clock, stopPollMs: 1, groupPollMs: 1 });
 /** An adapter with a price cache of its own. */
 const fresh = () => awsAdapter({ fetch: fetcher, now: () => clock });
 const later = (ms: number) => (clock = new Date(clock.getTime() + ms));
@@ -544,6 +674,16 @@ const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 	...overrides
 });
 
+/** A group's inbound rules, as `tcp/25 0.0.0.0/0`. */
+const rulesOf = (name: string) =>
+	groups
+		.find((g) => g.name === name)
+		?.rules.map((r) => `${r.port} ${r.cidr}`)
+		.sort();
+/** The groups Tramline made. */
+const tramlineGroups = () => groups.filter((g) => g.name.startsWith('tramline-'));
+const calls = (action: string) => actions.filter((a) => a.endsWith(` ${action}`)).length;
+
 beforeEach(reset);
 
 describe('AWS adapter', () => {
@@ -556,6 +696,9 @@ describe('AWS adapter', () => {
 			pollMs: 1
 		});
 		expect(steps).toContain('no orphans');
+		expect(steps).toContain('setPorts');
+		// the shared groups stay for the next node; the instance's own is gone
+		expect(tramlineGroups().map((g) => g.name)).toEqual(['tramline-mesh', 'tramline-edge']);
 		expect(instances.filter((i) => i.state !== 'terminated').map((i) => i.tags.Name)).toEqual([
 			'theirs'
 		]);
@@ -813,16 +956,11 @@ describe('AWS adapter', () => {
 		expect(userData).toContain("--token 'tljoin_abc'");
 		expect(userData).toContain(`ADDRESS=$(${METADATA_ADDRESS} || true)`);
 
-		expect(groups).toEqual([
-			expect.objectContaining({
-				name: 'tramline-mesh',
-				vpc: 'vpc-1',
-				rules: ['udp/51820 0.0.0.0/0 ::/0']
-			})
-		]);
+		expect(tramlineGroups().map((g) => [g.name, g.vpc])).toEqual([['tramline-mesh', 'vpc-1']]);
+		expect(rulesOf('tramline-mesh')).toEqual(['udp/51820 0.0.0.0/0', 'udp/51820 ::/0']);
 		// a second node reuses the group and its rule
 		await adapter.createNode(creds(), spec({ name: 'second' }));
-		expect(groups).toHaveLength(1);
+		expect(tramlineGroups()).toHaveLength(1);
 
 		expect(await adapter.getNode(creds(), node.id)).toMatchObject({
 			status: 'provisioning',
@@ -910,7 +1048,7 @@ describe('AWS adapter', () => {
 		);
 		await adapter.createNode(creds({ openMeshPort: false }), spec({ name: 'closed' }));
 		expect(instances.at(-1)!.params['NetworkInterface.1.SecurityGroupId.1']).toBeUndefined();
-		expect(groups).toHaveLength(1);
+		expect(tramlineGroups()).toHaveLength(1);
 		noDefaultVpc = true;
 		await expect(adapter.createNode(creds(), spec({ name: 'novpc' }))).rejects.toThrow(
 			/Create default VPC/
@@ -933,16 +1071,17 @@ describe('AWS adapter', () => {
 		const node = await adapter.createNode(creds(), spec());
 		const instance = instances.at(-1)!;
 		await adapter.setEdge!(creds(), node.id, true);
-		expect(groups.find((g) => g.name === 'tramline-edge')).toMatchObject({
-			vpc: 'vpc-1',
-			rules: ['tcp/80 0.0.0.0/0 ::/0', 'tcp/443 0.0.0.0/0 ::/0']
-		});
+		expect(groups.find((g) => g.name === 'tramline-edge')!.vpc).toBe('vpc-1');
+		expect(rulesOf('tramline-edge')).toEqual([
+			'tcp/443 0.0.0.0/0',
+			'tcp/443 ::/0',
+			'tcp/80 0.0.0.0/0',
+			'tcp/80 ::/0'
+		]);
 		const edge = groups.find((g) => g.name === 'tramline-edge')!.id;
 		// the mesh group stays, and the mesh group's rules are untouched
 		expect(instance.groups).toEqual(['sg-1', edge]);
-		expect(groups.find((g) => g.name === 'tramline-mesh')!.rules).toEqual([
-			'udp/51820 0.0.0.0/0 ::/0'
-		]);
+		expect(rulesOf('tramline-mesh')).toEqual(['udp/51820 0.0.0.0/0', 'udp/51820 ::/0']);
 
 		// opening again changes nothing; a second node reuses the group
 		await adapter.setEdge!(creds(), node.id, true);
@@ -1071,6 +1210,303 @@ describe('AWS adapter', () => {
 		expect(instanceName('a<b>c')).toBe('a-b-c');
 		expect(instanceName('x'.repeat(80))).toHaveLength(63);
 		expect(instanceName('')).toBe('tramline-node');
+	});
+});
+
+describe('public ports on AWS', () => {
+	const ANYONE = ['0.0.0.0/0'];
+	const mail = { port: 25, allow: ANYONE };
+	const imaps = { port: 993, allow: ANYONE };
+	const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+	const GONE = 'us-east-1/i-0123456789abcdef0';
+	const THEIRS = 'us-east-1/i-0000000000000aaaa';
+
+	/** A node, its instance, and the name of its group for public ports. */
+	async function machine(name = 'aws-node') {
+		const { id } = await adapter.createNode(creds(), spec({ name }));
+		const instance = instances.at(-1)!;
+		instance.state = 'running';
+		return { id, instance, group: `tramline-ports-${instance.id}` };
+	}
+	const idOf = (name: string) => groups.find((g) => g.name === name)?.id;
+	/** What the internet can connect to on an instance, whichever group opens it. */
+	const open = (instance: Instance) =>
+		instance.groups.flatMap((id) => rulesOf(groups.find((g) => g.id === id)!.name)!).sort();
+
+	it('opens ports to one instance through a security group of its own', async () => {
+		const { id, instance, group } = await machine();
+		const other = await machine('other');
+		await adapter.setPorts!(creds(), id, [mail, admin]);
+		expect(rulesOf(group)).toEqual([
+			'tcp/25 0.0.0.0/0',
+			'tcp/9443 198.51.100.0/24',
+			'tcp/9443 203.0.113.7/32'
+		]);
+		expect(groups.find((g) => g.name === group)).toMatchObject({
+			vpc: 'vpc-1',
+			tags: { tramline: 'ports' }
+		});
+		expect(instance.groups).toEqual([idOf('tramline-mesh'), idOf(group)]);
+		expect(other.instance.groups).toEqual([idOf('tramline-mesh')]);
+
+		// asked again, nothing changes
+		const changes = () =>
+			actions.filter((a) => /Authorize|Revoke|Modify|Create|Delete/.test(a)).length;
+		const before = changes();
+		await adapter.setPorts!(creds(), id, [admin, mail]);
+		expect(changes()).toBe(before);
+	});
+
+	it('changes addresses and drops a port without closing the ones that stay', async () => {
+		const { id, instance, group } = await machine();
+		await adapter.setPorts!(creds(), id, [mail, imaps, admin]);
+		const seen: string[][] = [];
+		before = () => void seen.push(open(instance));
+		await adapter.setPorts!(creds(), id, [mail, { ...admin, allow: ['203.0.113.8'] }]);
+		expect(rulesOf(group)).toEqual(['tcp/25 0.0.0.0/0', 'tcp/9443 203.0.113.8/32']);
+		for (const rules of seen) {
+			expect(rules).toContain('tcp/25 0.0.0.0/0');
+			expect(rules.some((r) => r.startsWith('tcp/9443'))).toBe(true);
+		}
+		expect(calls('ModifyInstanceAttribute')).toBe(1);
+	});
+
+	it('closes them all by leaving the group and deleting it', async () => {
+		const { id, instance, group } = await machine();
+		await adapter.setPorts!(creds(), id, [mail]);
+		// AWS takes a moment to see the instance has left
+		slowDetach = 2;
+		await adapter.setPorts!(creds(), id, []);
+		expect(instance.groups).toEqual([idOf('tramline-mesh')]);
+		expect(idOf(group)).toBeUndefined();
+		const before = calls('DeleteSecurityGroup');
+		await adapter.setPorts!(creds(), id, []);
+		expect(calls('DeleteSecurityGroup')).toBe(before);
+	});
+
+	it('empties the group rather than leaving the instance without one', async () => {
+		const { id, instance, group } = await machine();
+		await adapter.setPorts!(creds(), id, [mail]);
+		instance.groups = [idOf(group)!];
+		await adapter.setPorts!(creds(), id, []);
+		expect(instance.groups).toEqual([idOf(group)]);
+		expect(rulesOf(group)).toEqual([]);
+		// it can only be deleted once the instance is gone
+		await adapter.destroyNode(creds(), id);
+		expect(idOf(group)).toBeDefined();
+		instance.state = 'terminated';
+		await adapter.destroyNode(creds(), id);
+		expect(idOf(group)).toBeUndefined();
+	});
+
+	it('leaves the edge ports alone, whichever comes first', async () => {
+		const { id, instance, group } = await machine();
+		const edge = ['tcp/443 0.0.0.0/0', 'tcp/443 ::/0', 'tcp/80 0.0.0.0/0', 'tcp/80 ::/0'];
+		const mesh = ['udp/51820 0.0.0.0/0', 'udp/51820 ::/0'];
+		await adapter.setPorts!(creds(), id, [mail]);
+		await adapter.setEdge!(creds(), id, true);
+		expect(open(instance)).toEqual(['tcp/25 0.0.0.0/0', ...edge, ...mesh]);
+		await adapter.setPorts!(creds(), id, []);
+		expect(open(instance)).toEqual([...edge, ...mesh]);
+		await adapter.setPorts!(creds(), id, [imaps]);
+		await adapter.setEdge!(creds(), id, false);
+		expect(open(instance)).toEqual(['tcp/993 0.0.0.0/0', ...mesh]);
+		expect(rulesOf(group)).toEqual(['tcp/993 0.0.0.0/0']);
+	});
+
+	it('removes rules someone added to the group, whatever they let in', async () => {
+		const { id, group } = await machine();
+		await adapter.setPorts!(creds(), id, [mail]);
+		groups
+			.find((g) => g.name === group)!
+			.rules.push(
+				{ id: 'sgr-x', port: 'tcp/22', cidr: '0.0.0.0/0' },
+				{ id: 'sgr-y', port: 'tcp/25', cidr: '::/0' }
+			);
+		await adapter.setPorts!(creds(), id, [mail]);
+		expect(rulesOf(group)).toEqual(['tcp/25 0.0.0.0/0']);
+	});
+
+	it.each([
+		'CreateSecurityGroup',
+		'AuthorizeSecurityGroupIngress',
+		'RevokeSecurityGroupIngress',
+		'ModifyInstanceAttribute',
+		'DeleteSecurityGroup'
+	])('finishes on a retry when %s fails part-way', async (action) => {
+		const { id, instance, group } = await machine();
+		const fail = () => (before = (a) => (a === action ? 'InternalFailure' : undefined));
+		const attempt = async (ports: Parameters<NonNullable<typeof adapter.setPorts>>[2]) => {
+			fail();
+			await adapter.setPorts!(creds(), id, ports).catch((error: Error) =>
+				expect(error.message).toContain(action)
+			);
+			before = null;
+			await adapter.setPorts!(creds(), id, ports);
+		};
+		await attempt([mail, admin]);
+		expect(rulesOf(group)).toHaveLength(3);
+		expect(instance.groups).toContain(idOf(group));
+		await attempt([mail]);
+		expect(rulesOf(group)).toEqual(['tcp/25 0.0.0.0/0']);
+		await attempt([]);
+		expect(instance.groups).toEqual([idOf('tramline-mesh')]);
+		expect(idOf(group)).toBeUndefined();
+	});
+
+	it('uses the group a call made whose answer was lost, and waits for AWS to catch up', async () => {
+		const { id, instance, group } = await machine();
+		let hidden = 1;
+		let unknown = 2;
+		before = (action, params) => {
+			// the group is there, but isn't listed the first time
+			if (action === 'DescribeSecurityGroups' && hidden-- > 0) {
+				groups.push({
+					id: 'sg-lost',
+					region: 'us-east-1',
+					name: group,
+					vpc: 'vpc-1',
+					tags: { tramline: 'ports' },
+					rules: []
+				});
+				params['Filter.1.Value.1'] = 'nothing';
+				return;
+			}
+			if (action === 'AuthorizeSecurityGroupIngress' && unknown-- > 0) {
+				return 'InvalidGroup.NotFound';
+			}
+		};
+		await adapter.setPorts!(creds(), id, [mail]);
+		expect(instance.groups).toContain('sg-lost');
+		expect(rulesOf(group)).toEqual(['tcp/25 0.0.0.0/0']);
+	});
+
+	it('makes room by removing old rules first when both sets don’t fit', async () => {
+		const { id, group } = await machine();
+		ruleLimit = 3;
+		await adapter.setPorts!(creds(), id, [mail, admin]);
+		const allow = ['203.0.113.8', '203.0.113.9'];
+		await adapter.setPorts!(creds(), id, [mail, { ...admin, allow }]);
+		expect(rulesOf(group)).toEqual([
+			'tcp/25 0.0.0.0/0',
+			'tcp/9443 203.0.113.8/32',
+			'tcp/9443 203.0.113.9/32'
+		]);
+		await expect(
+			adapter.setPorts!(creds(), id, [mail, imaps, { ...admin, allow }])
+		).rejects.toThrow(/rules per security group in us-east-1.*Service Quotas/);
+		// those that were open still are
+		expect(rulesOf(group)).toHaveLength(3);
+	});
+
+	it('says so when the instance has no room for another group', async () => {
+		const { id, instance } = await machine();
+		for (const n of [1, 2, 3, 4]) {
+			groups.push({ ...groups[0]!, id: `sg-x${n}`, name: `x${n}`, rules: [] });
+			instance.groups.push(`sg-x${n}`);
+		}
+		await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(
+			/as many security groups as us-east-1 allows/
+		);
+	});
+
+	it('changes two instances at once without mixing them up', async () => {
+		const [a, b] = [await machine('a'), await machine('b')];
+		await Promise.all([
+			adapter.setPorts!(creds(), a.id, [mail]),
+			adapter.setPorts!(creds(), b.id, [imaps])
+		]);
+		await Promise.all([
+			adapter.setPorts!(creds(), a.id, []),
+			adapter.setPorts!(creds(), b.id, [imaps, admin])
+		]);
+		expect(idOf(a.group)).toBeUndefined();
+		expect(rulesOf(b.group)).toHaveLength(3);
+		expect(b.instance.groups).toContain(idOf(b.group));
+	});
+
+	it('leaves instances and groups it didn’t create alone', async () => {
+		await expect(adapter.setPorts!(creds(), THEIRS, [mail])).rejects.toThrow(/left alone/);
+		await expect(adapter.setPorts!(creds(), THEIRS, [])).rejects.toThrow(/left alone/);
+		expect(instances[0]!.groups).toEqual(['sg-theirs']);
+
+		const { id, instance, group } = await machine();
+		groups.push({ ...groups[0]!, id: 'sg-same', name: group, rules: [] });
+		for (const ports of [[mail], []]) {
+			await expect(adapter.setPorts!(creds(), id, ports)).rejects.toThrow(
+				`The security group ${group} wasn't created by Tramline, so it was left alone`
+			);
+		}
+		await adapter.destroyNode(creds(), id);
+		expect(idOf(group)).toBe('sg-same');
+		expect(instance.groups).not.toContain('sg-same');
+	});
+
+	it('closes a machine that is gone, but can’t open it', async () => {
+		await adapter.setPorts!(creds(), GONE, []);
+		await expect(adapter.setPorts!(creds(), GONE, [mail])).rejects.toThrow(/There is no instance/);
+	});
+
+	it('names the permission that is missing', async () => {
+		const { id } = await machine();
+		for (const action of [
+			'CreateSecurityGroup',
+			'DescribeSecurityGroupRules',
+			'AuthorizeSecurityGroupIngress'
+		]) {
+			denied = new Set([action]);
+			await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(
+				new RegExp(`ec2:${action}.*docs/adapters/aws.md`)
+			);
+		}
+		denied.clear();
+		await adapter.setPorts!(creds(), id, [mail]);
+		denied.add('DeleteSecurityGroup');
+		await expect(adapter.setPorts!(creds(), id, [])).rejects.toThrow(/ec2:DeleteSecurityGroup/);
+	});
+
+	it('deletes the group with the instance, or on a later call', async () => {
+		const [a, b] = [await machine('a'), await machine('b')];
+		await adapter.setPorts!(creds(), a.id, [mail]);
+		await adapter.setPorts!(creds(), b.id, [mail]);
+		await adapter.destroyNode(creds(), a.id);
+		expect(a.instance.state).toBe('shutting-down');
+		expect(idOf(a.group)).toBeUndefined();
+		expect(idOf(b.group)).toBeDefined();
+
+		// without the permission the instance still goes, and the group is swept up later
+		denied = new Set(['DeleteSecurityGroup', 'ModifyInstanceAttribute']);
+		await adapter.destroyNode(creds(), b.id);
+		expect(b.instance.state).toBe('shutting-down');
+		expect(idOf(b.group)).toBeDefined();
+		denied.clear();
+		b.instance.state = 'terminated';
+		const c = await machine('c');
+		await adapter.setPorts!(creds(), c.id, [mail]);
+		expect(idOf(b.group)).toBeUndefined();
+		expect(idOf(c.group)).toBeDefined();
+	});
+
+	it('keeps the ports open when the instance can’t be terminated', async () => {
+		const { id, instance, group } = await machine();
+		await adapter.setPorts!(creds(), id, [mail]);
+		denied.add('TerminateInstances');
+		await expect(adapter.destroyNode(creds(), id)).rejects.toThrow(/ec2:TerminateInstances/);
+		expect(instance.groups).toEqual([idOf('tramline-mesh'), idOf(group)]);
+	});
+
+	it('reads addresses the way firewalls compare them', () => {
+		expect(
+			portSources([
+				{ port: 993, allow: ['203.0.113.9/24', '203.0.113.0/24'] },
+				{ port: 25, allow: ['198.51.100.1', '0.0.0.0/0'] }
+			])
+		).toEqual([
+			{ port: 25, sources: ['0.0.0.0/0'] },
+			{ port: 993, sources: ['203.0.113.0/24'] }
+		]);
+		expect(() => portSources([{ port: 25, allow: [] }])).toThrow(/nobody allowed/);
+		expect(() => portSources([{ port: 25, allow: ['203.0.113.300'] }])).toThrow(/isn't an IPv4/);
 	});
 });
 

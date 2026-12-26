@@ -1,4 +1,4 @@
-import { conformance, type NodeSpec } from '@tramline/adapter-sdk';
+import { conformance, portSources, type NodeSpec } from '@tramline/adapter-sdk';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BILLING, COMPUTE } from './client';
@@ -11,6 +11,7 @@ import {
 	type GcpCredentials,
 	type GcpOptions
 } from './index';
+import { portsTag } from './firewall';
 import { addSku, money, PREMIUM_EGRESS_PER_GB, priceOf, type RateTable, type Sku } from './prices';
 
 /**
@@ -58,6 +59,10 @@ interface Vm {
 
 let vms: Vm[];
 let firewalls: Map<string, Record<string, unknown>>;
+/** Fails a request, given as `POST global/firewalls`, before Google does it. */
+let fail: ((request: string) => Response | null) | null;
+/** Runs after each change to a firewall rule, to look at what's open then. */
+let onChange: (() => void) | null;
 let operations: Map<string, { polls: number; error?: { code: string; message: string } }>;
 let requests: string[];
 let tokenRequests: number;
@@ -82,6 +87,8 @@ function reset() {
 		}
 	];
 	firewalls = new Map();
+	fail = null;
+	onChange = null;
 	operations = new Map();
 	requests = [];
 	tokenRequests = 0;
@@ -286,6 +293,8 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		);
 	}
 	const body = init.body ? JSON.parse(String(init.body)) : null;
+	const failure = fail?.(`${method} ${path}`);
+	if (failure) return failure;
 
 	if (path === 'zones') return json({ items: [{ name: 'us-central1-a', status: 'UP' }] });
 	if (path === 'regions') {
@@ -312,12 +321,31 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		if (forbidFirewalls) {
 			return googleError(403, "Required 'compute.firewalls.get' permission", 'forbidden');
 		}
-		if (method === 'GET') {
-			return firewalls.has(m[1]!)
-				? json(firewalls.get(m[1]!))
-				: googleError(404, 'not found', 'notFound');
+		if (method === 'GET' && !m[1]) {
+			// a rule a page, so paging is exercised
+			const all = [...firewalls.values()];
+			const page = Number(url.searchParams.get('pageToken') ?? 0);
+			return json({
+				...(all.length ? { items: all.slice(page, page + 1) } : {}),
+				...(page + 1 < all.length ? { nextPageToken: String(page + 1) } : {})
+			});
 		}
-		firewalls.set(body.name, body);
+		if (m[1] && !firewalls.has(m[1])) return googleError(404, 'not found', 'notFound');
+		if (method === 'GET') return json(firewalls.get(m[1]!));
+		if (method === 'POST' && firewalls.has(body.name)) {
+			return googleError(409, `The resource '${body.name}' already exists`, 'alreadyExists');
+		}
+		if (method === 'DELETE') firewalls.delete(m[1]!);
+		else {
+			expect(body.name).toMatch(/^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/);
+			for (const tag of body.targetTags) expect(tag).toMatch(/^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/);
+			firewalls.set(body.name, {
+				...body,
+				network: `${prefix}${body.network}`,
+				disabled: false
+			});
+		}
+		onChange?.();
 		return operation(null);
 	}
 	m = path.match(/^(?:zones\/([^/]+)|global)\/operations\/(.+)$/);
@@ -485,7 +513,10 @@ describe('GCP adapter', () => {
 			pollMs: 1
 		});
 		expect(steps).toContain('no orphans');
+		expect(steps).toContain('setPorts');
 		expect(vms.map((v) => v.name)).toEqual(['someone-elses-vm']);
+		// the shared rules stay for the next node; the VM's own are gone
+		expect([...firewalls.keys()]).toEqual(['tramline-mesh-default', 'tramline-edge-default']);
 	});
 
 	it('rejects a key that isn’t a service account key, before calling Google', () => {
@@ -604,7 +635,7 @@ describe('GCP adapter', () => {
 
 		// the mesh port is opened once, for VMs with the tag
 		expect(firewalls.get('tramline-mesh-default')).toMatchObject({
-			network: 'global/networks/default',
+			network: `${COMPUTE}projects/lab-123/global/networks/default`,
 			allowed: [{ IPProtocol: 'udp', ports: ['51820'] }],
 			targetTags: ['tramline']
 		});
@@ -742,7 +773,7 @@ describe('GCP adapter', () => {
 		await adapter.setEdge!(creds(), node.id, true);
 		expect(vm.tags!.items).toEqual(['tramline', 'tramline-edge']);
 		expect(firewalls.get('tramline-edge-default')).toMatchObject({
-			network: 'global/networks/default',
+			network: `${COMPUTE}projects/lab-123/global/networks/default`,
 			direction: 'INGRESS',
 			allowed: [{ IPProtocol: 'tcp', ports: ['80', '443'] }],
 			sourceRanges: ['0.0.0.0/0'],
@@ -942,6 +973,250 @@ describe('GCP adapter', () => {
 		const started = performance.now();
 		expect(instanceName(`a${'-'.repeat(100_000)}b`)).toBe('a-b');
 		expect(performance.now() - started).toBeLessThan(100);
+	});
+});
+
+describe('public ports on Google Cloud', () => {
+	const ANYONE = ['0.0.0.0/0'];
+	const mail = { port: 25, allow: ANYONE };
+	const imaps = { port: 993, allow: ANYONE };
+	const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+
+	async function machine(name = 'gcp-node') {
+		const { id } = await adapter.createNode(creds(), spec({ name }));
+		return { id, vm: vms.find((v) => v.name === name)!, tag: portsTag(id) };
+	}
+	/** What a tag's rules let in, as `25 0.0.0.0/0`. */
+	const allowed = (tag: string) =>
+		[...firewalls.values()]
+			.filter((r) => (r.targetTags as string[]).includes(tag) && !r.disabled)
+			.flatMap((r) =>
+				(r.allowed as { ports: string[] }[])[0]!.ports.flatMap((port) =>
+					(r.sourceRanges as string[]).map((source) => `${port} ${source}`)
+				)
+			)
+			.sort();
+	/** What the internet can connect to on a VM. */
+	const open = (vm: Vm) => vm.tags!.items.flatMap(allowed).sort();
+	const own = (tag: string) => [...firewalls.keys()].filter((name) => name.startsWith(tag));
+
+	it('opens ports to one VM through a tag and rules of its own', async () => {
+		const { id, vm, tag } = await machine();
+		const other = await machine('other');
+		await adapter.setPorts!(creds(), id, [mail, admin, imaps]);
+		expect(tag).toMatch(/^tramline-ports-[0-9a-f]{16}$/);
+		expect(vm.tags!.items).toEqual(['tramline', tag]);
+		expect(other.vm.tags!.items).toEqual(['tramline']);
+		// a rule for each list of who may connect
+		expect(own(tag).map((name) => firewalls.get(name))).toEqual([
+			expect.objectContaining({
+				direction: 'INGRESS',
+				allowed: [{ IPProtocol: 'tcp', ports: ['25', '993'] }],
+				sourceRanges: ['0.0.0.0/0'],
+				targetTags: [tag]
+			}),
+			expect.objectContaining({
+				allowed: [{ IPProtocol: 'tcp', ports: ['9443'] }],
+				sourceRanges: ['198.51.100.0/24', '203.0.113.7/32'],
+				targetTags: [tag]
+			})
+		]);
+
+		// asked again, nothing changes
+		const before = requests.length;
+		await adapter.setPorts!(creds(), id, [admin, imaps, mail]);
+		expect(requests.slice(before).filter((r) => !r.startsWith('GET'))).toEqual([]);
+	});
+
+	it('changes addresses and drops a port without closing the ones that stay', async () => {
+		const { id, vm, tag } = await machine();
+		await adapter.setPorts!(creds(), id, [mail, imaps, admin]);
+		const seen: string[][] = [];
+		onChange = () => seen.push(open(vm));
+		await adapter.setPorts!(creds(), id, [mail, { ...admin, allow: ['203.0.113.8'] }]);
+		expect(allowed(tag)).toEqual(['25 0.0.0.0/0', '9443 203.0.113.8/32']);
+		expect(seen).toHaveLength(4);
+		for (const rules of seen) {
+			expect(rules).toContain('25 0.0.0.0/0');
+			expect(rules.some((r) => r.startsWith('9443'))).toBe(true);
+		}
+	});
+
+	it('closes them all by removing the tag and the rules', async () => {
+		const { id, vm, tag } = await machine();
+		await adapter.setPorts!(creds(), id, [mail, admin]);
+		await adapter.setPorts!(creds(), id, []);
+		expect(vm.tags!.items).toEqual(['tramline']);
+		expect(own(tag)).toEqual([]);
+		const before = requests.length;
+		await adapter.setPorts!(creds(), id, []);
+		expect(requests.slice(before).filter((r) => !r.startsWith('GET'))).toEqual([]);
+	});
+
+	it('leaves the edge ports alone, whichever comes first', async () => {
+		const { id, vm } = await machine();
+		const base = ['443 0.0.0.0/0', '51820 0.0.0.0/0', '80 0.0.0.0/0'];
+		await adapter.setPorts!(creds(), id, [mail]);
+		await adapter.setEdge!(creds(), id, true);
+		expect(open(vm)).toEqual(['25 0.0.0.0/0', ...base]);
+		await adapter.setPorts!(creds(), id, []);
+		expect(open(vm)).toEqual(base);
+		await adapter.setPorts!(creds(), id, [imaps]);
+		await adapter.setEdge!(creds(), id, false);
+		expect(open(vm)).toEqual(['51820 0.0.0.0/0', '993 0.0.0.0/0']);
+	});
+
+	it('puts a rule someone changed right again', async () => {
+		const { id, tag } = await machine();
+		await adapter.setPorts!(creds(), id, [mail]);
+		const [name] = own(tag);
+		const made = firewalls.get(name!)!;
+		for (const change of [
+			{ disabled: true },
+			{ sourceTags: ['web'] },
+			{ allowed: [{ IPProtocol: 'tcp', ports: ['22', '25'] }] }
+		]) {
+			firewalls.set(name!, { ...made, ...change });
+			await adapter.setPorts!(creds(), id, [mail]);
+			expect(firewalls.get(name!)).toEqual(made);
+		}
+	});
+
+	it.each(['POST global/firewalls', 'DELETE global/firewalls', 'POST zones'])(
+		'finishes on a retry when a %s request fails part-way',
+		async (request) => {
+			const { id, vm, tag } = await machine();
+			const attempt = async (ports: Parameters<typeof portSources>[0]) => {
+				let failed = false;
+				fail = (r) => {
+					if (failed || !r.startsWith(request)) return null;
+					failed = true;
+					return googleError(500, 'Internal error', 'backendError');
+				};
+				const result = await adapter.setPorts!(creds(), id, ports).then(
+					() => 'done',
+					(error: Error) => error.message
+				);
+				expect(result).toBe(failed ? 'Google Cloud: Internal error' : 'done');
+				await adapter.setPorts!(creds(), id, ports);
+			};
+			await attempt([mail, admin]);
+			expect(open(vm)).toHaveLength(4);
+			await attempt([mail]);
+			expect(open(vm)).toEqual(['25 0.0.0.0/0', '51820 0.0.0.0/0']);
+			await attempt([]);
+			expect(open(vm)).toEqual(['51820 0.0.0.0/0']);
+			expect(own(tag)).toEqual([]);
+		}
+	);
+
+	it('reads the tags again when they changed meanwhile, and gives up when they keep changing', async () => {
+		const { id, vm, tag } = await machine();
+		let changes = 1;
+		fail = (r) => {
+			if (r.endsWith('/setTags') && changes-- > 0) {
+				vm.tags = { items: [...vm.tags!.items, 'web'], fingerprint: 'fp-new' };
+			}
+			return null;
+		};
+		await adapter.setPorts!(creds(), id, [mail]);
+		expect(vm.tags!.items).toEqual(['tramline', 'web', tag]);
+		staleTags = true;
+		await expect(adapter.setPorts!(creds(), id, [])).rejects.toThrow(/fingerprint/);
+	});
+
+	it('changes two VMs at once without mixing them up', async () => {
+		const [a, b] = [await machine('a'), await machine('b')];
+		await Promise.all([
+			adapter.setPorts!(creds(), a.id, [mail]),
+			adapter.setPorts!(creds(), b.id, [mail])
+		]);
+		await Promise.all([
+			adapter.setPorts!(creds(), a.id, []),
+			adapter.setPorts!(creds(), b.id, [mail, admin])
+		]);
+		expect(open(a.vm)).toEqual(['51820 0.0.0.0/0']);
+		expect(allowed(b.tag)).toHaveLength(3);
+		expect(b.vm.tags!.items).toContain(b.tag);
+	});
+
+	it('leaves VMs and rules it didn’t create alone', async () => {
+		const theirs = 'us-central1-a/someone-elses-vm';
+		await expect(adapter.setPorts!(creds(), theirs, [mail])).rejects.toThrow(/left alone/);
+		await expect(adapter.setPorts!(creds(), theirs, [])).rejects.toThrow(/left alone/);
+		expect(vms[0]!.tags!.items).toEqual(['web']);
+
+		const { id, vm, tag } = await machine();
+		const rule = { name: `${tag}-web`, targetTags: ['web'], allowed: [] };
+		firewalls.set(rule.name, rule);
+		await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(
+			`The firewall rule ${tag}-web wasn't created by Tramline, so it was left alone`
+		);
+		expect(vm.tags!.items).toEqual(['tramline']);
+		await adapter.destroyNode(creds(), id);
+		expect(firewalls.get(rule.name)).toBe(rule);
+	});
+
+	it('closes a machine that is gone, but can’t open it', async () => {
+		await adapter.setPorts!(creds(), 'us-central1-a/gone', []);
+		await expect(adapter.setPorts!(creds(), 'us-central1-a/gone', [mail])).rejects.toThrow(
+			/There is no VM/
+		);
+	});
+
+	it('says which role is missing, or that the quota is used up', async () => {
+		const { id, vm } = await machine();
+		forbidFirewalls = true;
+		await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(
+			/public ports can’t be opened or closed. Give it Compute Security Admin/
+		);
+		expect(vm.tags!.items).toEqual(['tramline']);
+		forbidFirewalls = false;
+		fail = (r) =>
+			r === 'POST global/firewalls'
+				? googleError(403, "Quota 'FIREWALLS' exceeded. Limit: 100.0", 'quotaExceeded')
+				: null;
+		await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(
+			/quota of VPC firewall rules is used up/
+		);
+		apiDisabled = true;
+		await expect(adapter.setPorts!(creds(), id, [mail])).rejects.toThrow(/Engine API is off/);
+	});
+
+	it('deletes the rules with the VM, also when Google already took it back', async () => {
+		const [a, b] = [await machine('a'), await machine('b')];
+		for (const { id } of [a, b]) await adapter.setPorts!(creds(), id, [mail]);
+		await adapter.destroyNode(creds(), a.id);
+		expect(own(a.tag)).toEqual([]);
+		expect(own(b.tag)).toHaveLength(1);
+
+		vms = vms.filter((v) => v !== b.vm);
+		// a new VM of the same name doesn't get what the old one had open
+		const again = await machine('b');
+		expect(open(again.vm)).toEqual(['51820 0.0.0.0/0']);
+		await adapter.setPorts!(creds(), again.id, [imaps]);
+		expect(open(again.vm)).toEqual(['51820 0.0.0.0/0', '993 0.0.0.0/0']);
+
+		vms = vms.filter((v) => v !== again.vm);
+		await adapter.destroyNode(creds(), again.id);
+		expect(own(again.tag)).toEqual([]);
+	});
+
+	it('deletes a VM without the firewall role, and fails only if it had ports open', async () => {
+		const [a, b] = [await machine('a'), await machine('b')];
+		await adapter.setPorts!(creds(), b.id, [mail]);
+		forbidFirewalls = true;
+		await adapter.destroyNode(creds(), a.id);
+		await expect(adapter.destroyNode(creds(), b.id)).rejects.toThrow(/Compute Security Admin/);
+		expect(vms.map((v) => v.name)).toEqual(['someone-elses-vm']);
+		forbidFirewalls = false;
+		await adapter.destroyNode(creds(), b.id);
+		expect(own(b.tag)).toEqual([]);
+	});
+
+	it('refuses a port nobody may connect to, and an address that isn’t one', () => {
+		expect(() => portSources([{ port: 25, allow: [] }])).toThrow(/nobody allowed/);
+		expect(() => portSources([{ port: 25, allow: ['203.0.113.0/33'] }])).toThrow(/isn't an IPv4/);
 	});
 });
 

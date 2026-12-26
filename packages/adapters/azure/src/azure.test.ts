@@ -1,4 +1,4 @@
-import { conformance, type NodeSpec } from '@tramline/adapter-sdk';
+import { conformance, portSources, type NodeSpec } from '@tramline/adapter-sdk';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ARM } from './client';
 import { azureAdapter, offeredSize, vmName, type AzureCredentials } from './index';
@@ -17,7 +17,9 @@ import {
  * Location URL, each reporting "not yet" once, so waiting is exercised. A
  * NIC can't be deleted while a VM uses it, nor a public IP while a NIC does,
  * as in Azure; deleting a VM deletes its NIC and disk (deleteOption), and
- * the NIC's public IP when its reference says so.
+ * the NIC's public IP when its reference says so. A PUT of a security group
+ * replaces its rules, two rules in one can't have the same priority, and an
+ * application security group can't be deleted while a NIC or a rule uses it.
  */
 
 const TENANT = '11111111-2222-3333-4444-555555555555';
@@ -49,6 +51,21 @@ interface Stored {
 	power?: string;
 }
 
+interface Rule {
+	name: string;
+	properties: {
+		description?: string;
+		priority?: number;
+		direction?: string;
+		sourceAddressPrefix?: string;
+		sourceAddressPrefixes?: string[];
+		destinationPortRange?: string;
+		destinationPortRanges?: string[];
+		destinationAddressPrefix?: string;
+		destinationApplicationSecurityGroups?: { id: string }[];
+	};
+}
+
 let resources: Map<string, Stored>;
 let groups: Set<string>;
 let operations: Map<string, { polls: number; error?: { code: string; message: string } }>;
@@ -59,6 +76,8 @@ let tokenRequests: number;
 let registered: Set<string>;
 let unavailable: Set<string>;
 let forbidden: boolean;
+/** Answers a request, given as `PUT <path>`, instead of Azure. */
+let intercept: ((request: string) => Response | null | void) | null;
 let ipSeq: number;
 /** The Retail Prices API: its items by region, how it fails, and what was asked of it. */
 let priceItems: Record<string, unknown[]>;
@@ -78,6 +97,7 @@ function reset() {
 	registered = new Set(['microsoft.compute', 'microsoft.network']);
 	unavailable = new Set();
 	forbidden = false;
+	intercept = null;
 	ipSeq = 0;
 	// someone else's VM in the same group
 	groups.add('tramline');
@@ -272,6 +292,8 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		);
 	}
 	const body = init.body ? JSON.parse(String(init.body)) : null;
+	const answer = intercept?.(`${method} ${path}`);
+	if (answer) return answer;
 
 	if (path === '') return json({ subscriptionId: SUB, displayName: 'Lab', state: 'Enabled' });
 	let m = path.match(/^providers\/(microsoft\.\w+)$/);
@@ -366,11 +388,40 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		found.tags = body.tags;
 		return json(found);
 	}
+	if (type === 'networksecuritygroups' && segments[3] === 'securityrules') {
+		const nsg = resources.get(key.split('/securityrules/')[0]!)!;
+		const rules = nsg.properties.securityRules as Rule[];
+		if (method === 'DELETE') {
+			nsg.properties.securityRules = rules.filter((r) => r.name !== name);
+			return json(null, rules.some((r) => r.name === name) ? 200 : 204);
+		}
+		const { properties } = body as Rule;
+		const others = rules.filter((r) => r.name !== name);
+		const conflict = others.find(
+			(r) =>
+				r.properties?.priority === properties.priority &&
+				r.properties?.direction === properties.direction
+		);
+		if (conflict) {
+			return armError(
+				400,
+				'SecurityRuleConflict',
+				`Security rule ${name} conflicts with rule ${conflict.name}. Rules cannot have the same Priority and Direction.`
+			);
+		}
+		expect(name.length).toBeLessThanOrEqual(80);
+		expect(properties.description!.length).toBeLessThanOrEqual(140);
+		expect(properties.priority).toBeGreaterThanOrEqual(100);
+		expect(properties.priority).toBeLessThanOrEqual(4096);
+		for (const { id } of properties.destinationApplicationSecurityGroups ?? []) {
+			expect(resources.has(id.replace(`/subscriptions/${SUB}/`, '').toLowerCase())).toBe(true);
+		}
+		nsg.properties.securityRules = [...others, { name, properties }];
+		return json({ name }, 201, { 'azure-asyncoperation': asyncOperation() });
+	}
 	if (method === 'PUT') {
-		if (type === 'networksecuritygroups' && segments[3] === 'securityrules') {
-			const nsg = resources.get(key.split('/securityrules/')[0]!)!;
-			(nsg.properties.securityRules as unknown[]).push({ name, properties: body.properties });
-			return json({ name }, 201, { 'azure-asyncoperation': asyncOperation() });
+		if (found?.location && found.location !== body.location) {
+			return armError(409, 'InvalidResourceLocation', `${name} already exists in another location`);
 		}
 		const stored: Stored = {
 			name,
@@ -475,6 +526,7 @@ describe('Azure adapter', () => {
 			pollMs: 1
 		});
 		expect(steps).toContain('no orphans');
+		expect(steps).toContain('setPorts');
 		// only the region's network, security groups, and someone else's VM, are left
 		expect([...resources.keys()].sort()).toEqual([
 			'resourcegroups/tramline/providers/microsoft.compute/virtualmachines/theirs',
@@ -482,6 +534,12 @@ describe('Azure adapter', () => {
 			'resourcegroups/tramline/providers/microsoft.network/networksecuritygroups/tramline-eastus',
 			'resourcegroups/tramline/providers/microsoft.network/virtualnetworks/tramline-eastus'
 		]);
+		expect(
+			(
+				resource('microsoft.network', 'networksecuritygroups/tramline-eastus')!.properties
+					.securityRules as Rule[]
+			).map((r) => r.name)
+		).toEqual(['tramline-mesh', 'tramline-edge']);
 	});
 
 	it('checks the IDs before calling Azure, and fills in the defaults', () => {
@@ -940,6 +998,313 @@ describe('Azure adapter', () => {
 		await expect(adapter.destroyNode(creds(), 'UPPER_CASE')).rejects.toThrow(
 			"isn't a valid Azure VM ID"
 		);
+	});
+});
+
+describe('public ports on Azure', () => {
+	const ANYONE = ['0.0.0.0/0'];
+	const mail = { port: 25, allow: ANYONE };
+	const imaps = { port: 993, allow: ANYONE };
+	const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+	const PORT_RULE = /securityrules\/tramline-ports-/;
+
+	const nsg = (region = 'eastus') =>
+		resource('microsoft.network', `networksecuritygroups/tramline-${region}`)!;
+	const rules = (region = 'eastus') => nsg(region).properties.securityRules as Rule[];
+	const asg = (name: string) =>
+		resource('microsoft.network', `applicationsecuritygroups/tramline-ports-${name}`);
+	const asgId = (name: string) =>
+		`/subscriptions/${SUB}/resourceGroups/tramline/providers/Microsoft.Network/applicationSecurityGroups/tramline-ports-${name}`;
+	const own = (name: string, region = 'eastus') =>
+		rules(region).filter((r) => r.name.startsWith(`tramline-ports-${name}-`));
+	/** The application security groups a machine's NIC is in. */
+	const memberOf = (name: string) =>
+		(
+			resource('microsoft.network', `networkinterfaces/${name}-nic`)!.properties
+				.ipConfigurations as { properties: { applicationSecurityGroups?: { id: string }[] } }[]
+		)[0]!.properties.applicationSecurityGroups?.map((g) => g.id) ?? [];
+	/** What the internet can connect to on a machine, as `25 *`. */
+	const open = (name: string, region = 'eastus') =>
+		rules(region)
+			.filter(
+				(r) =>
+					r.properties.destinationAddressPrefix === '*' ||
+					r.properties.destinationApplicationSecurityGroups?.some((g) =>
+						memberOf(name).includes(g.id)
+					)
+			)
+			.flatMap(({ properties: p }) =>
+				(p.destinationPortRanges ?? [p.destinationPortRange]).flatMap((port) =>
+					(p.sourceAddressPrefixes ?? [p.sourceAddressPrefix]).map((from) => `${port} ${from}`)
+				)
+			)
+			.sort();
+	const create = (name = 'azure-node', region = 'eastus') =>
+		adapter.createNode(creds(), spec({ name, region }));
+	const set = (name: string, ports: Parameters<typeof portSources>[0]) =>
+		adapter.setPorts!(creds(), name, ports);
+	const changesSince = (start: number) => requests.slice(start).filter((r) => !r.startsWith('GET'));
+
+	it('opens ports to one machine through a group and rules of its own', async () => {
+		await create();
+		await create('other');
+		await set('azure-node', [mail, admin, imaps]);
+		expect(asg('azure-node')).toMatchObject({ location: 'eastus', tags: { tramline: 'node' } });
+		expect(memberOf('azure-node')).toEqual([asgId('azure-node')]);
+		expect(open('other')).toEqual(['51820 *']);
+		// a rule for each list of who may connect
+		expect(own('azure-node').map((r) => r.properties)).toEqual([
+			expect.objectContaining({
+				protocol: 'Tcp',
+				access: 'Allow',
+				direction: 'Inbound',
+				priority: 2000,
+				sourceAddressPrefix: '*',
+				destinationPortRanges: ['25', '993'],
+				destinationApplicationSecurityGroups: [{ id: asgId('azure-node') }]
+			}),
+			expect.objectContaining({
+				priority: 2001,
+				sourceAddressPrefixes: ['198.51.100.0/24', '203.0.113.7/32'],
+				destinationPortRanges: ['9443']
+			})
+		]);
+
+		// asked again, nothing changes
+		const start = requests.length;
+		await set('azure-node', [admin, imaps, mail]);
+		expect(changesSince(start)).toEqual([]);
+	});
+
+	it('changes addresses and drops a port without closing the ones that stay', async () => {
+		await create();
+		await set('azure-node', [mail, imaps, admin]);
+		const seen: string[][] = [];
+		intercept = () => void seen.push(open('azure-node'));
+		await set('azure-node', [mail, { ...admin, allow: ['203.0.113.8', '203.0.113.0/24'] }]);
+		// an address inside a listed block adds nothing
+		expect(open('azure-node')).toEqual(['25 *', '51820 *', '9443 203.0.113.0/24']);
+		for (const now of seen) {
+			expect(now).toContain('25 *');
+			expect(now.some((r) => r.startsWith('9443'))).toBe(true);
+		}
+	});
+
+	it('closes them all by leaving the group, and deletes it with its rules', async () => {
+		await create();
+		await set('azure-node', [mail, admin]);
+		await set('azure-node', []);
+		expect(memberOf('azure-node')).toEqual([]);
+		expect(own('azure-node')).toEqual([]);
+		expect(asg('azure-node')).toBeUndefined();
+		const start = requests.length;
+		await set('azure-node', []);
+		expect(changesSince(start)).toEqual([]);
+	});
+
+	it('leaves the edge ports alone, whichever comes first', async () => {
+		await create();
+		await set('azure-node', [mail]);
+		await adapter.setEdge!(creds(), 'azure-node', true);
+		expect(open('azure-node')).toEqual(['25 *', '443 *', '51820 *', '80 *']);
+		await set('azure-node', []);
+		expect(open('azure-node')).toEqual(['443 *', '51820 *', '80 *']);
+		await set('azure-node', [imaps]);
+		await adapter.setEdge!(creds(), 'azure-node', false);
+		expect(open('azure-node')).toEqual(['51820 *', '993 *']);
+	});
+
+	it('puts a rule someone changed right again, at its priority', async () => {
+		await create();
+		await set('azure-node', [mail]);
+		const [made] = structuredClone(own('azure-node'));
+		own('azure-node')[0]!.properties.destinationPortRanges = ['22', '25'];
+		await set('azure-node', [mail]);
+		expect(own('azure-node')).toEqual([made]);
+	});
+
+	it.each([
+		['the group', /^PUT .*applicationsecuritygroups/],
+		['a rule', /^PUT .*securityrules/],
+		['the NIC', /^PUT .*networkinterfaces/],
+		['deleting a rule', /^DELETE .*securityrules/],
+		['deleting the group', /^DELETE .*applicationsecuritygroups/]
+	])('finishes on a retry when %s fails part-way', async (_what, request) => {
+		await create();
+		const attempt = async (ports: Parameters<typeof portSources>[0]) => {
+			let failed = false;
+			intercept = (r) => {
+				if (failed || !request.test(r)) return;
+				failed = true;
+				return armError(500, 'InternalServerError', 'An error occurred.');
+			};
+			const result = await set('azure-node', ports).then(
+				() => 'done',
+				(error: Error) => error.message
+			);
+			expect(result).toBe(failed ? 'Azure: An error occurred.' : 'done');
+			await set('azure-node', ports);
+		};
+		await attempt([mail, admin]);
+		expect(open('azure-node')).toHaveLength(4);
+		await attempt([mail]);
+		expect(open('azure-node')).toEqual(['25 *', '51820 *']);
+		await attempt([]);
+		expect(open('azure-node')).toEqual(['51820 *']);
+		expect(own('azure-node')).toEqual([]);
+		expect(asg('azure-node')).toBeUndefined();
+	});
+
+	it('gives each rule a priority of its own when machines change at the same time', async () => {
+		const names = ['a', 'b', 'c'];
+		for (const name of names) await create(name);
+		await Promise.all(names.map((name) => set(name, [mail, admin])));
+		const priorities = rules().map((r) => r.properties.priority);
+		expect(new Set(priorities).size).toBe(7);
+		expect(requests.filter((r) => /^PUT/.test(r) && PORT_RULE.test(r))).toHaveLength(6);
+		await Promise.all([set('a', []), set('b', [mail]), set('c', [mail, imaps])]);
+		expect(open('a')).toEqual(['51820 *']);
+		expect(open('b')).toEqual(['25 *', '51820 *']);
+		expect(open('c')).toEqual(['25 *', '51820 *', '993 *']);
+	});
+
+	it('tells a machine’s rules from those of one whose name starts the same', async () => {
+		for (const name of ['a', 'a-0123456789ab']) {
+			await create(name);
+			await set(name, [mail]);
+		}
+		await set('a', []);
+		expect(open('a-0123456789ab')).toEqual(['25 *', '51820 *']);
+		expect(own('a-0123456789ab')).toHaveLength(1);
+	});
+
+	it('takes the next priority when another takes it first, and waits while Azure is busy', async () => {
+		await create();
+		let busy = 2;
+		let taken = false;
+		intercept = (r) => {
+			if (!r.startsWith('PUT') || !PORT_RULE.test(r)) return;
+			if (busy-- > 0) return armError(409, 'AnotherOperationInProgress', 'Another operation…');
+			if (taken) return;
+			taken = true;
+			rules().push({ name: 'their-rule', properties: { priority: 2000, direction: 'Inbound' } });
+		};
+		await set('azure-node', [mail]);
+		expect(own('azure-node')[0]!.properties.priority).toBe(2001);
+		expect(rules().map((r) => r.name)).toContain('their-rule');
+	});
+
+	it('says so when no priority is left', async () => {
+		await create();
+		for (let priority = 2000; priority <= 4096; priority++) {
+			rules().push({ name: `r${priority}`, properties: { priority, direction: 'Inbound' } });
+		}
+		await expect(set('azure-node', [mail])).rejects.toThrow(/no priority left/);
+		expect(memberOf('azure-node')).toEqual([]);
+	});
+
+	it('keeps other machines’ rules when nodes are created at the same time', async () => {
+		// the region's first two nodes: only one may make the security group
+		await Promise.all([create('a'), create('b')]);
+		await set('a', [mail]);
+		await Promise.all([create('c'), create('d')]);
+		const made = requests.filter((r) => r.endsWith('networksecuritygroups/tramline-eastus'));
+		expect(made.filter((r) => r.startsWith('PUT'))).toHaveLength(1);
+		expect(open('a')).toEqual(['25 *', '51820 *']);
+	});
+
+	it('leaves machines, groups and rules it didn’t create alone', async () => {
+		resources.set(
+			'resourcegroups/tramline/providers/microsoft.network/networkinterfaces/theirs-nic',
+			{ name: 'theirs-nic', location: 'eastus', properties: { ipConfigurations: [] } }
+		);
+		await expect(set('theirs', [mail])).rejects.toThrow(/left alone/);
+		await expect(set('theirs', [])).rejects.toThrow(/left alone/);
+
+		await create();
+		await set('azure-node', [mail]);
+		const group = asg('azure-node')!;
+		group.tags = {};
+		for (const ports of [[mail], []]) {
+			await expect(set('azure-node', ports)).rejects.toThrow(
+				/application security group tramline-ports-azure-node wasn't created by Tramline/
+			);
+		}
+		group.tags = { tramline: 'node' };
+
+		// someone else's rule for the machine's group: ours still go when closing
+		const theirs = {
+			name: 'web',
+			properties: {
+				priority: 300,
+				direction: 'Inbound',
+				destinationApplicationSecurityGroups: [{ id: asgId('azure-node') }]
+			}
+		};
+		rules().push(theirs);
+		for (const ports of [[mail], []]) {
+			await expect(set('azure-node', ports)).rejects.toThrow(
+				/rule web in the security group tramline-eastus wasn't created by Tramline/
+			);
+		}
+		expect(open('azure-node')).toEqual(['51820 *']);
+		expect(own('azure-node')).toEqual([]);
+		expect(rules()).toContain(theirs);
+
+		nsg().properties.securityRules = [];
+		nsg().tags = {};
+		await expect(set('azure-node', [mail])).rejects.toThrow(
+			/tramline-eastus is missing or wasn't created by Tramline, so public ports/
+		);
+	});
+
+	it('closes a machine that is gone, but can’t open it', async () => {
+		await set('gone', []);
+		await expect(set('gone', [mail])).rejects.toThrow(/There is no VM gone/);
+	});
+
+	it('says which role is missing', async () => {
+		await create();
+		forbidden = true;
+		await expect(set('azure-node', [mail])).rejects.toThrow(/Give the app the Contributor role/);
+	});
+
+	it('deletes the rules and the group with the machine, also after an eviction', async () => {
+		for (const name of ['a', 'b']) {
+			await create(name);
+			await set(name, [mail]);
+		}
+		await adapter.destroyNode(creds(), 'a');
+		expect(asg('a')).toBeUndefined();
+		expect(own('a')).toEqual([]);
+		expect(open('b')).toEqual(['25 *', '51820 *']);
+
+		// evicted: a new machine of the same name doesn't get what the old one had open
+		const evict = (name: string) =>
+			deleteVm(`resourcegroups/tramline/providers/microsoft.compute/virtualmachines/${name}`);
+		evict('b');
+		await create('b');
+		expect(open('b')).toEqual(['51820 *']);
+		await set('b', [imaps]);
+		expect(open('b')).toEqual(['51820 *', '993 *']);
+
+		// nor one of the same name in another region
+		evict('b');
+		resources.delete('resourcegroups/tramline/providers/microsoft.network/publicipaddresses/b-ip');
+		await create('b', 'westeurope');
+		await set('b', [mail]);
+		expect(own('b')).toEqual([]);
+		expect(open('b', 'westeurope')).toEqual(['25 *', '51820 *']);
+
+		evict('b');
+		await adapter.destroyNode(creds(), 'b');
+		expect(asg('b')).toBeUndefined();
+		expect(own('b', 'westeurope')).toEqual([]);
+	});
+
+	it('refuses a port nobody may connect to, and an address that isn’t one', () => {
+		expect(() => portSources([{ port: 25, allow: [] }])).toThrow(/nobody allowed/);
+		expect(() => portSources([{ port: 25, allow: ['example.com'] }])).toThrow(/isn't an IPv4/);
 	});
 });
 

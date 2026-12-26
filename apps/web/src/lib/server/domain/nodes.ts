@@ -54,6 +54,7 @@ import {
 	machineToResize,
 	machineToRestart,
 	opensEdgePorts,
+	opensPublicPorts,
 	resizeMachineDisk,
 	resizesDisks,
 	restartsMachines,
@@ -151,6 +152,14 @@ export function list(ctx: Ctx): NodeSummary[] {
 					account && row.providerNodeId && opensEdgePorts(getAdapter(account.adapter))
 						? ('managed' as const)
 						: ('manual' as const),
+				publicPorts: {
+					by:
+						account && opensPublicPorts(getAdapter(account.adapter))
+							? ('managed' as const)
+							: ('manual' as const),
+					open: row.machinePorts?.error ? [] : (row.machinePorts?.ports.map((p) => p.port) ?? []),
+					error: row.machinePorts?.error ?? null
+				},
 				disk: latestDisk(ctx.db, row.id),
 				diskResize:
 					account && row.providerNodeId && resizesDisks(getAdapter(account.adapter))

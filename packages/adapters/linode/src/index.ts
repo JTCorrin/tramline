@@ -3,10 +3,13 @@ import {
 	cappedHourly,
 	cloudInit,
 	defineAdapter,
+	pollUntil,
 	sanitizeMachineName,
+	type MachinePort,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	portSources
 } from '@tramline/adapter-sdk';
 import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { randomBytes } from 'node:crypto';
@@ -21,16 +24,27 @@ import { linodeStorage } from './storage';
  *
  * Linodes carry the tag `tramline`; the adapter only ever lists and deletes
  * tagged ones. A Linode can be in only one Cloud Firewall at a time, so
- * there are two, both made by Tramline and tagged: `tramline-mesh` lets in
- * UDP 51820 and nothing else, and every Linode starts in it; `tramline-edge`
- * lets in the same plus TCP 80 and 443, and `setEdge` swaps an edge node into
- * it, and back, in one call. See docs/adapters/linode.md.
+ * there are two shared ones, both made by Tramline and tagged:
+ * `tramline-mesh` lets in UDP 51820 and nothing else, and every Linode starts
+ * in it; `tramline-edge` lets in the same plus TCP 80 and 443, and `setEdge`
+ * swaps an edge node into it, and back, in one call. A Linode with public
+ * ports is in a third, its own (`tramline-ports-<Linode ID>`), with the rules
+ * of the shared one it left and one for each port; it goes when they close.
+ * See docs/adapters/linode.md.
  */
 
 export const TAG = 'tramline';
 export const MESH_PORT = 51820;
 export const MESH_FIREWALL = 'tramline-mesh';
 export const EDGE_FIREWALL = 'tramline-edge';
+/** The firewall of a Linode with public ports; at most 31 of the 32 characters Linode allows. */
+export const portsFirewall = (id: number | string) => `tramline-ports-${id}`;
+/**
+ * Rules in a firewall, inbound and outbound together, and addresses in a rule:
+ * https://techdocs.akamai.com/linode-api/reference/put-firewall-rules
+ */
+export const MAX_RULES = 25;
+export const MAX_ADDRESSES = 255;
 export const SSH_KEY = 'tramline-no-login';
 export const IMAGE = 'linode/ubuntu24.04';
 /** What a region needs: Linodes, cloud-init's user data, and Cloud Firewalls. */
@@ -127,6 +141,8 @@ interface Firewall {
 	status: string;
 	tags?: string[];
 	rules?: Rules;
+	/** What it's attached to. */
+	entities?: { id: number; type: string }[];
 }
 
 const MESH_RULE: Rule = {
@@ -152,6 +168,20 @@ const FIREWALLS: Record<string, Rule[]> = {
 	[MESH_FIREWALL]: [MESH_RULE],
 	[EDGE_FIREWALL]: [MESH_RULE, EDGE_RULE]
 };
+
+/** The rules that open public ports. Services listen on IPv4 only, so nothing opens on IPv6. */
+function portRules(ports: MachinePort[]): Rule[] {
+	return portSources(ports).flatMap(({ port, sources: from }) => {
+		return Array.from({ length: Math.ceil(from.length / MAX_ADDRESSES) }, (_, i) => ({
+			action: 'ACCEPT' as const,
+			protocol: 'TCP',
+			ports: String(port),
+			addresses: { ipv4: from.slice(i * MAX_ADDRESSES, (i + 1) * MAX_ADDRESSES) },
+			label: `tramline-port-${port}`,
+			description: `Tramline: a service’s public port ${port}`
+		}));
+	});
+}
 
 const ours = (tags: string[] | undefined) => tags?.includes(TAG) ?? false;
 
@@ -240,6 +270,16 @@ const sameRule = (a: Rule, b: Rule) =>
 	a.protocol.toUpperCase() === b.protocol.toUpperCase() &&
 	(a.ports ?? '').replace(/\s/g, '') === (b.ports ?? '').replace(/\s/g, '');
 
+/** A rule with who it lets in, to tell whether a firewall already has it. */
+const exactly = (rule: Rule) =>
+	JSON.stringify([
+		rule.action,
+		rule.protocol.toUpperCase(),
+		(rule.ports ?? '').replace(/\s/g, ''),
+		[...(rule.addresses?.ipv4 ?? [])].sort(),
+		[...(rule.addresses?.ipv6 ?? [])].sort()
+	]);
+
 const usable = (region: LinodeRegion) =>
 	region.status === 'ok' &&
 	region.site_type !== 'distributed' &&
@@ -293,6 +333,79 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 		}
 	}
 
+	async function createFirewall(api: LinodeClient, label: string, inbound: Rule[]) {
+		const created = await api.call<Firewall>('POST', 'networking/firewalls', {
+			label,
+			tags: [TAG],
+			rules: { inbound_policy: 'DROP', outbound_policy: 'ACCEPT', inbound, outbound: [] }
+		});
+		return created.id;
+	}
+
+	/**
+	 * Makes these a Linode's own firewall's only rules. One call replaces them
+	 * all, so the ports that stay never close.
+	 * https://techdocs.akamai.com/linode-api/reference/put-firewall-rules
+	 */
+	async function setRules(api: LinodeClient, firewall: Firewall, inbound: Rule[]) {
+		checkFirewall(firewall);
+		const now = firewall.rules;
+		if (
+			now?.inbound_policy === 'DROP' &&
+			now.outbound_policy === 'ACCEPT' &&
+			!now.outbound?.length &&
+			now.inbound?.map(exactly).join() === inbound.map(exactly).join()
+		) {
+			return;
+		}
+		await api.call('PUT', `networking/firewalls/${firewall.id}/rules`, {
+			inbound_policy: 'DROP',
+			outbound_policy: 'ACCEPT',
+			inbound,
+			outbound: []
+		});
+	}
+
+	/** The firewalls a Linode is in; throws when one isn't Tramline's. */
+	async function firewallsOf(api: LinodeClient, linode: Linode) {
+		const attached = await api.list<Firewall>(`linode/instances/${linode.id}/firewalls`);
+		const known = new Set([MESH_FIREWALL, EDGE_FIREWALL, portsFirewall(linode.id)]);
+		const foreign = attached.find((f) => !known.has(f.label) || !ours(f.tags));
+		if (foreign) {
+			throw new AdapterError(
+				`${linode.label} is behind the firewall ${foreign.label}, which Tramline didn't add, so it was left alone`
+			);
+		}
+		return { attached, own: attached.find((f) => f.label === portsFirewall(linode.id)) };
+	}
+
+	/** One call swaps a Linode's firewall, so it's never without one. */
+	async function moveTo(api: LinodeClient, linode: Linode, attached: Firewall[], target: number) {
+		if (attached.length === 1 && attached[0]!.id === target) return;
+		await api.call('PUT', `linode/instances/${linode.id}/firewalls`, { firewall_ids: [target] });
+	}
+
+	/** The firewall Tramline made for one Linode's public ports, if it's there. */
+	async function findOwn(api: LinodeClient, id: string) {
+		const found = await findFirewall(api, portsFirewall(id));
+		return found && ours(found.tags) ? found : null;
+	}
+
+	/**
+	 * Deletes a Linode's own firewall, once the Linode has left it or is gone:
+	 * Linode deletes one that's in use too, which leaves what's in it open. So
+	 * one that someone put another machine in stays.
+	 * https://techdocs.akamai.com/linode-api/reference/delete-firewall
+	 */
+	async function deleteOwn(api: LinodeClient, id: string, firewall: Firewall) {
+		if (firewall.entities?.some((e) => e.type !== 'linode' || String(e.id) !== id)) return;
+		try {
+			await api.call('DELETE', `networking/firewalls/${firewall.id}`);
+		} catch (error) {
+			if (!notFound(error)) throw error;
+		}
+	}
+
 	/** A firewall Tramline made, with at least its rules; returns its ID. */
 	async function ensureFirewall(api: LinodeClient, label: string, retry = true): Promise<number> {
 		const rules = FIREWALLS[label]!;
@@ -313,12 +426,7 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			return found.id;
 		}
 		try {
-			const created = await api.call<Firewall>('POST', 'networking/firewalls', {
-				label,
-				tags: [TAG],
-				rules: { inbound_policy: 'DROP', outbound_policy: 'ACCEPT', inbound: rules, outbound: [] }
-			});
-			return created.id;
+			return await createFirewall(api, label, rules);
 		} catch (error) {
 			// another create made it first: labels are unique
 			if (retry && error instanceof LinodeError && error.status === 400) {
@@ -367,6 +475,7 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			restart: true,
 			// the disks keep their size (allow_auto_disk_resize: false); a smaller
 			// type needs them to fit. Unverified: that a resize in the same data
@@ -548,6 +657,17 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 			const api = client(creds);
 			const linode = await findOurs(api, id);
 			if (linode) await destroy(api, linode.id);
+			// looked for even when the Linode is gone, in case an earlier try got no further
+			const own = await findOwn(api, id);
+			if (!own) return;
+			if (linode) {
+				await pollUntil(async () => ((await find(api, id)) ? null : true), {
+					pollMs: options.pollMs ?? 3_000,
+					timeoutMs: options.goneTimeoutMs ?? 2 * 60_000,
+					timeoutMessage: `Linode is still deleting ${linode.label}, so its firewall ${own.label} is still there. Try again in a few minutes.`
+				});
+			}
+			await deleteOwn(api, id, own);
 		},
 
 		// a reboot shuts the Linode down, forcing it off when it won't go, and boots it;
@@ -601,18 +721,56 @@ export function linodeAdapter(options: ClientOptions & { now?: () => Date } = {}
 				if (open) throw new AdapterError(`There is no Linode ${id}`);
 				return;
 			}
-			const attached = await api.list<Firewall>(`linode/instances/${linode.id}/firewalls`);
-			const known = new Set([MESH_FIREWALL, EDGE_FIREWALL]);
-			const foreign = attached.find((f) => !known.has(f.label) || !ours(f.tags));
-			if (foreign) {
-				throw new AdapterError(
-					`${linode.label} is behind the firewall ${foreign.label}, which Tramline didn't add, so it was left alone`
+			const { attached, own } = await firewallsOf(api, linode);
+			if (own) {
+				// in place: its public ports stay as they are
+				const ports = (own.rules?.inbound ?? []).filter(
+					(rule) => !sameRule(rule, MESH_RULE) && !sameRule(rule, EDGE_RULE)
 				);
+				await setRules(api, own, [...FIREWALLS[open ? EDGE_FIREWALL : MESH_FIREWALL]!, ...ports]);
+				return;
 			}
 			const target = await ensureFirewall(api, open ? EDGE_FIREWALL : MESH_FIREWALL);
-			if (attached.length === 1 && attached[0]!.id === target) return;
-			// one call swaps them, so the Linode is never without a firewall
-			await api.call('PUT', `linode/instances/${linode.id}/firewalls`, { firewall_ids: [target] });
+			await moveTo(api, linode, attached, target);
+		},
+
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const linode = await findOurs(api, id);
+			if (!linode) {
+				if (ports.length) throw new AdapterError(`There is no Linode ${id}`);
+				return;
+			}
+			const open = portRules(ports);
+			// room for the edge rule is kept, so the node can become an edge node later
+			const needed = FIREWALLS[EDGE_FIREWALL]!.length + open.length;
+			if (needed > MAX_RULES) {
+				throw new AdapterError(
+					`These public ports need ${needed} rules, and a Cloud Firewall holds ${MAX_RULES}. Open fewer ports on ${linode.label}, or move a service to another machine.`
+				);
+			}
+			const { attached, own } = await firewallsOf(api, linode);
+			// 80 and 443 are never public ports, so their rule means an edge node
+			const edge = own
+				? own.rules?.inbound?.some((rule) => sameRule(rule, EDGE_RULE))
+				: attached.some((f) => f.label === EDGE_FIREWALL);
+			const shared = edge ? EDGE_FIREWALL : MESH_FIREWALL;
+
+			if (!open.length) {
+				if (own || !attached.length) {
+					await moveTo(api, linode, attached, await ensureFirewall(api, shared));
+				}
+				const left = await findOwn(api, id);
+				if (left) await deleteOwn(api, id, left);
+				return;
+			}
+
+			// complete before the Linode moves into it
+			const rules = [...FIREWALLS[shared]!, ...open];
+			const found = own ?? (await findFirewall(api, portsFirewall(linode.id)));
+			if (found) await setRules(api, found, rules);
+			const target = found?.id ?? (await createFirewall(api, portsFirewall(linode.id), rules));
+			await moveTo(api, linode, attached, target);
 		}
 	});
 	return adapter;

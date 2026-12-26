@@ -63,6 +63,7 @@ function makeNode(overrides: Partial<NodeSummary> = {}): NodeSummary {
 		draining: false,
 		edge: false,
 		edgePorts: 'manual',
+		publicPorts: { by: 'manual', open: [], error: null },
 		disk: null,
 		diskResize: 'manual',
 		restart: 'manual',

@@ -180,6 +180,16 @@ export class AzureClient {
 	}
 }
 
+/** What's at a path, or null when there's nothing. */
+export async function find<T>(api: AzureClient, path: string): Promise<T | null> {
+	try {
+		return await api.get<T>(path);
+	} catch (error) {
+		if (error instanceof AzureError && error.status === 404) return null;
+		throw error;
+	}
+}
+
 /** Entra ID's sign-in errors, by their AADSTS code. */
 function signInError(description: string | undefined, status: number) {
 	const text = description ?? `HTTP ${status}`;

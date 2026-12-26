@@ -7,6 +7,7 @@ import {
 	KEY_PAIR,
 	launchScript,
 	lightsailAdapter,
+	MESH_RULE,
 	METADATA_ADDRESS,
 	toOffers,
 	type Bundle,
@@ -64,6 +65,8 @@ let startsAfter: number;
 let serverErrors: Map<string, number>;
 let stopsInstead: boolean;
 let failReason: string;
+/** The next port change is answered with a failed operation. */
+let portsFail: boolean;
 let keyRace: boolean;
 let noUbuntu: boolean;
 
@@ -103,6 +106,7 @@ function reset() {
 	serverErrors = new Map();
 	stopsInstead = false;
 	failReason = 'Insufficient capacity';
+	portsFail = false;
 	keyRace = false;
 	noUbuntu = false;
 }
@@ -302,7 +306,19 @@ const instanceJson = (i: Instance) => ({
 	state: { code: 16, name: i.state },
 	...(i.state === 'running' ? { publicIpAddress: '198.51.100.7' } : {}),
 	tags: i.tags,
-	networking: { ports: i.ports.map((p) => ({ ...p, accessDirection: 'inbound' })) },
+	// with what Lightsail adds when it lists a rule, and its other sources empty
+	networking: {
+		ports: i.ports.map((p) => ({
+			cidrs: [],
+			ipv6Cidrs: [],
+			cidrListAliases: [],
+			...p,
+			accessFrom: p.cidrs?.includes('0.0.0.0/0') ? 'Anywhere (0.0.0.0/0)' : 'Custom',
+			accessType: 'public',
+			commonName: '',
+			accessDirection: 'inbound'
+		}))
+	},
 	metadataOptions: i.metadata ?? { httpTokens: 'optional', httpPutResponseHopLimit: 1 }
 });
 
@@ -477,7 +493,21 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		case 'PutInstancePublicPorts': {
 			const found = instance(params.instanceName);
 			if (!found) return missing('Instance', params.instanceName);
-			found.ports = [...(params.portInfos as PortInfo[])];
+			const rules = params.portInfos as PortInfo[];
+			for (const rule of rules) {
+				// a request holds what PortInfo has, and nothing GetInstance adds to it
+				expect(Object.keys(rule).join()).toMatch(
+					/^fromPort,toPort,protocol(,cidrs)?(,ipv6Cidrs)?(,cidrListAliases)?$/
+				);
+			}
+			if (rules.reduce((sum, r) => sum + (r.cidrs?.length ?? 0), 0) > 60) {
+				return lightsailError('InvalidInputException', 'Too many rules');
+			}
+			if (portsFail) {
+				portsFail = false;
+				return json({ operation: operation('Failed', { errorDetails: 'try again' }) });
+			}
+			found.ports = [...rules];
 			return json({ operation: operation() });
 		}
 		case 'OpenInstancePublicPorts': {
@@ -547,6 +577,16 @@ const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 });
 
 const actions = () => calls.map((c) => c.action);
+/** An instance's rules: `tcp/25 0.0.0.0/0`. */
+const open = (name: string) =>
+	instances
+		.find((i) => i.name === name)!
+		.ports.map((p) => `${p.protocol}/${p.fromPort} ${(p.cidrs ?? []).join(' ')}`);
+const MESH = 'udp/51820 0.0.0.0/0';
+const EDGE = ['tcp/80 0.0.0.0/0', 'tcp/443 0.0.0.0/0'];
+const mail = { port: 25, allow: ['0.0.0.0/0'] };
+const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+const puts = () => actions().filter((a) => a === 'PutInstancePublicPorts').length;
 const ours = () => instances.filter((i) => i.name !== 'theirs');
 
 beforeEach(reset);
@@ -560,6 +600,7 @@ describe('Lightsail adapter', () => {
 			pollMs: 1
 		});
 		expect(steps).toContain('setEdge');
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('no orphans');
 		expect(instances.map((i) => i.name)).toEqual(['theirs']);
 	});
@@ -573,6 +614,7 @@ describe('Lightsail adapter', () => {
 			spot: false,
 			gpus: false,
 			edgePorts: true,
+			publicPorts: true,
 			diskResize: false
 		});
 	});
@@ -836,6 +878,137 @@ describe('Lightsail adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		await adapter.setEdge!(creds(), node.id, false);
 		await expect(adapter.setEdge!(creds(), node.id, true)).rejects.toThrow(/no Lightsail instance/);
+	});
+
+	it('opens public ports to one instance, next to the mesh port', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const other = await adapter.createNode(creds(), spec({ name: 'edge-2' }));
+
+		// two instances at once don't get in each other's way
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, [admin, mail]),
+			adapter.setPorts!(creds(), other.id, [{ port: 993, allow: ['203.0.113.200/24'] }])
+		]);
+		const both = [MESH, 'tcp/25 0.0.0.0/0', 'tcp/9443 198.51.100.0/24 203.0.113.7/32'];
+		expect(open('edge-1')).toEqual(both);
+		expect(open('edge-2')).toEqual([MESH, 'tcp/993 203.0.113.0/24']);
+
+		// again changes nothing, also when Lightsail lists it its own way
+		const before = puts();
+		const reversed = { ...admin, allow: [...admin.allow].reverse() };
+		await adapter.setPorts!(creds(), node.id, [mail, reversed]);
+		const machine = instances.find((i) => i.name === 'edge-1')!;
+		machine.ports = [
+			{ fromPort: 9443, toPort: 9443, protocol: 'tcp', cidrs: ['203.0.113.7'] },
+			{ fromPort: 9443, toPort: 9443, protocol: 'tcp', cidrs: ['198.51.100.0/24'] },
+			...machine.ports.slice(0, 2)
+		];
+		await adapter.setPorts!(creds(), node.id, [mail, admin]);
+		expect(puts()).toBe(before);
+
+		// other addresses, then one port fewer, each in one step
+		await adapter.setPorts!(creds(), node.id, [mail, { ...admin, allow: ['203.0.113.8'] }]);
+		expect(open('edge-1')).toEqual([MESH, 'tcp/25 0.0.0.0/0', 'tcp/9443 203.0.113.8/32']);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open('edge-1')).toEqual([MESH, 'tcp/25 0.0.0.0/0']);
+		await adapter.setPorts!(creds(), node.id, []);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(open('edge-1')).toEqual([MESH]);
+		expect(puts()).toBe(before + 3);
+		expect(open('edge-2')).toEqual([MESH, 'tcp/993 203.0.113.0/24']);
+
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		await adapter.destroyNode(creds(), node.id);
+		await adapter.setPorts!(creds(), node.id, []);
+		await expect(adapter.setPorts!(creds(), node.id, [mail])).rejects.toThrow(
+			/no Lightsail instance us-east-1\/edge-1/
+		);
+	});
+
+	it('keeps public ports and edge ports apart, whichever comes first', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open('edge-1')).toEqual([MESH, ...EDGE, 'tcp/25 0.0.0.0/0']);
+		await adapter.setEdge!(creds(), node.id, false);
+		expect(open('edge-1')).toEqual([MESH, 'tcp/25 0.0.0.0/0']);
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(open('edge-1')).toEqual([MESH, ...EDGE]);
+
+		// so neither can be a public port
+		await expect(adapter.setPorts!(creds(), node.id, [{ ...mail, port: 443 }])).rejects.toThrow(
+			/TCP 443 is for edge nodes/
+		);
+	});
+
+	it('closes every other TCP port, and keeps UDP and ICMP rules someone added', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const machine = instances.find((i) => i.name === 'edge-1')!;
+		const dns = { fromPort: 53, toPort: 53, protocol: 'udp', ipv6Cidrs: ['2001:db8::/32'] };
+		// the console takes ranges with a dash
+		const range = {
+			fromPort: 123,
+			toPort: 123,
+			protocol: 'udp',
+			cidrs: ['203.0.113.0-203.0.113.9']
+		};
+		const ping = { fromPort: 8, toPort: -1, protocol: 'icmp', cidrs: ['0.0.0.0/0'] };
+		machine.ports.push(
+			dns,
+			ping,
+			range,
+			DEFAULT_PORTS[0]!,
+			{ fromPort: 8000, toPort: 9000, protocol: 'tcp', cidrs: ['0.0.0.0/0'] },
+			{ fromPort: 0, toPort: 65535, protocol: 'all', cidrs: ['0.0.0.0/0'] }
+		);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(machine.ports).toEqual([MESH_RULE, dns, ping, range]);
+
+		// the mesh port comes back if someone closed it
+		machine.ports = [];
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open('edge-1')).toEqual([MESH, 'tcp/25 0.0.0.0/0']);
+	});
+
+	it('refuses public ports it cannot open, and says why, changing nothing', async () => {
+		await expect(adapter.setPorts!(creds(), 'us-east-1/theirs', [mail])).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.setPorts!(creds(), 'us-east-1/theirs', [])).rejects.toThrow(/left alone/);
+		expect(instances.find((i) => i.name === 'theirs')!.ports).toEqual(DEFAULT_PORTS);
+
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		const before = puts();
+		// 60 addresses, and the mesh port's
+		const allow = Array.from({ length: 30 }, (_, n) => `203.0.113.${n}`);
+		const crowded = [25, 465].map((port) => ({ port, allow }));
+		await expect(adapter.setPorts!(creds(), node.id, crowded)).rejects.toThrow(
+			/Lightsail allows 60 addresses in an instance's firewall.* edge-1 needs 61/
+		);
+		for (const allow of [[], ['somewhere'], ['203.0.113.300'], ['203.0.113.0/33']]) {
+			await expect(adapter.setPorts!(creds(), node.id, [{ port: 25, allow }])).rejects.toThrow(
+				/nobody allowed|isn't an IPv4 address/
+			);
+		}
+		expect(puts()).toBe(before);
+
+		// a refused call and a failed operation are both errors, and the next try works
+		failNext.set('PutInstancePublicPorts', 1);
+		await expect(adapter.setPorts!(creds(), node.id, [])).rejects.toThrow(
+			/PutInstancePublicPorts failed/
+		);
+		portsFail = true;
+		await expect(adapter.setPorts!(creds(), node.id, [])).rejects.toThrow(
+			/couldn’t change edge-1’s ports: try again/
+		);
+		expect(open('edge-1')).toEqual([MESH, 'tcp/25 0.0.0.0/0']);
+		// the same port twice is one port, and anyone includes everyone
+		await adapter.setPorts!(creds(), node.id, [mail, { port: 25, allow: ['203.0.113.7'] }, admin]);
+		expect(open('edge-1')[1]).toBe('tcp/25 0.0.0.0/0');
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(open('edge-1')).toEqual([MESH]);
 	});
 
 	it('destroys idempotently, even when the instance goes between looking and deleting', async () => {

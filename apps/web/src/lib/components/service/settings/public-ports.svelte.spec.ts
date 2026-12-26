@@ -9,13 +9,18 @@ const vps = {
 	name: 'vps',
 	features: [] as string[],
 	containment: { state: 'off', detail: null },
-	mesh: { endpoint: '203.0.113.9:51820' }
+	mesh: { endpoint: '203.0.113.9:51820' },
+	publicPorts: { by: 'manual', open: [] as number[], error: null as string | null }
 };
 
-function setup(networking: ServiceConfigPatch['networking'] = {}, node: string | null = null) {
+function setup(
+	networking: ServiceConfigPatch['networking'] = {},
+	node: string | null = null,
+	machine: Partial<typeof vps> = {}
+) {
 	vi.stubGlobal(
 		'fetch',
-		vi.fn(async () => Response.json([vps]))
+		vi.fn(async () => Response.json([{ ...vps, ...machine }]))
 	);
 	const staged: ServiceConfigPatch[] = [];
 	const config = mergeConfig(DEFAULT_SERVICE_CONFIG, { networking, deploy: { node } });
@@ -77,10 +82,31 @@ describe('public ports', () => {
 		await expect.element(notes).toHaveTextContent('connect to 203.0.113.9');
 		await expect.element(notes).toHaveTextContent("agent can't open public ports yet");
 		await expect.element(notes).toHaveTextContent("can't limit who connects");
+		await expect.element(notes).toHaveTextContent('let these ports through there too');
 		await page.getByLabelText('Machine').click();
 		await expect.element(page.getByRole('option', { name: 'vps' })).toBeVisible();
 		await page.getByRole('option', { name: 'vps' }).click();
 		await page.getByRole('button', { name: 'Close port 25' }).click();
 		expect(staged.at(-1)).toEqual({ networking: { publicPorts: [publicPorts[1]] } });
+	});
+
+	it("says what happens in the provider's firewall", async () => {
+		const publicPorts = [{ port: 25, target: 25, allow: ['0.0.0.0/0'] }];
+		setup({ publicPorts }, 'node_1', {
+			publicPorts: { by: 'managed', open: [25], error: null }
+		});
+		await expect
+			.element(page.getByTestId('public-ports-notes'))
+			.toHaveTextContent("opens these ports in the provider's firewall");
+	});
+
+	it("says why the provider's firewall wasn't changed", async () => {
+		const publicPorts = [{ port: 25, target: 25, allow: ['0.0.0.0/0'] }];
+		setup({ publicPorts }, 'node_1', {
+			publicPorts: { by: 'managed', open: [], error: 'Lab: The API token was rejected' }
+		});
+		await expect
+			.element(page.getByTestId('public-ports-notes'))
+			.toHaveTextContent('will try again. Lab: The API token was rejected');
 	});
 });

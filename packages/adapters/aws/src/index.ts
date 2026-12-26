@@ -8,11 +8,13 @@ import {
 	resizeStopped,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	portSources
 } from '@tramline/adapter-sdk';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { AwsClient, AwsError, type ClientOptions } from './client';
+import { AwsClient, AwsError, filters, tags, type ClientOptions } from './client';
+import { closePorts, detachPorts, openPorts, sweepPortGroups, type PortsMachine } from './firewall';
 import {
 	EGRESS_PER_GB,
 	lowestSpot,
@@ -36,7 +38,9 @@ import { items, text, type XmlNode } from './xml';
  * Instances and their volumes carry the `tramline` tag; the adapter only
  * ever terminates tagged instances. A security group opens the mesh port
  * (UDP 51820); an edge node also joins `tramline-edge`, which opens TCP 80
- * and 443. See docs/adapters/aws.md for the IAM policy.
+ * and 443. An instance whose services have public ports gets a group of its
+ * own for them, `tramline-ports-<instance ID>` (see firewall.ts). See
+ * docs/adapters/aws.md for the IAM policy.
  *
  * Offers carry on-demand Linux prices from the Price List API and the
  * lowest current spot price across the region's zones (see pricing.ts), or
@@ -138,25 +142,6 @@ const PLACES: Record<string, string> = {
 	'us-west-2': 'Oregon'
 };
 
-/** EC2's numbered list parameters: `Filter.1.Name`, `Filter.1.Value.1`, … */
-function filters(values: Record<string, string[]>) {
-	const params: Record<string, string> = {};
-	Object.entries(values).forEach(([name, list], i) => {
-		params[`Filter.${i + 1}.Name`] = name;
-		list.forEach((value, j) => (params[`Filter.${i + 1}.Value.${j + 1}`] = value));
-	});
-	return params;
-}
-
-function tags(prefix: string, values: Record<string, string>) {
-	const params: Record<string, string> = {};
-	Object.entries(values).forEach(([key, value], i) => {
-		params[`${prefix}.Tag.${i + 1}.Key`] = key;
-		params[`${prefix}.Tag.${i + 1}.Value`] = value;
-	});
-	return params;
-}
-
 function tagOf(instance: XmlNode, key: string) {
 	const tag = items(instance, 'tagSet').find((t) => text(t, 'key') === key);
 	return tag ? text(tag, 'value') : null;
@@ -205,7 +190,12 @@ const unanswered = (error: unknown) =>
 const STOP_TIMEOUT_MS = 10 * 60_000;
 
 export function awsAdapter(
-	options: ClientOptions & { keyPollMs?: number; stopPollMs?: number } = {}
+	options: ClientOptions & {
+		keyPollMs?: number;
+		stopPollMs?: number;
+		/** How often a changed security group is looked at again; tests make it fast. */
+		groupPollMs?: number;
+	} = {}
 ) {
 	const client = (creds: AwsCredentials) => new AwsClient(creds, options);
 	const now = () => options.now?.() ?? new Date();
@@ -246,6 +236,34 @@ export function awsAdapter(
 		});
 		return reservations.flatMap((r) => items(r, 'instancesSet'));
 	}
+
+	/** What changing an instance's public ports needs to know about it. */
+	const portsMachine = (found: {
+		region: string;
+		instanceId: string;
+		instance: XmlNode;
+	}): PortsMachine => ({
+		region: found.region,
+		instanceId: found.instanceId,
+		vpcId: text(found.instance, 'vpcId')!,
+		groups: items(found.instance, 'groupSet').map((g) => ({
+			id: text(g, 'groupId')!,
+			name: text(g, 'groupName') ?? ''
+		}))
+	});
+
+	/**
+	 * Deletes the public ports' groups of instances that are gone. Best effort:
+	 * such a group opens nothing, so failing to delete it is no reason to fail
+	 * what was asked, and the next call tries again.
+	 */
+	const sweep = (api: AwsClient, region: string, gone?: string) =>
+		sweepPortGroups(
+			api,
+			region,
+			async () => (await tagged(api, region)).map((i) => text(i, 'instanceId')!),
+			gone
+		).catch(() => {});
 
 	async function latestUbuntu(api: AwsClient, region: string) {
 		const images = await api.call(region, 'DescribeImages', {
@@ -339,7 +357,7 @@ export function awsAdapter(
 	const ensureSecurityGroup = (api: AwsClient, region: string, vpcId: string) =>
 		ensureGroup(api, region, vpcId, {
 			name: SECURITY_GROUP,
-			description: 'Tramline: nodes reach each other’s WireGuard mesh',
+			description: 'Tramline: the WireGuard mesh between nodes',
 			protocol: 'udp',
 			ports: [MESH_PORT]
 		});
@@ -366,6 +384,7 @@ export function awsAdapter(
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			restart: true,
 			// the instance stops and starts; without an Elastic IP its public IP changes
 			resize: { shrink: true, growsDisk: false, addressMayChange: true }
@@ -537,18 +556,29 @@ export function awsAdapter(
 		async destroyNode(creds, id) {
 			const api = client(creds);
 			const found = await describe(api, id);
-			if (!found) return;
+			if (!found) {
+				// AWS took a spot instance back, say: its public ports' group is still there
+				const { region, instanceId } = splitId(id);
+				await sweep(api, region, instanceId);
+				return;
+			}
+			const { region, instanceId } = found;
 			if (tagOf(found.instance, TAG) !== 'node') {
-				throw new AdapterError(
-					`${found.instanceId} wasn't created by Tramline, so it was left alone`
-				);
+				throw new AdapterError(`${instanceId} wasn't created by Tramline, so it was left alone`);
 			}
+			// a group can't be deleted while an instance uses it, and one that's terminating
+			// does for minutes: taken off first, it can be deleted right after
+			const reattach = await detachPorts(api, portsMachine(found)).catch(() => null);
 			try {
-				await api.call(found.region, 'TerminateInstances', { 'InstanceId.1': found.instanceId });
+				await api.call(region, 'TerminateInstances', { 'InstanceId.1': instanceId });
 			} catch (error) {
-				if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') return;
-				throw error;
+				if (!(error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound')) {
+					// it's still running, so its ports stay as they were
+					await reattach?.().catch(() => {});
+					throw error;
+				}
 			}
+			await sweep(api, region, instanceId);
 		},
 
 		async restart(creds, id) {
@@ -672,6 +702,29 @@ export function awsAdapter(
 				InstanceId: instanceId,
 				...Object.fromEntries(next.map((g, i) => [`GroupId.${i + 1}`, g]))
 			});
+		},
+
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const wanted = portSources(ports);
+			const found = await describe(api, id);
+			if (!found) {
+				// a machine that's gone has nothing open
+				if (wanted.length) throw new AdapterError(`There is no instance ${id}`);
+				const { region, instanceId } = splitId(id);
+				await sweep(api, region, instanceId);
+				return;
+			}
+			if (tagOf(found.instance, TAG) !== 'node') {
+				throw new AdapterError(
+					`${found.instanceId} wasn't created by Tramline, so it was left alone`
+				);
+			}
+			const machine = portsMachine(found);
+			const pollMs = options.groupPollMs ?? 2_000;
+			if (wanted.length) await openPorts(api, machine, wanted, pollMs);
+			else await closePorts(api, machine, pollMs);
+			await sweep(api, found.region);
 		}
 	});
 	return adapter;

@@ -3,6 +3,7 @@ import {
 	AdapterError,
 	defineAdapter,
 	type KeyScope,
+	type MachinePort,
 	type NodeSpec,
 	type Offer,
 	type ProviderNode,
@@ -22,7 +23,8 @@ const credentials = z.object({
  * An in-memory adapter for tests: it creates machines that exist only in
  * its state. `onCreate` can play the part of the machine booting and
  * enrolling. `edges` holds the machines whose TCP 80 and 443 are open, and
- * `edgeCalls` every `setEdge` call, in order, and `diskCalls` every
+ * `edgeCalls` every `setEdge` call, in order, `ports` each machine's public
+ * ports, `portCalls` every `setPorts` call, and `diskCalls` every
  * `resizeDisk` call; machines start with 40 GB disks (`disks`). `restartCalls`
  * lists the machines `restart` was asked to restart, in order, and
  * `resizeCalls` every `resize`, which records the new size on the machine's
@@ -47,6 +49,8 @@ export function fakeAdapter(
 	const machines = new Map<string, ProviderNode & { spec: NodeSpec }>();
 	const edges = new Set<string>();
 	const edgeCalls: { id: string; open: boolean }[] = [];
+	const ports = new Map<string, MachinePort[]>();
+	const portCalls: { id: string; ports: MachinePort[] }[] = [];
 	const diskCalls: { id: string; sizeGb: number }[] = [];
 	const disks = new Map<string, number>();
 	const restartCalls: string[] = [];
@@ -89,6 +93,7 @@ export function fakeAdapter(
 			gpus: true,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			diskResize: true,
 			restart: true,
 			resize: { shrink: true, growsDisk: false, addressMayChange: true }
@@ -164,6 +169,17 @@ export function fakeAdapter(
 			await check(creds);
 			machines.delete(id);
 			edges.delete(id);
+			ports.delete(id);
+		},
+		async setPorts(creds, id, open) {
+			await check(creds);
+			portCalls.push({ id, ports: structuredClone(open) });
+			if (!machines.has(id)) {
+				if (open.length) throw new AdapterError(`There is no machine ${id}`);
+				return;
+			}
+			if (open.length) ports.set(id, structuredClone(open));
+			else ports.delete(id);
 		},
 		async setEdge(creds, id, open) {
 			await check(creds);
@@ -267,6 +283,8 @@ export function fakeAdapter(
 		machines,
 		edges,
 		edgeCalls,
+		ports,
+		portCalls,
 		diskCalls,
 		disks,
 		restartCalls,

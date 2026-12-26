@@ -38,6 +38,7 @@ import {
 import { registerFakeAdapter } from '#lib/server/adapters/registry.js';
 import { checkForUpdates, RELEASE_CHECK_INTERVAL_MS } from '#lib/server/updates/index.js';
 import { runBucketJobs, runBucketUpkeep } from '#lib/server/domain/buckets/jobs.js';
+import { syncMachinePorts } from '#lib/server/domain/machine-ports.js';
 import { createInitialModeExpression } from 'mode-watcher';
 
 const RECONCILE_INTERVAL_MS = 2_000;
@@ -46,6 +47,7 @@ const METRICS_INTERVAL_MS = 60_000;
 const AUTOSCALE_INTERVAL_MS = 30_000;
 /** Bucket keys a deploy waits for are made by this job. */
 const BUCKETS_INTERVAL_MS = 5_000;
+const MACHINE_PORTS_INTERVAL_MS = 5_000;
 const PRICE_SYNC_INTERVAL_MS = 10 * 60_000;
 const THEME_SCRIPT = createInitialModeExpression({ defaultMode: 'dark' });
 
@@ -221,6 +223,7 @@ export const init: ServerInit = () => {
 			autoUpdateAgents(db, secrets, settings)
 		),
 		scheduleJob('pools', AUTOSCALE_INTERVAL_MS, () => autoscale(db, secrets, settings)),
+		scheduleJob('machine-ports', MACHINE_PORTS_INTERVAL_MS, () => syncMachinePorts(db, secrets)),
 		scheduleJob('buckets', BUCKETS_INTERVAL_MS, () => runBucketJobs(db, secrets)),
 		// emptying a big bucket takes a while, and deploys wait on the job above
 		scheduleJob('bucket-upkeep', BUCKETS_INTERVAL_MS, () => runBucketUpkeep(db, secrets)),

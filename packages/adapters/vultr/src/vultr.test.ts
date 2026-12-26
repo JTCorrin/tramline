@@ -1,14 +1,17 @@
-import { conformance, type NodeSpec } from '@tramline/adapter-sdk';
+import { cidr, conformance, type MachinePort, type NodeSpec } from '@tramline/adapter-sdk';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { API } from './client';
-import { instanceName, userData, vultrAdapter, type VultrCredentials } from './index';
+import { instanceName, portsGroup, userData, vultrAdapter, type VultrCredentials } from './index';
 
 /**
  * A fake Vultr API v2: enough of regions, plans, operating systems,
  * instances and firewall groups. Lists come three to a page with a cursor in
  * `meta.links.next`, so paging is exercised. A new instance's `main_ip` is
  * 0.0.0.0 until it has been looked at once, as Vultr's is for its first
- * seconds.
+ * seconds. Deleting a firewall group that's in use works, and leaves its
+ * instances without one, as Vultr's does; a group without rules lets
+ * everything through. Vultr doesn't say whether deleting a rule numbers the
+ * others again, so the fake does, which is the harder case.
  */
 
 const KEY = 'A'.repeat(36);
@@ -35,6 +38,8 @@ interface FakeInstance {
 	default_password: string;
 	body?: Record<string, unknown>;
 	looks: number;
+	/** A change that shows once `lingers` runs out. */
+	pending?: { gone: true } | { firewall_group_id: string };
 }
 interface FakeGroup {
 	id: string;
@@ -50,6 +55,16 @@ let powerCalls: string[];
 /** Plans whose create Vultr refuses, and calls that fail once with a 500. */
 let refused: Set<string>;
 let failing: Set<string>;
+/** Calls that do their work, then answer with a 500 once. */
+let failingAfter: Set<string>;
+/** How many firewall groups the account can have. */
+let maxGroups: number;
+/** Vultr doesn't say how long a group's description can be. */
+let maxDescription: number;
+/** How many more times a deleted instance is still found, or a moved one is in its old group. */
+let lingers: number;
+/** What's open to the first instance made, after each change. */
+let history: string[][];
 let seq: number;
 let ips: number;
 /** Vultr takes its time to assign addresses. */
@@ -139,6 +154,11 @@ function reset() {
 	powerCalls = [];
 	refused = new Set();
 	failing = new Set();
+	failingAfter = new Set();
+	maxGroups = 100;
+	maxDescription = 255;
+	lingers = 0;
+	history = [];
 	seq = 1000;
 	ips = 0;
 	slowAddress = false;
@@ -188,11 +208,33 @@ const view = (i: FakeInstance) => {
 	if (i.looks++ >= 1 && i.main_ip === '0.0.0.0' && !slowAddress) {
 		i.main_ip = `198.51.100.${++ips % 250}`;
 	}
-	const { body: _body, looks: _looks, default_password: _password, ...rest } = i;
+	const { body: _body, looks: _looks, default_password: _password, pending: _p, ...rest } = i;
 	return { ...rest, tag: rest.tags[0] ?? '' };
 };
 
+/** What's open to an instance: `udp/51820`, `tcp/25`, `tcp/993 from 203.0.113.7/32`. */
+function openTo(id: string) {
+	const instance = instances.get(id);
+	if (!instance) return ['gone'];
+	const rules = groups.get(instance.firewall_group_id)?.rules ?? [];
+	if (!rules.length) return ['everything'];
+	return rules
+		.map((r) => {
+			const from = `${r.subnet}/${r.subnet_size}`;
+			return `${r.protocol}/${r.port}${from === '0.0.0.0/0' ? '' : ` from ${from}`}`;
+		})
+		.sort();
+}
+
 async function handle(url: URL, init: RequestInit): Promise<Response> {
+	const response = await answer(url, init);
+	const call = `${init.method ?? 'GET'} ${url.pathname.replace(/^\/v2\//, '')}`;
+	const first = [...instances.values()].find((i) => i.tags.includes('tramline'));
+	if (first && !call.startsWith('GET')) history.push(openTo(first.id));
+	return failingAfter.delete(call) ? apiError(500, 'Internal server error') : response;
+}
+
+async function answer(url: URL, init: RequestInit): Promise<Response> {
 	const method = init.method ?? 'GET';
 	expect(url.href.startsWith(API)).toBe(true);
 	const path = url.pathname.replace(/^\/v2\//, '');
@@ -230,23 +272,39 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 				}))
 			);
 		}
-		const group = { id: uuid(), description: body.description, rules: [] };
+		if (groups.size >= maxGroups) return apiError(400, 'Too many firewall groups.');
+		const group = { id: uuid(), description: body.description.slice(0, maxDescription), rules: [] };
 		groups.set(group.id, group);
 		return json({ firewall_group: { id: group.id, description: group.description } }, 201);
 	}
 	if ((m = path.match(/^firewalls\/([^/]+)$/))) {
 		if (!groups.has(m[1]!)) return apiError(404, 'Firewall group not found.');
 		groups.delete(m[1]!);
+		for (const i of instances.values()) {
+			if (i.firewall_group_id === m[1]) i.firewall_group_id = '';
+		}
 		return new Response(null, { status: 204 });
 	}
 	if ((m = path.match(/^firewalls\/([^/]+)\/rules$/))) {
 		const group = groups.get(m[1]!);
 		if (!group) return apiError(404, 'Firewall group not found.');
 		if (method === 'GET') return page(url, 'firewall_rules', group.rules);
-		expect(body).toMatchObject({ ip_type: 'v4', subnet: '0.0.0.0', subnet_size: 0 });
+		if (group.rules.length >= 50) return apiError(400, 'Maximum number of rules reached.');
+		expect(body.ip_type).toBe('v4');
+		expect(cidr(`${body.subnet}/${body.subnet_size}`)).toBe(`${body.subnet}/${body.subnet_size}`);
+		expect(body.port).toMatch(/^\d+$/);
+		expect(body.notes.length).toBeLessThanOrEqual(255);
 		const rule = { id: group.rules.length + 1, action: 'accept', source: '', ...body };
 		group.rules.push(rule);
 		return json({ firewall_rule: rule }, 201);
+	}
+	if ((m = path.match(/^firewalls\/([^/]+)\/rules\/(\d+)$/)) && method === 'DELETE') {
+		const group = groups.get(m[1]!);
+		const at = group?.rules.findIndex((r) => r.id === Number(m![2])) ?? -1;
+		if (!group || at < 0) return apiError(404, 'Firewall rule not found.');
+		group.rules.splice(at, 1);
+		group.rules.forEach((rule, i) => (rule.id = i + 1));
+		return new Response(null, { status: 204 });
 	}
 
 	if (path === 'instances' && method === 'GET') {
@@ -321,6 +379,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		const instance = instances.get(m[1]!);
 		if (!instance) return apiError(404, 'Invalid instance-id.');
 		if (method === 'GET') {
+			if (instance.pending && lingers-- <= 0) {
+				if ('gone' in instance.pending) {
+					instances.delete(instance.id);
+					return apiError(404, 'Invalid instance-id.');
+				}
+				Object.assign(instance, instance.pending, { pending: undefined });
+			}
 			// it has booted by the time it's looked at again after the create
 			if (instance.looks >= 2) Object.assign(instance, { status: 'active', server_status: 'ok' });
 			return json({ instance: view(instance) });
@@ -329,11 +394,13 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 			if (body.firewall_group_id && !groups.has(body.firewall_group_id)) {
 				return apiError(400, 'Invalid firewall group.');
 			}
-			Object.assign(instance, body);
+			if (body.firewall_group_id && lingers > 0) instance.pending = body;
+			else Object.assign(instance, body);
 			return json({ instance: view(instance) }, 202);
 		}
 		if (method === 'DELETE') {
-			instances.delete(instance.id);
+			if (lingers > 0) instance.pending = { gone: true };
+			else instances.delete(instance.id);
 			return new Response(null, { status: 204 });
 		}
 	}
@@ -343,7 +410,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 const fetcher = (async (input: string | URL, init: RequestInit = {}) =>
 	handle(new URL(String(input)), init)) as typeof fetch;
 
-const adapter = vultrAdapter({ fetch: fetcher, pollMs: 1 });
+const adapter = vultrAdapter({ fetch: fetcher, pollMs: 1, changeTimeoutMs: 50 });
 
 const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 	name: 'vultr-node',
@@ -374,6 +441,7 @@ describe('Vultr adapter', () => {
 			region: 'ewr',
 			pollMs: 1
 		});
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('no orphans');
 		// only someone else's instance, and the firewall groups, are left
 		expect([...instances.keys()]).toEqual(['theirs']);
@@ -748,6 +816,333 @@ describe('Vultr adapter', () => {
 		await adapter.setEdge!(creds(), node.id, false);
 		expect(writes(before)).toEqual([]);
 		expect(groups.get('fake-edge')!.rules).toEqual([]);
+	});
+
+	describe('public ports', () => {
+		const MAIL: MachinePort = { port: 25, allow: ['0.0.0.0/0'] };
+		const IMAPS: MachinePort = { port: 993, allow: ['0.0.0.0/0'] };
+		const ADMIN: MachinePort = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+		const ADMIN_OPEN = ['tcp/9443 from 198.51.100.0/24', 'tcp/9443 from 203.0.113.7/32'];
+		const EDGE = ['tcp/443', 'tcp/80'];
+
+		/** A new node, with `history` starting from now. */
+		const make = async (name = 'mail') => {
+			const { id } = await adapter.createNode(creds(), spec({ name }));
+			history = [];
+			return id;
+		};
+		const own = (id: string) => group(portsGroup(id));
+		const groupOf = (id: string) => groups.get(instances.get(id)!.firewall_group_id)!.description;
+		/** The path of the next thing Vultr makes. */
+		const nextId = () => `0b6a3e2c-8f1d-4c39-9d2e-${String(seq + 1).padStart(12, '0')}`;
+		const names = () => [...groups.values()].map((g) => g.description).sort();
+
+		it('opens ports in a group of the instance’s own, and goes back when they close', async () => {
+			const id = await make();
+			const other = await adapter.createNode(creds(), spec({ name: 'other' }));
+			const before = requests.length;
+			// the PATCH takes a moment to show
+			lingers = 2;
+			await adapter.setPorts!(creds(), id, [ADMIN, MAIL]);
+			const [made] = own(id);
+			expect(openTo(id)).toEqual(['tcp/25', ...ADMIN_OPEN, 'udp/51820']);
+			expect(made!.rules.find((r) => r.port === '25')).toMatchObject({
+				ip_type: 'v4',
+				protocol: 'tcp',
+				subnet: '0.0.0.0',
+				subnet_size: 0,
+				notes: 'tramline: a service’s public port 25'
+			});
+			// complete before the instance moves into it
+			const rule = `POST firewalls/${made!.id}/rules`;
+			expect(writes(before)).toEqual([
+				'POST firewalls',
+				rule,
+				rule,
+				rule,
+				rule,
+				`PATCH instances/${id}`
+			]);
+			expect(openTo(other.id)).toEqual(['udp/51820']);
+
+			// the same again, in another order and spelling: nothing changes
+			const again = requests.length;
+			await adapter.setPorts!(creds(), id, [
+				MAIL,
+				{ port: 9443, allow: ['198.51.100.9/24', '203.0.113.7/32', '203.0.113.7'] }
+			]);
+			expect(writes(again)).toEqual([]);
+
+			// back to the shared one first, then its own goes
+			const closing = requests.length;
+			lingers = 2;
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(closing)).toEqual([`PATCH instances/${id}`, `DELETE firewalls/${made!.id}`]);
+			expect(groupOf(id)).toBe('tramline-mesh');
+			expect(names()).toEqual(['tramline-mesh', 'web']);
+			const closed = requests.length;
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(closed)).toEqual([]);
+			expect(history.every((open) => open.includes('udp/51820'))).toBe(true);
+		});
+
+		it('changes who can connect, and drops one port of several, in place', async () => {
+			const id = await make();
+			await adapter.setPorts!(creds(), id, [MAIL, IMAPS, ADMIN]);
+			const [made] = own(id);
+			history = [];
+			await adapter.setPorts!(creds(), id, [
+				MAIL,
+				IMAPS,
+				{ ...ADMIN, allow: ['203.0.113.7', '203.0.113.8'] }
+			]);
+			expect(openTo(id)).toEqual([
+				'tcp/25',
+				'tcp/9443 from 203.0.113.7/32',
+				'tcp/9443 from 203.0.113.8/32',
+				'tcp/993',
+				'udp/51820'
+			]);
+			// the new address was let in before the old one was shut out
+			expect(history[0]).toEqual(
+				expect.arrayContaining([...ADMIN_OPEN, 'tcp/9443 from 203.0.113.8/32'])
+			);
+			expect(history.every((open) => open.includes('tcp/993'))).toBe(true);
+			await adapter.setPorts!(creds(), id, [MAIL, ADMIN]);
+			expect(openTo(id)).toEqual(['tcp/25', ...ADMIN_OPEN, 'udp/51820']);
+			expect(own(id)).toEqual([made]);
+			for (const open of history) {
+				expect(open).toEqual(
+					expect.arrayContaining(['udp/51820', 'tcp/25', 'tcp/9443 from 203.0.113.7/32'])
+				);
+			}
+		});
+
+		it('keeps edge ports and public ports apart, whichever comes first', async () => {
+			const id = await make();
+			await adapter.setEdge!(creds(), id, true);
+			history = [];
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			expect(openTo(id)).toEqual(['tcp/25', ...EDGE, 'udp/51820']);
+			await adapter.setPorts!(creds(), id, [IMAPS]);
+			expect(openTo(id)).toEqual([...EDGE, 'tcp/993', 'udp/51820']);
+			await adapter.setPorts!(creds(), id, []);
+			expect(groupOf(id)).toBe('tramline-edge');
+			for (const open of history) expect(open).toEqual(expect.arrayContaining(EDGE));
+
+			await adapter.setEdge!(creds(), id, false);
+			await adapter.setPorts!(creds(), id, [MAIL, ADMIN]);
+			history = [];
+			await adapter.setEdge!(creds(), id, true);
+			expect(openTo(id)).toEqual(['tcp/25', ...EDGE, ...ADMIN_OPEN, 'udp/51820'].sort());
+			const again = requests.length;
+			await adapter.setEdge!(creds(), id, true);
+			expect(writes(again)).toEqual([]);
+			await adapter.setEdge!(creds(), id, false);
+			await adapter.setEdge!(creds(), id, false);
+			expect(openTo(id)).toEqual(['tcp/25', ...ADMIN_OPEN, 'udp/51820']);
+			for (const open of history) {
+				expect(open).toEqual(expect.arrayContaining(['tcp/25', 'udp/51820']));
+			}
+			await adapter.setPorts!(creds(), id, []);
+			expect(groupOf(id)).toBe('tramline-mesh');
+			expect(names()).toEqual(['tramline-edge', 'tramline-mesh', 'web']);
+		});
+
+		it('finishes on the next try, whichever call failed', async () => {
+			for (const faults of [failing, failingAfter]) {
+				const id = await make(`mail-${seq}`);
+				const fails = async (call: string, ports: MachinePort[]) => {
+					faults.add(call);
+					await expect(adapter.setPorts!(creds(), id, ports)).rejects.toThrow(
+						/Internal server error/
+					);
+					expect(openTo(id)).toContain('udp/51820');
+					await adapter.setPorts!(creds(), id, ports);
+					expect(own(id)).toHaveLength(ports.length ? 1 : 0);
+				};
+				await fails('POST firewalls', [MAIL]);
+				expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+				await adapter.setPorts!(creds(), id, []);
+				await fails(`POST firewalls/${nextId()}/rules`, [MAIL]);
+				expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+				await adapter.setPorts!(creds(), id, []);
+				await fails(`PATCH instances/${id}`, [MAIL]);
+				await fails(`POST firewalls/${own(id)[0]!.id}/rules`, [IMAPS]);
+				expect(openTo(id)).toEqual(['tcp/993', 'udp/51820']);
+				await fails(`DELETE firewalls/${own(id)[0]!.id}/rules/2`, [MAIL]);
+				expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+				await fails(`PATCH instances/${id}`, []);
+				await adapter.setPorts!(creds(), id, [MAIL]);
+				await fails(`DELETE firewalls/${own(id)[0]!.id}`, []);
+				expect(openTo(id)).toEqual(['udp/51820']);
+				expect(names()).toEqual(['tramline-mesh', 'web']);
+			}
+		});
+
+		it('takes back what it added when a rule can’t be, and doesn’t mistake half an edge for one', async () => {
+			const id = await make();
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			const [made] = own(id);
+			let posts = 0;
+			const flaky = vultrAdapter({
+				pollMs: 1,
+				fetch: (async (input: string | URL, init: RequestInit = {}) => {
+					const url = new URL(String(input));
+					if (init.method === 'POST' && ++posts === 2) return apiError(500, 'oops');
+					return handle(url, init);
+				}) as typeof fetch
+			});
+			await expect(flaky.setEdge!(creds(), id, true)).rejects.toThrow('Vultr: oops');
+			expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+
+			// 80 is still open, because closing the edge ports failed half-way
+			await adapter.setEdge!(creds(), id, true);
+			const http = made!.rules.find((r) => r.port === '80')!;
+			failing.add(`DELETE firewalls/${made!.id}/rules/${http.id}`);
+			await expect(adapter.setEdge!(creds(), id, false)).rejects.toThrow(/Internal server error/);
+			expect(openTo(id)).toEqual(['tcp/25', 'tcp/80', 'udp/51820']);
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+		});
+
+		it('leaves instances and groups alone that aren’t Tramline’s', async () => {
+			const id = await make();
+			const instance = instances.get(id)!;
+			const mesh = instance.firewall_group_id;
+			const before = requests.length;
+			await expect(adapter.setPorts!(creds(), 'theirs', [MAIL])).rejects.toThrow(
+				/theirs wasn't created by Tramline/
+			);
+			await expect(adapter.setPorts!(creds(), 'theirs', [])).rejects.toThrow(/left alone/);
+			instance.firewall_group_id = 'their-group';
+			for (const ports of [[MAIL], []]) {
+				await expect(adapter.setPorts!(creds(), id, ports)).rejects.toThrow(
+					/mail is in the firewall group web, which Tramline didn't add/
+				);
+			}
+			// one with the name Tramline would use, but not its notes
+			instance.firewall_group_id = mesh;
+			const theirs = groups.get('their-group')!;
+			theirs.description = portsGroup(id);
+			await expect(adapter.setPorts!(creds(), id, [MAIL])).rejects.toThrow(
+				/firewall group tramline-ports-\S+ wasn't created by Tramline/
+			);
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(before)).toEqual([]);
+			await adapter.destroyNode(creds(), id);
+			expect(groups.get('their-group')).toBe(theirs);
+			expect(instances.get('theirs')!.firewall_group_id).toBe('their-group');
+		});
+
+		it('says when ports need more than Vultr allows, before changing anything', async () => {
+			const id = await make();
+			const allow = (count: number, from = 0) =>
+				Array.from({ length: count }, (_, i) => `203.0.113.${from + i}`);
+			const before = requests.length;
+			await expect(
+				adapter.setPorts!(creds(), id, [MAIL, { port: 993, allow: allow(47) }])
+			).rejects.toThrow(/need 51 rules, one for each port and address, .* holds 50\. .* on mail/);
+			expect(writes(before)).toEqual([]);
+
+			// the most there's room for, and it can still become an edge node
+			await adapter.setPorts!(creds(), id, [MAIL, { port: 993, allow: allow(46) }]);
+			await adapter.setEdge!(creds(), id, true);
+			const [full] = own(id);
+			expect(full!.rules).toHaveLength(50);
+
+			// no room for the new addresses beside the old: it moves to a new group
+			history = [];
+			await adapter.setPorts!(creds(), id, [MAIL, { port: 993, allow: allow(46, 100) }]);
+			expect(own(id)).toHaveLength(1);
+			expect(own(id)[0]!.id).not.toBe(full!.id);
+			expect(openTo(id)).toHaveLength(50);
+			expect(openTo(id)).toContain('tcp/993 from 203.0.113.145/32');
+			for (const open of history) {
+				expect(open).toEqual(expect.arrayContaining(['udp/51820', 'tcp/25', ...EDGE]));
+			}
+
+			const second = await make('second');
+			maxGroups = groups.size;
+			await expect(adapter.setPorts!(creds(), second, [MAIL])).rejects.toThrow(
+				/reached a Vultr limit: .*firewall group of its own/
+			);
+			expect(openTo(second)).toEqual(['udp/51820']);
+		});
+
+		it('puts an instance that has no group back in one, and says when a move takes too long', async () => {
+			const id = await make();
+			instances.get(id)!.firewall_group_id = '';
+			await adapter.setPorts!(creds(), id, []);
+			expect(openTo(id)).toEqual(['udp/51820']);
+
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			lingers = Infinity;
+			await expect(adapter.setPorts!(creds(), id, [])).rejects.toThrow(
+				/hasn't moved mail to its new firewall group yet/
+			);
+			// its own stays while it's in it
+			expect(openTo(id)).toEqual(['tcp/25', 'udp/51820']);
+			lingers = 0;
+			await adapter.setPorts!(creds(), id, []);
+			expect(names()).toEqual(['tramline-mesh', 'web']);
+		});
+
+		it('has nothing to close on an instance that’s gone, and can’t open anything', async () => {
+			await adapter.setPorts!(creds(), '424242', []);
+			await expect(adapter.setPorts!(creds(), '424242', [MAIL])).rejects.toThrow(
+				/There is no instance 424242/
+			);
+		});
+
+		it('deletes the instance’s own group with it, once the instance is gone', async () => {
+			const id = await make();
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			const [made] = own(id);
+			lingers = 2;
+			const before = requests.length;
+			await adapter.destroyNode(creds(), id);
+			expect(writes(before)).toEqual([`DELETE instances/${id}`, `DELETE firewalls/${made!.id}`]);
+			// never open to everything while it was going
+			expect(history.flat()).not.toContain('everything');
+			expect(names()).toEqual(['tramline-mesh', 'web']);
+			await adapter.destroyNode(creds(), id);
+
+			// one that takes too long, then one whose group wouldn't go
+			const slow = await make('slow');
+			await adapter.setPorts!(creds(), slow, [MAIL]);
+			lingers = Infinity;
+			await expect(adapter.destroyNode(creds(), slow)).rejects.toThrow(
+				/still deleting slow, so its firewall group tramline-ports-\S+ is still there/
+			);
+			lingers = 0;
+			failing.add(`DELETE firewalls/${own(slow)[0]!.id}`);
+			await expect(adapter.destroyNode(creds(), slow)).rejects.toThrow(/Internal server error/);
+			expect(instances.has(slow)).toBe(false);
+			await adapter.destroyNode(creds(), slow);
+			expect(names()).toEqual(['tramline-mesh', 'web']);
+		});
+
+		it('keeps an instance’s own group while someone else’s instance is in it', async () => {
+			const id = await make();
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			const [made] = own(id);
+			instances.get('theirs')!.firewall_group_id = made!.id;
+			await adapter.setPorts!(creds(), id, []);
+			await adapter.destroyNode(creds(), id);
+			expect(groups.has(made!.id)).toBe(true);
+			expect(instances.get('theirs')!.firewall_group_id).toBe(made!.id);
+		});
+
+		it("doesn't use a group whose name Vultr shortened, as it couldn't be told later", async () => {
+			const id = await make();
+			const before = instances.get(id)!.firewall_group_id;
+			maxDescription = 40;
+			await expect(adapter.setPorts!(creds(), id, [MAIL])).rejects.toThrow(/shortened the name/);
+			expect(own(id)).toEqual([]);
+			expect([...groups.values()].every((g) => g.description.length < 40)).toBe(true);
+			expect(instances.get(id)!.firewall_group_id).toBe(before);
+		});
 	});
 
 	it('reports status as the instance boots, stops and is suspended', async () => {
