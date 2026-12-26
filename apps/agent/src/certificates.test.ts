@@ -151,8 +151,8 @@ describe('certificates for services', () => {
 		t.runtime.execOutput.set(HOST, printed(issued));
 		await t.make().sync(desired, await t.runtime.list());
 		const file = path.join(t.stateDir, 'certificates', `${HOST}.pem`);
-		expect(statSync(file).mode & 0o777).toBe(0o600);
 		expect(readFileSync(file, 'utf8')).toBe(issued.cert + issued.key);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
 
 		t.runtime.execOutput.delete(HOST);
 		t.runtime.archives.clear();

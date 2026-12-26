@@ -135,6 +135,7 @@ test.describe('on a real machine', () => {
 			id: string;
 			name: string;
 		}[];
+		const local = nodes.find((n) => n.name === 'local')!.id;
 		const projectId = new URL(page.url()).pathname.split('/').at(-1)!;
 		const environmentId = await currentEnvironment(page);
 		const created = await page.request.post('/api/v1/services', {
@@ -148,7 +149,7 @@ test.describe('on a real machine', () => {
 				data: {
 					build: { scan: 'off' },
 					deploy: {
-						node: nodes.find((n) => n.name === 'local')!.id,
+						node: local,
 						startCommand: `until [ -s ${dir}/tls.key ]; do sleep 1; done; exec nginx -g 'daemon off;'`,
 						files: [
 							{
@@ -176,15 +177,18 @@ test.describe('on a real machine', () => {
 		});
 		expect(deployed.ok(), await deployed.text()).toBe(true);
 
-		const names = () =>
-			new Promise<string>((resolve) => {
+		/** The names on the certificate it serves, once that's one from the ingress's authority. */
+		const names = async () => {
+			let ca: string;
+			try {
+				const root = '/data/caddy/pki/authorities/local/root.crt';
+				ca = sudo('docker', 'exec', `tramline-ingress-${local}`, 'cat', root);
+			} catch {
+				return '';
+			}
+			return new Promise<string>((resolve) => {
 				const socket = connect(
-					{
-						host: '127.0.0.1',
-						port: 5443,
-						servername: 'mail-cert.localhost',
-						rejectUnauthorized: false
-					},
+					{ host: '127.0.0.1', port: 5443, servername: 'mail-cert.localhost', ca },
 					() => {
 						resolve(socket.getPeerCertificate().subjectaltname ?? '');
 						socket.destroy();
@@ -193,6 +197,7 @@ test.describe('on a real machine', () => {
 				socket.on('error', () => resolve(''));
 				socket.setTimeout(4_000, () => socket.destroy(new Error('timeout')));
 			});
+		};
 		await expect.poll(names, { timeout: 300_000 }).toBe('DNS:mail-cert.localhost');
 		await expect(domains.getByTestId('domain-certificate')).toContainText('It has a certificate', {
 			timeout: 30_000
