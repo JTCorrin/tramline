@@ -266,6 +266,21 @@ export class DockerRuntime implements ContainerRuntime {
 		}
 	}
 
+	async user(container: string) {
+		try {
+			const handle = this.docker.getContainer(container);
+			const [info, top] = await Promise.all([
+				handle.inspect(),
+				handle.top({ ps_args: '-eo pid,uid' })
+			]);
+			const processes = top.Processes as string[][];
+			const uid = processes.find(([pid]) => Number(pid) === info.State.Pid)?.[1];
+			return uid && /^\d+$/.test(uid) ? Number(uid) : null;
+		} catch {
+			return null; // it just stopped, or the host has no `ps`
+		}
+	}
+
 	async addresses(container: string) {
 		const info = await this.docker.getContainer(container).inspect();
 		return Object.fromEntries(

@@ -290,7 +290,13 @@ async function check(
 		.get()!;
 	// a newly verified domain starts routing straight away
 	if (verified && row.status !== 'verified') notifyNodes();
-	return dto(updated, generatedDomain(db, row.serviceId, row.environmentId));
+	const { serviceId, environmentId } = updated;
+	const certificate = certificateOf(db, serviceId, environmentId);
+	return dto(
+		updated,
+		generatedDomain(db, serviceId, environmentId),
+		certificate?.host === updated.hostname ? certificate.status : null
+	);
 }
 
 /** Re-checks pending domains in the background, for a week after they were added. */

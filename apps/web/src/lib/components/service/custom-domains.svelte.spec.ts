@@ -74,6 +74,22 @@ describe("a domain's certificate", () => {
 		expect(chosen).toEqual([null]);
 	});
 
+	it('only keeps looking for one that can come: the domain has to be proven first', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const certificate = { expiresAt: null, node: { name: 'vps', edge: true } };
+		const looks = () =>
+			vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/domains')).length;
+		try {
+			setup({ status: 'pending', certificate }, { certificate: 'mail.example.com' });
+			await expect.element(toggle()).toBeVisible();
+			const first = looks();
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(looks()).toBe(first);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('says how long it has one for', async () => {
 		setup(
 			{ certificate: { expiresAt: '2027-03-01T12:00:00.000Z', node: { name: 'vps', edge: true } } },

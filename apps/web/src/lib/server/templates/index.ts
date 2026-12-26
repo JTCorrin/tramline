@@ -313,6 +313,10 @@ export function installTemplate(
 		throw notFound('Node');
 	}
 	const answers = answersFor(template, parsed.answers);
+	// variables get the domain exactly as the service does: a certificate is for that spelling
+	for (const { domain } of template.services) {
+		if (domain) answers[domain.question] = domainAnswer(template, domain.question, answers);
+	}
 
 	// names the services get: their own, made unique in the project
 	const taken = new Set(
@@ -394,7 +398,7 @@ export function installTemplate(
 				})
 				.returning()
 				.get();
-			const host = s.domain ? domainAnswer(template, s.domain.question, answers) : null;
+			const host = s.domain ? answers[s.domain.question]! : null;
 			const elsewhere = mergeConfig(config, { networking: { publicPorts: [] } });
 			const here = mergeConfig(config, {
 				networking: { certificate: s.domain?.certificate ? host : null }

@@ -123,6 +123,18 @@ describe("a service's certificate", () => {
 		expect(shown()!.expiresAt).toBeNull();
 	});
 
+	it('is still in the answer when a domain is checked again', async () => {
+		const t = setup();
+		const svc = t.add();
+		t.run();
+		const pending = await t.addDomain(svc.id, false);
+		expect(pending.certificate).toMatchObject({ expiresAt: null });
+		const checked = await domains.verify(t.ctx, pending.id, async () => [
+			[pending.verification.value]
+		]);
+		expect(checked).toMatchObject({ status: 'verified', certificate: { expiresAt: null } });
+	});
+
 	it('waits for an agent that can give it', () => {
 		const t = setup([]);
 		t.add();

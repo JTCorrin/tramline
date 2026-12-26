@@ -199,6 +199,20 @@ test.describe('on a real machine', () => {
 			});
 		};
 		await expect.poll(names, { timeout: 300_000 }).toBe('DNS:mail-cert.localhost');
+		// only the user the container runs as can read the key
+		const [running] = sudo(
+			'docker',
+			'ps',
+			'--format',
+			'{{.Names}}',
+			'--filter',
+			'ancestor=nginx:1.27'
+		)
+			.trim()
+			.split('\n');
+		expect(sudo('docker', 'exec', running!, 'stat', '-c', '%a %u', `${dir}/tls.key`).trim()).toBe(
+			'600 0'
+		);
 		await expect(domains.getByTestId('domain-certificate')).toContainText('It has a certificate', {
 			timeout: 30_000
 		});
