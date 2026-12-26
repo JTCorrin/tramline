@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Converger } from './converge';
-import { portBindings } from './docker';
+import { hostPorts, portBindings } from './docker';
 import {
 	FIREWALL_CONFIG_PATH,
 	FIREWALL_STATUS_PATH,
@@ -189,5 +189,40 @@ describe('starting a service with public ports', () => {
 		expect(runtime.containers.has(old.name)).toBe(false);
 		await converger.run(empty);
 		expect(limits()).toBeUndefined();
+	});
+
+	it('takes a port over from the old version, once the new limits are in place', async () => {
+		const { runtime, converger, says, limits } = setup('agent:test', 10_000);
+		says({ state: 'active', ports: ['5000 203.0.113.7'] });
+		await converger.run(desiredState([desiredContainer({ publicPorts: [LIMITED] })]));
+		const next = desiredContainer({
+			name: 'tl-dep_2-0',
+			deploymentId: 'dep_2',
+			publicPorts: [{ ...LIMITED, allow: ['198.51.100.2'] }]
+		});
+		runtime.calls = [];
+		const running = converger.run(desiredState([next]));
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		// the old one serves until the firewall has the new limit
+		expect(limits()).toEqual([{ port: 5000, allow: ['198.51.100.2'] }]);
+		expect(runtime.containers.has('tl-dep_1-0')).toBe(true);
+		says({ state: 'active', ports: ['5000 198.51.100.2'] });
+		await running;
+		expect(runtime.calls.filter((c) => /^(run|stop|remove) tl-dep/.test(c))).toEqual([
+			'stop tl-dep_1-0 10',
+			'remove tl-dep_1-0',
+			'run tl-dep_2-0'
+		]);
+	});
+
+	it('reads the ports a container was given from Docker', () => {
+		expect(
+			hostPorts({
+				'80/tcp': [{ HostPort: '5080' }, { HostPort: '5081' }],
+				'81/tcp': [{ HostPort: '' }],
+				'82/tcp': null
+			})
+		).toEqual([5080, 5081]);
+		expect(hostPorts(undefined)).toEqual([]);
 	});
 });

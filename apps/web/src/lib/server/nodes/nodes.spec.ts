@@ -40,7 +40,8 @@ const hello: AgentHello = {
 	arch: 'arm64',
 	cpus: 4,
 	memoryMb: 8192,
-	docker: { version: '27.0.0' }
+	docker: { version: '27.0.0' },
+	features: ['volume-handover']
 };
 
 function setup(
@@ -763,6 +764,32 @@ describe('volumes', () => {
 		reconcile(ctx.db, ctx.settings);
 		expect(statusOf(ctx, second.id).status).toBe('active');
 		expect(statusOf(ctx, first!.id).status).toBe('removed');
+	});
+
+	it("doesn't replace it on an agent that would start the new one too early", () => {
+		const { ctx, local, env } = setup({ mountPath: '/data' });
+		recordHello(ctx.db, local.id, { ...hello, features: [] });
+		// the first deploy has nothing to hand over
+		const [first] = changes.deploy(ctx, env.id);
+		reconcile(ctx.db, ctx.settings);
+		live(ctx, local.id, [first!.id]);
+		reconcile(ctx.db, ctx.settings);
+		expect(statusOf(ctx, first!.id).status).toBe('active');
+
+		const second = deployments.redeploy(ctx, first!.id);
+		reconcile(ctx.db, ctx.settings);
+		expect(statusOf(ctx, second.id).status).toBe('queued');
+		expect(statusOf(ctx, second.id).message).toContain("Waiting for local's agent");
+		// the old one keeps running meanwhile
+		const running = () =>
+			buildDesiredState(ctx.db, testSecrets, ctx.settings, local.id).containers.map(
+				(c) => c.deploymentId
+			);
+		expect(running()).toEqual([first!.id]);
+
+		recordHello(ctx.db, local.id, hello);
+		reconcile(ctx.db, ctx.settings);
+		expect(statusOf(ctx, second.id).status).toBe('deploying');
 	});
 
 	it('gives up when the previous deployment never stops', () => {

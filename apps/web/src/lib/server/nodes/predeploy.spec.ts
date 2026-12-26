@@ -26,7 +26,7 @@ const hello: AgentHello = {
 	cpus: 4,
 	memoryMb: 8192,
 	docker: { version: '27.0.0' },
-	features: ['files', 'args']
+	features: ['files', 'args', 'volume-handover']
 };
 
 type Reported = {

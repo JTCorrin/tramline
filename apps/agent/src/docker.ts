@@ -80,7 +80,11 @@ export class DockerRuntime implements ContainerRuntime {
 						restartCount: info.RestartCount,
 						startedAt: running ? info.State.StartedAt : null,
 						imageDigest: await this.#digest(info.Image),
-						imageId: info.Image
+						imageId: info.Image,
+						volumes: (info.Mounts ?? []).flatMap((m) =>
+							m.Type === 'volume' && m.Name ? [m.Name] : []
+						),
+						ports: hostPorts(info.HostConfig?.PortBindings)
 					};
 				} catch (error) {
 					if (statusCode(error) === 404) return null; // removed since we listed it
@@ -507,6 +511,14 @@ export function portBindings(ports: NonNullable<RunSpec['ports']>) {
 		});
 	}
 	return bindings;
+}
+
+/** The host ports in a container's bindings: what it asked for, running or not. */
+export function hostPorts(bindings: Record<string, { HostPort?: string }[] | null> | undefined) {
+	return Object.values(bindings ?? {})
+		.flatMap((b) => b ?? [])
+		.map((b) => Number(b.HostPort))
+		.filter((port) => port > 0);
 }
 
 /**

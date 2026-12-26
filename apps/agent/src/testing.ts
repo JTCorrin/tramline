@@ -99,7 +99,9 @@ export class FakeRuntime implements ContainerRuntime {
 			exitCode: null,
 			restartCount: 0,
 			startedAt: new Date().toISOString(),
-			imageId: this.images.get(spec.image)?.id ?? `sha256:${spec.image}`
+			imageId: this.images.get(spec.image)?.id ?? `sha256:${spec.image}`,
+			volumes: (spec.volumes ?? []).map((v) => v.name),
+			ports: (spec.ports ?? []).map((p) => p.host)
 		});
 	}
 	async remove(name: string) {

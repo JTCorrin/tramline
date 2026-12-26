@@ -42,7 +42,9 @@ export const AGENT_FEATURES = [
 	'buckets',
 	'registry',
 	'bucket-relay',
-	'public-ports'
+	'public-ports',
+	// stops a container that's on its way out before starting another on its volume
+	'volume-handover'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 

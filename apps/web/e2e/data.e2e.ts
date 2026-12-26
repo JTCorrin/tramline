@@ -72,6 +72,9 @@ test('an app reaches Postgres through a reference, and the data survives a redep
 	await expect(logs).toContainText('Skipping initialization', { timeout: 180_000 });
 	await expect(node(page, 'postgres:17')).toContainText('Online', { timeout: 180_000 });
 	await expect(page.getByTestId('deployments')).toContainText('Removed');
+	// the old one had shut down, and closed its files, before the new one opened them
+	await expect(logs).toContainText('database system was shut down at');
+	await expect(logs).not.toContainText('not properly shut down');
 
 	// and the app reconnects to it
 	await expect.poll(async () => (await ingress()).status, { timeout: 120_000 }).toBe(200);

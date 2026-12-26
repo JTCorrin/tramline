@@ -96,6 +96,64 @@ describe('Converger', () => {
 		expect(converger.removalDue).toBe(false);
 	});
 
+	describe('a volume moving to another container', () => {
+		const volumes = [{ name: 'tl-vol_1', target: '/data' }];
+		const first = desiredContainer({ volumes });
+		const second = desiredContainer({ name: 'tl-dep_2-0', deploymentId: 'dep_2', volumes });
+
+		it('stops the old container before the new one starts, without draining it', async () => {
+			const { runtime, converger } = setup();
+			await converger.run(desiredState([first]));
+			runtime.calls = [];
+			await converger.run(desiredState([second]));
+			expect(runtime.calls.filter((c) => /^(run|stop|remove) tl-dep/.test(c))).toEqual([
+				'stop tl-dep_1-0 30',
+				'remove tl-dep_1-0',
+				'run tl-dep_2-0'
+			]);
+			expect(converger.removalDue).toBe(false);
+		});
+
+		it('does the same going back to the old version after a failed deploy', async () => {
+			const { runtime, converger } = setup();
+			await converger.run(desiredState([second]));
+			runtime.containers.get('tl-dep_2-0')!.status = 'restarting';
+			runtime.calls = [];
+			await converger.run(desiredState([first]));
+			expect(runtime.calls.filter((c) => /^(run|remove) tl-dep/.test(c))).toEqual([
+				'remove tl-dep_2-0',
+				'run tl-dep_1-0'
+			]);
+		});
+
+		it("doesn't start the new one when the old one won't stop", async () => {
+			const { runtime, converger } = setup();
+			await converger.run(desiredState([first]));
+			const stop = runtime.stop.bind(runtime);
+			runtime.stop = async () => {
+				throw new Error('cannot stop container');
+			};
+			await expect(converger.run(desiredState([second]))).resolves.toBeUndefined();
+			expect(runtime.containers.has('tl-dep_2-0')).toBe(false);
+			expect(converger.errors.get('tl-dep_2-0')).toBe('cannot stop container');
+			runtime.stop = stop;
+		});
+
+		it('still drains what has another volume, or none', async () => {
+			const { runtime, converger } = setup();
+			const other = desiredContainer({
+				name: 'tl-dep_3-0',
+				deploymentId: 'dep_3',
+				volumes: [{ name: 'tl-vol_3', target: '/data' }]
+			});
+			await converger.run(desiredState([other, desiredContainer()]));
+			await converger.run(desiredState([second]));
+			expect([...runtime.containers.keys()]).toEqual(
+				expect.arrayContaining(['tl-dep_1-0', 'tl-dep_2-0', 'tl-dep_3-0'])
+			);
+		});
+	});
+
 	it('stops draining a container that becomes desired again', async () => {
 		const { runtime, converger, clock } = setup();
 		await converger.run(desiredState());
