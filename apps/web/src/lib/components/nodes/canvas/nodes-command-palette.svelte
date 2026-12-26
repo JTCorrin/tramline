@@ -1,16 +1,19 @@
 <script lang="ts">
+	import { api } from '#lib/api.js';
 	import * as Command from '#lib/components/ui/command/index.js';
 	import ArrowRightIcon from '@lucide/svelte/icons/arrow-right';
 	import CalculatorIcon from '@lucide/svelte/icons/calculator';
 	import GlobeLockIcon from '@lucide/svelte/icons/globe-lock';
 	import LayersIcon from '@lucide/svelte/icons/layers';
 	import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
+	import ListChecksIcon from '@lucide/svelte/icons/list-checks';
 	import ServerIcon from '@lucide/svelte/icons/server';
 	import TerminalIcon from '@lucide/svelte/icons/terminal';
 	import WaypointsIcon from '@lucide/svelte/icons/waypoints';
 	import type {
 		AdapterAccount,
 		AdapterInfo,
+		GuideSummary,
 		NodePool,
 		NodeSummary,
 		PublicAccess
@@ -34,6 +37,7 @@
 		oncreatePool,
 		oncomparePrices,
 		onautoArrange,
+		onguide,
 		onselect
 	}: {
 		open?: boolean;
@@ -51,12 +55,28 @@
 		oncreatePool: () => void;
 		oncomparePrices: () => void;
 		onautoArrange: () => void;
+		/** Opens the guide picker, or puts one guide on the canvas. */
+		onguide: (guide?: string) => void;
 		onselect: (selection: Selection) => void;
 	} = $props();
 
 	const connectable = $derived(adapters.filter((a) => a.id !== 'manual'));
 	const remoteNodes = $derived(nodes.filter((n) => n.name !== 'local'));
 	const gateActive = $derived(isTunnelGateActive(access, tunnelGateBypassed));
+
+	// guides are found by typing, not listed: the palette is long enough
+	let query = $state('');
+	let guides = $state<GuideSummary[]>([]);
+	$effect(() => {
+		if (!open || !canManage) return;
+		query = '';
+		api()
+			.nodesGuides.list()
+			.then(
+				(list) => (guides = list),
+				() => {}
+			);
+	});
 
 	function run(fn: () => void) {
 		open = false;
@@ -82,6 +102,7 @@
 		placeholder={gateActive
 			? 'Set up your Public Access Tunnel first…'
 			: 'Add a provider, provision a machine, jump to a node…'}
+		bind:value={query}
 	/>
 	<Command.List>
 		<Command.Empty>No results.</Command.Empty>
@@ -182,6 +203,30 @@
 					</Command.Item>
 				</Command.Group>
 			{/if}
+		{/if}
+
+		{#if canManage}
+			<Command.Separator />
+			<Command.Group heading="Step-by-step help">
+				<Command.Item
+					value="guide step by step help how to docs"
+					onSelect={() => run(() => onguide())}
+				>
+					<ListChecksIcon /> Guide…
+				</Command.Item>
+				{#if query.trim()}
+					{#each guides as guide (guide.id)}
+						<Command.Item
+							value="guide {guide.title}"
+							keywords={guide.keywords}
+							onSelect={() => run(() => onguide(guide.id))}
+						>
+							<ListChecksIcon />
+							{guide.title}
+						</Command.Item>
+					{/each}
+				{/if}
+			</Command.Group>
 		{/if}
 
 		{#if !gateActive || !canManage}

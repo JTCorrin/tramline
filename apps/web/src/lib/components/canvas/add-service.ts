@@ -1,4 +1,4 @@
-import type { DatabaseEngine } from '@tramline/contracts';
+import type { DatabaseEngine, GuideSummary } from '@tramline/contracts';
 
 /** What can be added to a project from the context menu or command palette. */
 export type AddServiceAction =
@@ -9,7 +9,7 @@ export type AddServiceAction =
 	| { kind: 'bucket' }
 	| { kind: 'empty' }
 	/** The guide picker, or one guide. */
-	| { kind: 'guide'; guide?: string }
+	| { kind: 'guide'; guide?: GuideSummary }
 	/** The template gallery, or one template in it. */
 	| { kind: 'template'; template?: string };
 

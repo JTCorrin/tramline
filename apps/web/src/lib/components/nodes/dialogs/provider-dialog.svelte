@@ -9,6 +9,7 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
 	import { reportError } from '#lib/forms.js';
+	import ListChecksIcon from '@lucide/svelte/icons/list-checks';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
 	import type { AdapterAccount, AdapterInfo } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
@@ -19,13 +20,16 @@
 		adapters,
 		initialAdapterId = null,
 		editing = null,
-		onsaved
+		onsaved,
+		onguide
 	}: {
 		open?: boolean;
 		adapters: AdapterInfo[];
 		initialAdapterId?: string | null;
 		editing?: AdapterAccount | null;
 		onsaved: (account: AdapterAccount, created: boolean) => void;
+		/** Puts the provider's guide on the canvas; null when it's there already. */
+		onguide: (adapterId: string) => (() => void) | null;
 	} = $props();
 
 	const connectable = $derived(adapters.filter((a) => a.id !== 'manual'));
@@ -36,6 +40,7 @@
 	let busy = $state(false);
 	const adapter = $derived(adapters.find((a) => a.id === adapterId));
 	const guide = $derived(providerDocs(adapterId));
+	const putGuide = $derived(adapterId ? onguide(adapterId) : null);
 
 	// only on opening: the page refreshes its props while the dialog is open, and reading them
 	// here would reset the form (and what was typed into it) on every refresh
@@ -96,6 +101,20 @@
 					<DocsLink page={guide} anchor="quick-start">{adapter?.name} step by step</DocsLink>
 				{/if}
 			</Dialog.Description>
+			{#if putGuide && !editing}
+				<div>
+					<Button
+						size="sm"
+						variant="outline"
+						onclick={() => {
+							open = false;
+							putGuide();
+						}}
+					>
+						<ListChecksIcon class="text-sky-500" /> Guide me on the canvas
+					</Button>
+				</div>
+			{/if}
 		</Dialog.Header>
 
 		<form class="space-y-4 pt-2" onsubmit={save}>

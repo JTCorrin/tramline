@@ -5,7 +5,7 @@ import { deployments } from './resources/deployments';
 import { docs } from './resources/docs';
 import { domains } from './resources/domains';
 import { environments } from './resources/environments';
-import { guides } from './resources/guides';
+import { guides, nodesGuides } from './resources/guides';
 import { github } from './resources/github';
 import { install } from './resources/install';
 import { adapters } from './resources/adapters';
@@ -46,6 +46,7 @@ export function createClient(options: ClientOptions) {
 		backups: backups(http),
 		docs: docs(http),
 		guides: guides(http),
+		nodesGuides: nodesGuides(http),
 		domains: domains(http),
 		data: data(http),
 		tokens: tokens(http),

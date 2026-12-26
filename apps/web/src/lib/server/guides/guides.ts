@@ -1,19 +1,8 @@
-import type { GuideAction, GuideSummary } from '@tramline/contracts';
+import type { GuideSummary } from '@tramline/contracts';
 import type { DocsSlug } from '../../docs/nav';
 import type { ServiceState } from '../domain/state';
 import type { Facts } from './facts';
-
-export interface StepDefinition {
-	id: string;
-	title: string;
-	/** Plain text, with `**bold**` and `` `code` ``. */
-	body: string | ((facts: Facts) => string);
-	/** Whether it's done. Without one, people tick it themselves. */
-	done?: (facts: Facts) => boolean;
-	/** It can be skipped. */
-	optional?: boolean;
-	action?: GuideAction;
-}
+import type { StepDefinition, Text } from './steps';
 
 export interface GuideDefinition extends Pick<
 	GuideSummary,
@@ -25,8 +14,8 @@ export interface GuideDefinition extends Pick<
 	about?: (svc: ServiceState) => boolean;
 	/** Whether to offer it for what's on the canvas, before anyone searches. */
 	suggest: (facts: Facts) => boolean;
-	steps: StepDefinition[];
-	finish: string | ((facts: Facts) => string);
+	steps: StepDefinition<Facts>[];
+	finish: Text<Facts>;
 }
 
 const isApp = (svc: ServiceState) => ['repo', 'image', 'empty'].includes(svc.service.kind);
@@ -40,7 +29,7 @@ const ADDRESS: Record<string, string> = {
 };
 
 /**
- * The guides, in the order they're offered. Write a step as one thing to do.
+ * The guides for a project's canvas, in the order they're offered. Write a step as one thing to do.
  * Give it a `done` whenever Tramline can tell: a step that ticks itself is
  * proof that it worked.
  */
@@ -293,61 +282,5 @@ export const GUIDES: GuideDefinition[] = [
 			const domain = facts.domains.find((d) => d.status === 'verified');
 			return `It’s live at \`https://${domain?.hostname ?? 'your domain'}\`. The certificate can take a minute the first time.`;
 		}
-	},
-	{
-		id: 'add-machine',
-		title: 'Add a machine',
-		summary: 'Run services on another server, at home or in a cloud. Needs an install admin.',
-		topic: 'Machines',
-		keywords: [
-			'node',
-			'server',
-			'vps',
-			'cloud',
-			'scale',
-			'capacity',
-			'proxmox',
-			'hetzner',
-			'aws',
-			'azure',
-			'google',
-			'gcp',
-			'digitalocean',
-			'gpu'
-		],
-		docs: 'nodes',
-		// it's about the install more than this project, so only when someone looks for it
-		suggest: () => false,
-		steps: [
-			{
-				id: 'address',
-				title: 'Give Tramline a public address',
-				body: 'Machines in a cloud reach Tramline over the internet. On **Nodes**, click **+ Add** and choose **Public Access Tunnel**. Skip this for a machine on the same network.',
-				done: (facts) => facts.publicAddress,
-				optional: true,
-				action: { type: 'page', label: 'Open Nodes', page: 'nodes' }
-			},
-			{
-				id: 'add',
-				title: 'Add the machine',
-				body: 'On **Nodes**, click **+ Add** and choose your provider. Tramline then creates the machine for you. For one you already have, choose the manual machine and run the command it shows.',
-				done: (facts) => facts.otherNodes.length > 0,
-				action: { type: 'page', label: 'Open Nodes', page: 'nodes' }
-			},
-			{
-				id: 'online',
-				title: 'Wait for it to come online',
-				body: 'A new cloud machine takes a few minutes to start, install Docker and join.',
-				done: (facts) => facts.otherNodes.some((node) => node.online),
-				action: { type: 'page', label: 'Open Nodes', page: 'nodes' }
-			},
-			{
-				id: 'use',
-				title: 'Run something on it',
-				body: 'Tramline uses it for new deployments by itself. To choose, open a service’s **Settings**, set **Run on**, and deploy.',
-				optional: true
-			}
-		],
-		finish: 'The machine is ready, and Tramline can place services on it.'
 	}
 ];

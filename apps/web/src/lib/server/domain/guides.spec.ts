@@ -1,4 +1,3 @@
-import { AGENT_PROTOCOL_VERSION } from '@tramline/contracts';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,11 +7,10 @@ import {
 	deployment,
 	drill,
 	githubInstallation,
-	node,
 	volume
 } from '../db/schema';
 import { newId } from '../ids';
-import { seedCtx } from '../testing';
+import { grantInstallAdmin, seedCtx } from '../testing';
 import * as canvas from './canvas';
 import * as changes from './changes';
 import type { Ctx } from './context';
@@ -79,9 +77,19 @@ describe('guides on a canvas', () => {
 		const { ctx, env, project } = setup();
 		services.create(ctx, { projectId: project.id, kind: 'empty', position: { x: 100, y: 70 } });
 		const first = guides.add(ctx, env.id, { guide: 'backups' });
-		const second = guides.add(ctx, env.id, { guide: 'add-machine' });
+		const second = guides.add(ctx, env.id, { guide: 'custom-domain' });
 		expect(first.position).toEqual({ x: -280, y: 70 });
 		expect(second.position).toEqual({ x: -660, y: 70 });
+	});
+
+	it('for the Nodes canvas are found too, by those who can use them', () => {
+		const { ctx, env, add } = setup();
+		const there = () => guides.list(ctx, env.id).filter((guide) => guide.canvas === 'nodes');
+		expect(there()).toEqual([]);
+		grantInstallAdmin(ctx);
+		expect(there().map((guide) => guide.id)).toContain('provider-hetzner');
+		expect(there().some((guide) => guide.suggested)).toBe(false);
+		expect(() => add('provider-hetzner')).toThrow('not found');
 	});
 
 	it('never count as a change to deploy', () => {
@@ -127,20 +135,6 @@ describe('guides on a canvas', () => {
 		expect(() => guides.update(ctx, env.id, guide.id, { serviceId: db.id })).toThrow(
 			'can’t be about that service'
 		);
-	});
-
-	it('let people tick only what Tramline can’t check, and skip what’s optional', () => {
-		const { ctx, env, add, done } = setup();
-		const guide = add('add-machine');
-		const tick = (id: string, ticked = true) =>
-			guides.update(ctx, env.id, guide.id, { step: { id, ticked } });
-		tick('address');
-		tick('use');
-		expect(done()).toEqual(['address', 'use']);
-		tick('use', false);
-		expect(done()).toEqual(['address']);
-		expect(() => tick('online')).toThrow('ticks this step itself');
-		expect(() => tick('nope')).toThrow('not found');
 	});
 
 	it('forget what was ticked when they become about another service', () => {
@@ -341,35 +335,5 @@ describe('what each guide checks', () => {
 		ctx.db.update(customDomain).set({ status: 'verified' }).run();
 		expect(done()).toHaveLength(4);
 		expect(canvas.get(ctx, env.id).guides[0]!.finish).toContain('https://app.example.com');
-	});
-
-	it('add a machine', () => {
-		const { ctx, add, done } = setup();
-		add('add-machine');
-		ctx.db.insert(node).values({ id: 'node_local', name: 'local', tokenHash: 'a' }).run();
-		expect(done()).toEqual([]);
-		ctx.db.insert(node).values({ id: 'node_2', name: 'box', tokenHash: 'b' }).run();
-		expect(done()).toEqual(['add']);
-		ctx.db
-			.update(node)
-			.set({
-				lastSeenAt: new Date(),
-				info: {
-					protocol: AGENT_PROTOCOL_VERSION,
-					agentVersion: '1',
-					hostname: 'box',
-					os: 'linux',
-					arch: 'x64',
-					cpus: 2,
-					memoryMb: 2048,
-					docker: { version: '28' }
-				}
-			})
-			.where(eq(node.id, 'node_2'))
-			.run();
-		expect(done()).toEqual(['add', 'online']);
-
-		ctx.settings = { ...ctx.settings, agentUrl: 'https://tramline.example.com' };
-		expect(done()).toEqual(['address', 'add', 'online']);
 	});
 });

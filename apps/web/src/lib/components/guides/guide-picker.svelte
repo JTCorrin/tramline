@@ -21,10 +21,11 @@
 		onpick
 	}: {
 		open?: boolean;
-		environmentId: string;
+		/** The project's canvas it's for; null for the Nodes canvas. */
+		environmentId: string | null;
 		/** Guides already on the canvas; picking one goes to it. */
 		placed: string[];
-		onpick: (guide: string) => void;
+		onpick: (guide: GuideSummary) => void;
 	} = $props();
 
 	let guides = $state<GuideSummary[]>([]);
@@ -36,9 +37,11 @@
 		if (!open) return;
 		query = '';
 		topic = null;
-		api()
-			.guides.list(environmentId)
-			.then((list) => (guides = list), reportError);
+		const client = api();
+		(environmentId ? client.guides.list(environmentId) : client.nodesGuides.list()).then(
+			(list) => (guides = list),
+			reportError
+		);
 	});
 
 	// the docs answer what no guide does
@@ -65,6 +68,8 @@
 		};
 	});
 
+	const canvas = $derived(environmentId ? 'project' : 'nodes');
+	const topics = $derived(GUIDE_TOPICS.filter((t) => guides.some((guide) => guide.topic === t)));
 	const searching = $derived(query.trim() !== '');
 	const shown = $derived(
 		searching
@@ -74,7 +79,7 @@
 				: guides.filter((guide) => guide.suggested && !placed.includes(guide.id)).slice(0, 3)
 	);
 
-	function pick(guide: string) {
+	function pick(guide: GuideSummary) {
 		open = false;
 		// let the dialog finish closing before the canvas moves
 		setTimeout(() => onpick(guide), 0);
@@ -95,7 +100,7 @@
 	<Command.Input placeholder="What do you want to do?" bind:value={query} />
 	{#if !searching}
 		<div class="flex flex-wrap gap-1.5 px-3 pt-3" role="group" aria-label="Topics">
-			{#each GUIDE_TOPICS as name (name)}
+			{#each topics as name (name)}
 				<Button
 					size="sm"
 					variant={topic === name ? 'secondary' : 'outline'}
@@ -110,9 +115,9 @@
 	{/if}
 	<Command.List data-testid="guide-results">
 		{#if shown.length}
-			<Command.Group heading={searching ? 'Guides' : (topic ?? 'Suggested for this project')}>
+			<Command.Group heading={searching ? 'Guides' : (topic ?? 'Suggested')}>
 				{#each shown as guide (guide.id)}
-					<Command.Item value="guide {guide.id}" onSelect={() => pick(guide.id)}>
+					<Command.Item value="guide {guide.id}" onSelect={() => pick(guide)}>
 						<ListChecksIcon class="text-sky-500" />
 						<div class="min-w-0 flex-1">
 							<div>{guide.title}</div>
@@ -120,6 +125,8 @@
 						</div>
 						{#if placed.includes(guide.id)}
 							<Badge variant="secondary">On the canvas</Badge>
+						{:else if guide.canvas !== canvas}
+							<Badge variant="outline">Opens in Nodes</Badge>
 						{:else}
 							<span class="shrink-0 text-xs text-muted-foreground">{guide.steps} steps</span>
 						{/if}

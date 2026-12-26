@@ -1,17 +1,29 @@
 <script lang="ts" module>
-	import type { CanvasGuide, GuideAction, UpdateGuide } from '@tramline/contracts';
+	import type { CanvasGuide, GuideAction, NodesGuide } from '@tramline/contracts';
 	import type { Node } from '@xyflow/svelte';
 
+	/** What the canvas does for its guides; each is told which guide by its id. */
 	export interface GuideHandlers {
-		onaction: (guide: CanvasGuide, action: GuideAction) => void;
-		onupdate: (guide: CanvasGuide, patch: UpdateGuide) => void;
-		onremove: (guide: CanvasGuide) => void;
+		onaction: (guideId: string, action: GuideAction) => void;
+		/** Makes it about another service, or machine. */
+		onchoose: (guideId: string, about: string) => void;
+		ontick: (guideId: string, step: { id: string; ticked: boolean }) => void;
+		onremove: (guideId: string) => void;
 	}
 
-	export type GuideNodeType = Node<{ guide: CanvasGuide; handlers: GuideHandlers }, 'guide'>;
+	export type GuideNodeType = Node<
+		{ guide: CanvasGuide | NodesGuide; handlers: GuideHandlers },
+		'guide'
+	>;
+
+	/** Actions that open what the guide is about, so there has to be something. */
+	const needsSubject = (action: GuideAction) =>
+		action.type === 'service' ||
+		(action.type === 'infra' && (action.open === 'drain' || action.open === 'inspect'));
 </script>
 
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import DocsLink from '#lib/components/docs/docs-link.svelte';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
@@ -40,8 +52,10 @@
 		last = next;
 	});
 
-	const service = $derived(guide.service);
-	const serviceName = $derived(service?.options.find((s) => s.id === service.id)?.name);
+	/** The service or machine it's about. */
+	const about = $derived('machine' in guide ? guide.machine : guide.service);
+	const kind = $derived('machine' in guide ? 'machine' : 'service');
+	const aboutName = $derived(about?.options.find((option) => option.id === about.id)?.name);
 </script>
 
 <div
@@ -60,7 +74,7 @@
 				class="nodrag -mt-1.5 -mr-2 text-muted-foreground"
 				aria-label="Remove guide"
 				title="Remove guide"
-				onclick={() => handlers.onremove(guide)}
+				onclick={() => handlers.onremove(guide.id)}
 			>
 				<XIcon />
 			</Button>
@@ -77,27 +91,31 @@
 	</header>
 
 	<div class="nodrag cursor-default px-4 pt-2 pb-3 select-text">
-		{#if service && service.options.length > 1}
+		{#if about && about.options.length > 1}
 			<div class="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
 				For
 				<Select.Root
 					type="single"
-					value={service.id ?? ''}
-					onValueChange={(serviceId) => handlers.onupdate(guide, { serviceId })}
+					value={about.id ?? ''}
+					onValueChange={(id) => handlers.onchoose(guide.id, id)}
 				>
-					<Select.Trigger size="sm" class="h-7 flex-1 text-xs" aria-label="Service for this guide">
-						{serviceName ?? 'Choose a service'}
+					<Select.Trigger
+						size="sm"
+						class="h-7 flex-1 text-xs"
+						aria-label="The {kind} this guide is about"
+					>
+						{aboutName ?? `Choose a ${kind}`}
 					</Select.Trigger>
 					<Select.Content>
-						{#each service.options as option (option.id)}
+						{#each about.options as option (option.id)}
 							<Select.Item value={option.id}>{option.name}</Select.Item>
 						{/each}
 					</Select.Content>
 				</Select.Root>
 			</div>
-		{:else if serviceName}
+		{:else if aboutName}
 			<div class="mb-1 truncate text-xs text-muted-foreground">
-				For <span class="text-foreground">{serviceName}</span>
+				For <span class="text-foreground">{aboutName}</span>
 			</div>
 		{/if}
 
@@ -128,23 +146,35 @@
 							<div class="mt-2 flex flex-wrap items-center gap-1">
 								{#if step.action && !step.done}
 									{@const action = step.action}
-									<Button
-										size="sm"
-										variant="outline"
-										class="h-7 text-xs"
-										disabled={action.type === 'service' && !service?.id}
-										onclick={() => handlers.onaction(guide, action)}
-									>
-										{action.label}
-									</Button>
+									{#if action.type === 'docs'}
+										{@const page = resolve('/(app)/docs/[...slug]', { slug: action.page })}
+										<Button
+											size="sm"
+											variant="outline"
+											class="h-7 text-xs"
+											href={action.anchor ? `${page}#${action.anchor}` : page}
+											target="_blank"
+										>
+											{action.label}
+										</Button>
+									{:else}
+										<Button
+											size="sm"
+											variant="outline"
+											class="h-7 text-xs"
+											disabled={needsSubject(action) && !about?.id}
+											onclick={() => handlers.onaction(guide.id, action)}
+										>
+											{action.label}
+										</Button>
+									{/if}
 								{/if}
 								{#if step.ticked || (!step.done && (step.optional || !step.automatic))}
 									<Button
 										size="sm"
 										variant="ghost"
 										class="h-7 text-xs"
-										onclick={() =>
-											handlers.onupdate(guide, { step: { id: step.id, ticked: !step.ticked } })}
+										onclick={() => handlers.ontick(guide.id, { id: step.id, ticked: !step.ticked })}
 									>
 										{step.ticked ? 'Undo' : step.automatic ? 'Skip' : 'Mark as done'}
 									</Button>

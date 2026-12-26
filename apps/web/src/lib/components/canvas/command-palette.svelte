@@ -116,10 +116,13 @@
 					<Command.Item
 						value="guide {guide.title}"
 						keywords={guide.keywords}
-						onSelect={() => run(() => onadd({ kind: 'guide', guide: guide.id }))}
+						onSelect={() => run(() => onadd({ kind: 'guide', guide }))}
 					>
 						<ListChecksIcon />
 						{guide.title}
+						{#if guide.canvas === 'nodes'}
+							<span class="ml-auto text-xs text-muted-foreground">Opens in Nodes</span>
+						{/if}
 					</Command.Item>
 				{/each}
 			</Command.Group>
