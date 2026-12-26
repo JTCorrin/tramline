@@ -51,6 +51,8 @@ export class Workspace {
 	#retries = 0;
 	/** What's shown may be behind: a refresh failed, or events came while the stream was down. */
 	#behind = false;
+	/** The same for the list of environments. */
+	#environmentsBehind = false;
 
 	constructor(init: WorkspaceInit) {
 		this.project = init.project;
@@ -87,7 +89,7 @@ export class Workspace {
 		source.onopen = () => {
 			if (!dropped) return;
 			dropped = false;
-			this.#behind = true;
+			this.#behind = this.#environmentsBehind = true;
 			void this.refresh();
 		};
 		return () => {
@@ -109,9 +111,14 @@ export class Workspace {
 	}
 
 	async refresh() {
-		const id = this.environmentId;
 		clearTimeout(this.#retryTimer);
 		this.#retryTimer = undefined;
+		if (this.#environmentsBehind) {
+			await this.refreshEnvironments();
+			// the network is still down, and it looks again shortly
+			if (this.#environmentsBehind) return;
+		}
+		const id = this.environmentId;
 		try {
 			const [canvas, changes] = await Promise.all([
 				this.#client.environments.canvas(id),
@@ -134,16 +141,44 @@ export class Workspace {
 			}
 			// the network failed (a blip, a laptop waking): never stay behind, look again shortly
 			this.#behind = true;
-			const wait = Math.min(1_000 * 2 ** this.#retries++, 30_000);
-			this.#retryTimer = setTimeout(() => void this.refresh(), wait);
+			this.#retry();
 		}
 	}
 
+	#retry() {
+		clearTimeout(this.#retryTimer);
+		const wait = Math.min(1_000 * 2 ** this.#retries++, 30_000);
+		this.#retryTimer = setTimeout(() => void this.refresh(), wait);
+	}
+
+	/** Reloads the list; if the network fails, the next `refresh` tries it again. */
 	async refreshEnvironments() {
-		this.environments = await this.#client.environments.getAll({ projectId: this.project.id });
+		this.#environmentsBehind = false;
+		try {
+			this.environments = await this.#client.environments.getAll({ projectId: this.project.id });
+		} catch (error) {
+			if (error instanceof ApiError) reportError(error);
+			else {
+				this.#behind = this.#environmentsBehind = true;
+				this.#retry();
+			}
+			return;
+		}
 		if (!this.environments.some((env) => env.id === this.environmentId) && this.environments[0]) {
 			await this.selectEnvironment(this.environments[0].id);
 		}
+	}
+
+	/**
+	 * Shows an environment that was just created. It's added from the answer to
+	 * creating it: loading the list again could fail, though the environment is there.
+	 */
+	async openEnvironment(environment: Environment) {
+		this.environments = [
+			...this.environments.filter((env) => env.id !== environment.id),
+			environment
+		];
+		await this.selectEnvironment(environment.id);
 	}
 
 	async selectEnvironment(id: string) {

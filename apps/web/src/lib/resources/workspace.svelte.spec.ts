@@ -1,4 +1,4 @@
-import type { Canvas, StagedChanges } from '@tramline/contracts';
+import type { Canvas, Environment, StagedChanges } from '@tramline/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/project/prj_1') } }));
@@ -39,6 +39,7 @@ function setup() {
 function serve(...answers: ('down' | string)[]) {
 	const fetch = vi.fn(async (input: string | URL | Request) => {
 		const url = String(input);
+		if (url.includes('/environments?')) return Response.json([{ id: 'env_1' }]);
 		const next = url.endsWith('/canvas') ? answers.shift() : 'changes';
 		if (next === 'down') throw new TypeError('Failed to fetch');
 		return Response.json(next === 'changes' ? changes : canvas(next!));
@@ -85,6 +86,51 @@ describe('the workspace', () => {
 		const calls = fetch.mock.calls.length;
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(fetch.mock.calls.length).toBe(calls);
+	});
+
+	it('opens a new environment even when the network drops the requests after it', async () => {
+		vi.useFakeTimers();
+		const workspace = setup();
+		const created = { id: 'env_2', name: 'staging' } as Environment;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => {
+				throw new TypeError('Failed to fetch');
+			})
+		);
+		await workspace.openEnvironment(created);
+		expect(workspace.environment).toEqual(created);
+		expect(reportError).not.toHaveBeenCalled();
+
+		serve('undeployed');
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(workspace.canvas.services[0]!.status).toBe('undeployed'));
+	});
+
+	it('asks for the list of environments again when the network cut it short', async () => {
+		vi.useFakeTimers();
+		const workspace = setup();
+		workspace.connect();
+		let down = true;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string | URL | Request) => {
+				if (down) throw new TypeError('Failed to fetch');
+				const url = String(input);
+				if (url.includes('/environments?'))
+					return Response.json([{ id: 'env_1' }, { id: 'env_2' }]);
+				return Response.json(url.endsWith('/canvas') ? canvas('active') : changes);
+			})
+		);
+		// someone else made one
+		const event = { type: 'environments', projectId: 'prj_1' };
+		FakeStream.last.onmessage!({ data: JSON.stringify(event) } as MessageEvent);
+		await vi.advanceTimersByTimeAsync(100);
+		expect(workspace.environments).toHaveLength(1);
+		down = false;
+		await vi.advanceTimersByTimeAsync(2_000);
+		await vi.waitFor(() => expect(workspace.environments).toHaveLength(2));
+		expect(reportError).not.toHaveBeenCalled();
 	});
 
 	it('catches up when the event stream comes back after dropping', async () => {
