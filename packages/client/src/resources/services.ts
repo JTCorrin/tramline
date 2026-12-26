@@ -1,8 +1,11 @@
 import type {
 	BucketInfo,
 	BucketObjects,
+	ChangeMail,
+	ChangedMail,
 	CreateService,
 	DeleteBucketObjects,
+	MailSettings,
 	Deployment,
 	OpenedService,
 	Service,
@@ -59,6 +62,15 @@ export const services = (http: Http) => ({
 	/** Where a browser downloads an object (relative to the API's base URL). */
 	objectDownloadPath: (id: string, environmentId: string, key: string) =>
 		`/services/${seg(id)}/bucket/objects/download?${new URLSearchParams({ environmentId, key })}`,
+	/** A mail server's mailboxes and aliases, as its next deploy will have them. */
+	mail: (id: string, environmentId: string) =>
+		http.get<MailSettings>(`/services/${seg(id)}/mail`, { environmentId }),
+	/** Stages a change to them; a password it generates is only in this answer. */
+	changeMail: (id: string, environmentId: string, change: ChangeMail) =>
+		http.patch<ChangedMail>(
+			`/services/${seg(id)}/mail?environmentId=${encodeURIComponent(environmentId)}`,
+			change
+		),
 	config: (id: string, environmentId: string) =>
 		http.get<ServiceConfigView>(`/services/${seg(id)}/config`, { environmentId }),
 	/** Deploys the service as deployed now, optionally at a commit (for CI). */

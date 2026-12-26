@@ -966,6 +966,7 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
   - **Ports:** SMTP (25, 465, 587) and IMAP (993) open straight on the machine chosen, so the server sees each client's address.
   - **Certificate:** the ingress gets the mail name's certificate, and the agent gives it to the container, again after each renewal.
   - **Sending:** directly, or through a relay. The log warns when port 25 is blocked.
+  - **Mailboxes:** a tab on the service adds and removes them, resets passwords and manages aliases. The rest of the server's settings stay at their defaults, on purpose.
   - **DNS:** the log lists the records to add, and the **Run a mail server** guide goes through them.
   - **Next:** a server at home behind a VPS that forwards its ports, passes on real client addresses and sends its mail.
 - **AI sandbox third:** small, short-lived, isolated machines for running code an AI agent wrote (code interpreters, agent tools, evals). It's a node runtime and an API more than a stack, and it builds on 7.5's containment, since every sandbox is a hostile tenant by design:

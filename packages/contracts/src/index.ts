@@ -11,6 +11,7 @@ export * from './errors';
 export * from './github';
 export * from './guides';
 export * from './ids';
+export * from './mail';
 export * from './metrics';
 export * from './moves';
 export * from './pools';

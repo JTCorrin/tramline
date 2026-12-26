@@ -1,5 +1,8 @@
 import { CERTIFICATE_DIR, type TemplateInput } from '@tramline/contracts';
 
+/** Where the script goes; a service that has it is a mail server Tramline can manage. */
+export const MAIL_SCRIPT = '/etc/tramline/mail.sh';
+
 /**
  * Before the mail server starts: puts everything it keeps on its one volume,
  * waits for its certificate, and writes the mailboxes and settings that come
@@ -32,7 +35,7 @@ block() {
 
 declare -A domains=()
 accounts='' first=''
-for name in $(compgen -v MAILBOX | sort -V); do
+for name in $(compgen -v MAILBOX | LC_ALL=C sort -V); do
   read -r address password <<< "\${!name}" || true
   address=\${address,,}
   if [[ ! $address =~ ^[a-z0-9._-]+@([a-z0-9-]+\\.)+[a-z0-9-]+$ ]] || [ -z "$password" ]; then
@@ -49,11 +52,15 @@ unset FIRST_PASSWORD
 printf %s "$accounts" | block /data/config/postfix-accounts.cf
 chmod 600 /data/config/postfix-accounts.cf
 
-aliases=''
+declare -A sent_to=()
 for pair in \${MAIL_ALIASES//,/ }; do
+  [[ $pair == ?*=?* ]] || continue
   from=\${pair%%=*}; from=\${from,,}
-  aliases+="$from \${pair#*=}"$'\\n'
+  # the same alias more than once goes to everyone it names
+  sent_to[$from]+="\${sent_to[$from]:+,}\${pair#*=}"
 done
+aliases=''
+for from in "\${!sent_to[@]}"; do aliases+="$from \${sent_to[$from]}"$'\\n'; done
 # every mail domain has to take mail for these two
 for domain in "\${!domains[@]}"; do
   for name in postmaster abuse; do
@@ -138,7 +145,7 @@ export const mail: TemplateInput = {
 	name: 'Mail server',
 	tagline: 'Email for your own domain, with webmail',
 	description:
-		'docker-mailserver (Postfix, Dovecot and the Rspamd spam filter) with Roundcube webmail. People send and read mail in a browser or any mail app. It opens ports on the machine you choose, so pick one with a public IPv4 address that’s allowed to send on port 25, or send through a relay. Mailboxes are variables: change them, then deploy.',
+		'docker-mailserver (Postfix, Dovecot and the Rspamd spam filter) with Roundcube webmail. People send and read mail in a browser or any mail app. It opens ports on the machine you choose, so pick one with a public IPv4 address that’s allowed to send on port 25, or send through a relay. Add mailboxes and aliases in its Mailboxes tab.',
 	icon: 'mail',
 	tags: ['email', 'webmail'],
 	docsUrl: 'https://docker-mailserver.github.io/docker-mailserver/v18.1/',
@@ -180,9 +187,9 @@ export const mail: TemplateInput = {
 			domain: { question: 'MAIL_HOSTNAME', certificate: true },
 			config: {
 				deploy: {
-					startCommand: 'exec bash /etc/tramline/mail.sh',
+					startCommand: `exec bash ${MAIL_SCRIPT}`,
 					files: [
-						{ path: '/etc/tramline/mail.sh', content: MAIL_START },
+						{ path: MAIL_SCRIPT, content: MAIL_START },
 						{ path: '/etc/tramline/mail-dns.sh', content: MAIL_DNS }
 					],
 					restartPolicy: 'always',
@@ -249,7 +256,7 @@ export const mail: TemplateInput = {
 		'Next, put the guide “Run a mail server” on this canvas: it goes through the DNS records and checks what it can.',
 		'The mail service waits until ${{ answers.MAIL_HOSTNAME }} is yours: open it, then Settings → Networking → Custom domains, for the DNS record to add. It starts once it has its certificate.',
 		'Sign in to the webmail, or a mail app, with ${{ answers.FIRST_MAILBOX }} and the password shown above.',
-		'To add a mailbox, give the mail service a variable called MAILBOX_ANN, say, with an address, a space and a password in it. Seal it, then deploy.',
+		'Add people, reset passwords and make aliases in the mail service’s Mailboxes tab, then deploy.',
 		'Back up the mail service’s volume: it holds everyone’s mail and the keys that sign it.'
 	]
 };

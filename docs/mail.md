@@ -54,13 +54,17 @@ The username is the whole email address.
 
 ## Mailboxes and aliases
 
-There's no admin page: mailboxes are variables on the `mail` service, and changes take effect when you deploy.
+Open the `mail` service, then **Mailboxes**. Anyone in the organization can make changes there. They're staged like any others, and take effect when you **deploy**.
 
-- **Add a mailbox:** a variable whose name starts with `MAILBOX_`, holding the address, a space and a password, such as `MAILBOX_ANN` = `ann@example.com a-long-password`. Seal it.
-- **Change a password:** edit the variable. The first mailbox's is `FIRST_PASSWORD`.
-- **Remove a mailbox:** delete the variable. Its mail stays on the volume.
-- **Aliases:** `MAIL_ALIASES`, such as `info@example.com=ann@example.com`, separated by commas. `postmaster@` and `abuse@` go to the first mailbox unless you say otherwise.
-- **Another domain:** use it in a mailbox's address and deploy. The log then lists that domain's DNS records too.
+- **Add a mailbox:** enter the address, and a password if you want to choose one. Otherwise one is generated, and shown once for you to pass on.
+- **Reset a password:** for someone who forgot theirs. The old one stops working on the next deploy.
+- **Remove a mailbox:** its mail stays on the volume, so adding the same address again brings it back.
+- **Aliases:** addresses without a mailbox, like `info@example.com`, whose mail goes to one or more people. `postmaster@` and `abuse@` go to the first mailbox unless you make aliases for them.
+- **Another domain:** add a mailbox at it and deploy. The log then lists the DNS records that domain needs.
+
+People can't change their own password yet: reset it for them.
+
+Everything else about the server is left at docker-mailserver's defaults, and has no page here. Underneath, each mailbox is a sealed variable: `MAILBOX_ANN` holds an address, a space and a password. Aliases are in `MAIL_ALIASES`. So you can also change them in **Variables**, or through the API with `GET` and `PATCH /services/:id/mail`.
 
 People set up auto-replies and filters themselves, in the webmail under **Settings**.
 
