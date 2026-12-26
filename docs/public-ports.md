@@ -53,6 +53,8 @@ A service that does its own TLS can have the certificate of its own domain, from
 2. Point the name at the machine its ports open on with an `A` record. The machine has to be an **edge node**, so that Let's Encrypt can reach it on port 80.
 3. Turn on **Give the service its certificate**, and deploy.
 
+If the service also has a **Port** that isn't a website, turn on **Only for other services** under it. Otherwise the domain leads to that port too, for anyone.
+
 The files appear in the container a few seconds after it starts, so have the service wait for them, and again after each renewal:
 
 | File                                | What it is                                               |

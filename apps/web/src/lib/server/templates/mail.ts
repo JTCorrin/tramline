@@ -2,6 +2,10 @@ import { CERTIFICATE_DIR, type TemplateInput } from '@tramline/contracts';
 
 /** Where the script goes; a service that has it is a mail server Tramline can manage. */
 export const MAIL_SCRIPT = '/etc/tramline/mail.sh';
+const SEND_SCRIPT = '/etc/tramline/mail-send.sh';
+
+const MAIL_IMAGE =
+	'mailserver/docker-mailserver:18.1.0@sha256:7de73eb60ef8a13cd84fa7f2bdfc3615ed4c51672fdb2da43204eb53ff31acd3';
 
 /**
  * Before the mail server starts: puts everything it keeps on its one volume,
@@ -77,12 +81,41 @@ echo 'bind_socket = "127.0.0.1:11334";' > /data/config/rspamd/override.d/worker-
 echo 'mail_access_groups = postdrop' | block /data/config/dovecot.cf
 
 # slows down guessing passwords, on top of Dovecot's own delays
-echo 'smtpd_client_auth_rate_limit = 30' | block /data/config/postfix-main.cf
+limits='smtpd_client_auth_rate_limit = 30'
+
+returned=''
+# its ports open on another machine, which says who each client is on ports of their own. Postfix
+# believes that from anyone who can connect there, so no address may send mail on without signing in
+if [ -n "\${MAIL_FORWARDED:-}" ]; then
+  export PROXY_PROTOCOL_FIREWALL=0
+  PROXY_PROTOCOL_TRUSTED_NETWORKS=$(ip -4 -o addr show scope global | awk '{ print $4 }' | paste -sd, -)
+  export PROXY_PROTOCOL_TRUSTED_NETWORKS
+  limits+=$'\\nmynetworks ='
+  # what the sending service there couldn't deliver comes back on a private port, past the spam
+  # filter: it only takes such notices (they have no sender), and only for the mailboxes here
+  returned=$(cat <<'RETURNED'
+cat >> /etc/postfix/master.cf <<'SERVICE'
+2526 inet n - n - - smtpd
+  -o syslog_name=postfix/returned
+  -o smtpd_milters=
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_client_restrictions=
+  -o smtpd_helo_restrictions=
+  -o { smtpd_sender_restrictions = check_sender_access inline:{ { <> = OK } }, reject }
+  -o smtpd_relay_restrictions=reject_unauth_destination
+  -o smtpd_recipient_restrictions=reject_unauth_destination
+SERVICE
+RETURNED
+  )
+fi
+echo "$limits" | block /data/config/postfix-main.cf
 
 # mail to other servers: straight to them, or through a relay
 if [ -n "\${RELAY_HOST:-}" ]; then
   [[ $RELAY_HOST == *:* ]] || RELAY_HOST+=:587
-  export DEFAULT_RELAY_HOST="[\${RELAY_HOST%:*}]:\${RELAY_HOST##*:}" MAIL_RELAYED=1
+  export DEFAULT_RELAY_HOST="[\${RELAY_HOST%:*}]:\${RELAY_HOST##*:}"
+  # our own sending service is the machine the mail name points at, which SPF allows already
+  if [ -z "\${MAIL_FORWARDED:-}" ] || [ -n "\${SEND_THROUGH:-}" ]; then export MAIL_RELAYED=1; fi
 else
   ( timeout 15 bash -c 'exec 3<>/dev/tcp/aspmx.l.google.com/25' 2>/dev/null ||
     say "This machine can't reach other mail servers on port 25, so mail you send won't arrive. Ask its provider to open it, or set RELAY_HOST." ) &
@@ -93,11 +126,105 @@ unset RELAY_HOST
 # the signing keys need the server's settings, which exist by the time this file runs
 [ -s /data/config/user-patches.sh ] || echo '#!/bin/bash' > /data/config/user-patches.sh
 block /data/config/user-patches.sh <<PATCH
+$returned
 bash /etc/tramline/mail-dns.sh \${!domains[*]}
 PATCH
 
 export POSTMASTER_ADDRESS=$first
 exec supervisord -c /etc/supervisor/supervisord.conf
+`;
+
+/**
+ * On the public machine in front of a mail server elsewhere: sends its mail out
+ * from there. Only the mail server can sign in, and mail is only kept while it
+ * waits. What can't be delivered goes back to the mail server, which tells the
+ * person who wrote it.
+ */
+export const MAIL_SEND = `#!/bin/bash
+set -euo pipefail
+say() { echo "[tramline] $*"; }
+cd /etc/postfix
+
+# the mail server signs in over TLS, on the private network: any certificate does
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$MAIL_HOSTNAME" -keyout send.key -out send.crt 2>/dev/null
+mkdir -p sasl
+printf 'pwcheck_method: auxprop\\nauxprop_plugin: sasldb\\nmech_list: PLAIN\\n' > sasl/smtpd.conf
+rm -f /etc/sasldb2
+printf %s "$SEND_PASSWORD" | saslpasswd2 -p -c -u "$MAIL_HOSTNAME" "$SEND_USER"
+chown postfix /etc/sasldb2
+chmod 600 /etc/sasldb2 send.key
+
+# straight to each recipient's mail server, or through a relay
+next='' auth=no
+: > relay-password
+chmod 600 relay-password
+if [ -n "\${RELAY_HOST:-}" ]; then
+  [[ $RELAY_HOST == *:* ]] || RELAY_HOST+=:587
+  next="[\${RELAY_HOST%:*}]:\${RELAY_HOST##*:}"
+  if [ -n "\${RELAY_USER:-}" ]; then
+    echo "$next $RELAY_USER:\${RELAY_PASSWORD:-}" > relay-password
+    auth=yes
+  fi
+else
+  ( timeout 15 bash -c 'exec 3<>/dev/tcp/aspmx.l.google.com/25' 2>/dev/null ||
+    say "This machine can't reach other mail servers on port 25, so mail you send won't arrive. Ask its provider to open it, or set RELAY_HOST here." ) &
+fi
+
+mkdir -p /data/queue
+cat > main.cf <<CONFIG
+compatibility_level = 3.6
+# to other servers it's the mail server; to that one it has another name, or that would see a loop
+myhostname = send.$MAIL_HOSTNAME
+myorigin = $MAIL_HOSTNAME
+smtp_helo_name = $MAIL_HOSTNAME
+queue_directory = /data/queue
+maillog_file = /dev/stdout
+inet_protocols = ipv4
+mydestination =
+mynetworks =
+alias_maps =
+alias_database =
+message_size_limit = 0
+mailbox_size_limit = 0
+smtpd_tls_security_level = encrypt
+smtpd_tls_cert_file = /etc/postfix/send.crt
+smtpd_tls_key_file = /etc/postfix/send.key
+smtpd_sasl_auth_enable = yes
+cyrus_sasl_config_path = /etc/postfix/sasl
+smtpd_sasl_local_domain = $MAIL_HOSTNAME
+smtpd_relay_restrictions = permit_sasl_authenticated, reject
+smtpd_recipient_restrictions = permit_sasl_authenticated, reject
+smtp_tls_security_level = may
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+# only what this service writes itself goes there: that a message couldn't be delivered
+relayhost = [$MAIL_SERVER]:2526
+CONFIG
+tls=may
+[ "$auth" = no ] || tls=encrypt
+cat > master.cf <<CONFIG
+2525      inet  n - n - - smtpd -o content_filter=out:$next
+out       unix  - - n - - smtp -o smtp_sasl_auth_enable=$auth -o smtp_sasl_password_maps=texthash:/etc/postfix/relay-password -o smtp_sasl_security_options=noanonymous -o smtp_tls_security_level=$tls
+smtp      unix  - - n - - smtp
+cleanup   unix  n - n - 0 cleanup
+qmgr      unix  n - n 300 1 qmgr
+tlsmgr    unix  - - n 1000? 1 tlsmgr
+rewrite   unix  - - n - - trivial-rewrite
+bounce    unix  - - n - 0 bounce
+defer     unix  - - n - 0 bounce
+trace     unix  - - n - 0 bounce
+verify    unix  - - n - 1 verify
+flush     unix  n - n 1000? 0 flush
+proxymap  unix  - - n - - proxymap
+error     unix  - - n - - error
+retry     unix  - - n - - error
+discard   unix  - - n - - discard
+anvil     unix  - - n - 1 anvil
+scache    unix  - - n - 1 scache
+showq     unix  n - n - - showq
+postlog   unix-dgram n - n - 1 postlogd
+CONFIG
+unset SEND_PASSWORD RELAY_PASSWORD
+exec postfix start-fg
 `;
 
 /** Runs once the server's settings exist: signing keys, and the DNS records to add. */
@@ -138,14 +265,21 @@ $config['use_https'] = true;
 
 const anyone = ['0.0.0.0/0'];
 const open = (port: number) => ({ port, target: port, allow: anyone });
+/** The same port opened on another machine, which says who each client is on `target`. */
+const behind = (port: number, target: number) => ({
+	port,
+	target,
+	allow: anyone,
+	proxyProtocol: true
+});
 
 export const mail: TemplateInput = {
 	id: 'mail',
-	version: 1,
+	version: 2,
 	name: 'Mail server',
 	tagline: 'Email for your own domain, with webmail',
 	description:
-		'docker-mailserver (Postfix, Dovecot and the Rspamd spam filter) with Roundcube webmail. People send and read mail in a browser or any mail app. It opens ports on the machine you choose, so pick one with a public IPv4 address that’s allowed to send on port 25, or send through a relay. Add mailboxes and aliases in its Mailboxes tab.',
+		'docker-mailserver (Postfix, Dovecot and the Rspamd spam filter) with Roundcube webmail. People send and read mail in a browser or any mail app. It opens ports on the machine you choose, so pick one with a public IPv4 address that’s allowed to send on port 25, or send through a relay. It can also run at home, with its ports open on a small public server that sends its mail too. Add mailboxes and aliases in its Mailboxes tab.',
 	icon: 'mail',
 	tags: ['email', 'webmail'],
 	docsUrl: 'https://docker-mailserver.github.io/docker-mailserver/v18.1/',
@@ -169,7 +303,7 @@ export const mail: TemplateInput = {
 			key: 'RELAY_HOST',
 			label: 'Relay to send through',
 			description:
-				'For a machine whose provider blocks outgoing port 25: a mail relay’s server and port. Leave it empty to deliver mail directly.',
+				'If the provider of the machine with the public address blocks outgoing port 25: a mail relay’s server and port. Leave it empty to deliver mail directly.',
 			placeholder: 'smtp.relay.example:587'
 		},
 		{ key: 'RELAY_USER', label: 'Relay username' },
@@ -182,8 +316,7 @@ export const mail: TemplateInput = {
 			key: 'mail',
 			name: 'mail',
 			icon: 'mail',
-			image:
-				'mailserver/docker-mailserver:18.1.0@sha256:7de73eb60ef8a13cd84fa7f2bdfc3615ed4c51672fdb2da43204eb53ff31acd3',
+			image: MAIL_IMAGE,
 			domain: { question: 'MAIL_HOSTNAME', certificate: true },
 			config: {
 				deploy: {
@@ -221,7 +354,59 @@ export const mail: TemplateInput = {
 				// for the auto-replies and filters in the webmail's settings
 				ENABLE_MANAGESIEVE: '1'
 			},
+			// at home behind a public machine: ports that are told who each client is, and
+			// mail sent out from there, by the service below
+			forwarded: {
+				networking: {
+					publicPorts: [
+						behind(25, 12525),
+						behind(465, 10465),
+						behind(587, 10587),
+						behind(993, 10993)
+					],
+					// for what comes back undelivered; never a website, though the domain is its own
+					port: 2526,
+					privatePort: true
+				},
+				variables: {
+					MAIL_FORWARDED: '1',
+					RELAY_HOST: '${{ send.TRAMLINE_PRIVATE_DOMAIN }}:2525',
+					RELAY_USER: '${{ send.SEND_USER }}',
+					RELAY_PASSWORD: '${{ send.SEND_PASSWORD }}',
+					// another relay it goes through from there, which the DNS records depend on
+					SEND_THROUGH: '${{ send.RELAY_HOST }}'
+				}
+			},
 			position: { x: 0, y: 0 }
+		},
+		{
+			key: 'send',
+			name: 'mail-out',
+			icon: 'send',
+			front: true,
+			// it has Postfix, and is what the mail server's own was tested with
+			image: MAIL_IMAGE,
+			config: {
+				deploy: {
+					startCommand: `exec bash ${SEND_SCRIPT}`,
+					files: [{ path: SEND_SCRIPT, content: MAIL_SEND }],
+					restartPolicy: 'always',
+					memoryRequestMb: 64,
+					cpuRequest: 0.05
+				},
+				networking: { port: 2525, privatePort: true },
+				volume: { mountPath: '/data' }
+			},
+			variables: {
+				MAIL_HOSTNAME: '${{ mail.OVERRIDE_HOSTNAME }}',
+				MAIL_SERVER: '${{ mail.TRAMLINE_PRIVATE_DOMAIN }}',
+				SEND_USER: 'mail',
+				SEND_PASSWORD: { generate: 'secret', length: 40 },
+				RELAY_HOST: '${{ answers.RELAY_HOST }}',
+				RELAY_USER: '${{ answers.RELAY_USER }}',
+				RELAY_PASSWORD: '${{ answers.RELAY_PASSWORD }}'
+			},
+			position: { x: 0, y: 200 }
 		},
 		{
 			key: 'webmail',
