@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Converger } from './converge';
+import { portBindings } from './docker';
 import {
 	FIREWALL_CONFIG_PATH,
 	FIREWALL_STATUS_PATH,
@@ -45,6 +46,11 @@ describe('publishing ports', () => {
 			{ container: 25, host: 25, hostIp: '0.0.0.0' },
 			{ container: 80, host: 5000, hostIp: '0.0.0.0' }
 		]);
+		// Docker takes them by container port, and several can reach the same one
+		expect(portBindings([...spec.ports!, { container: 80, host: 5001 }])).toEqual({
+			'25/tcp': [{ HostPort: '25', HostIp: '0.0.0.0' }],
+			'80/tcp': [{ HostPort: '5000', HostIp: '0.0.0.0' }, { HostPort: '5001' }]
+		});
 		expect(toRunSpec(desiredContainer(), 'node_1')).not.toHaveProperty('ports');
 	});
 });
