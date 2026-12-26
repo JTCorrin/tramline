@@ -285,6 +285,15 @@ export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 			error: hello.docker ? null : (hello.dockerError ?? 'Docker is unavailable'),
 			lastSeenAt: new Date(),
 			...(back ? { machineAction: null } : {}),
+			// the machine can be back before its provider says it's done: see `machineActionSent`
+			...(action?.state === 'working'
+				? {
+						machineAction: {
+							...action,
+							cameBack: { cpus: hello.cpus, memoryMb: hello.memoryMb, gpus: hello.gpus }
+						}
+					}
+				: {}),
 			...(mesh && !keyChanged
 				? {
 						meshPublicKey: mesh.publicKey,
@@ -293,6 +302,48 @@ export function recordHello(db: DbOrTx, nodeId: string, hello: AgentHello) {
 					}
 				: {})
 		})
+		.where(eq(node.id, nodeId))
+		.run();
+	notifyNodes();
+}
+
+/**
+ * The provider has restarted or resized a node's machine. Its agent's next
+ * hello means it's back, unless that came while the provider was still
+ * finishing: there won't be another, so what it said then counts.
+ */
+export function machineActionSent(db: DbOrTx, nodeId: string) {
+	const row = db.select().from(node).where(eq(node.id, nodeId)).get();
+	const action = row?.machineAction;
+	if (!row || action?.state !== 'working') return;
+	const { cameBack, ...rest } = action;
+	const resized = action.kind === 'resize';
+	const before = row.capacity;
+	// a hello with the old size was from before the resize
+	const back =
+		cameBack &&
+		(!resized ||
+			!before ||
+			cameBack.cpus !== before.cpus ||
+			Math.abs(cameBack.memoryMb - before.memoryMb) > before.memoryMb * (MEMORY_SLACK - 1) ||
+			(cameBack.gpus?.length ?? 0) !== before.gpus);
+	db.update(node)
+		.set(
+			back
+				? {
+						machineAction: null,
+						...(resized
+							? {
+									capacity: capacityOf(cameBack),
+									info: row.info && { ...row.info, ...cameBack },
+									unconfirmed: row.unconfirmed?.mesh
+										? { at: row.unconfirmed.at, mesh: row.unconfirmed.mesh }
+										: null
+								}
+							: {})
+					}
+				: { machineAction: { ...rest, state: 'waiting', sentAt: new Date().toISOString() } }
+		)
 		.where(eq(node.id, nodeId))
 		.run();
 	notifyNodes();

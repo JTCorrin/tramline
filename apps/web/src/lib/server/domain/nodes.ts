@@ -37,6 +37,7 @@ import { heldOn } from '../nodes/gpus';
 import { isLeaving, nodesOf, onNode, reservedOn, whileLeaving } from '../nodes/placement';
 import {
 	agentUpdateState,
+	machineActionSent,
 	confirmHello,
 	hashToken,
 	meshEndpointFor,
@@ -522,7 +523,7 @@ function startMachineAction(
 	const run = work().then(
 		() => {
 			done?.();
-			set({ ...base, state: 'waiting', error: null, sentAt: new Date().toISOString() });
+			machineActionSent(ctx.db, row.id);
 		},
 		(error: unknown) =>
 			set({

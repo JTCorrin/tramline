@@ -1,4 +1,5 @@
 import type { DesiredBackup, DesiredRestore } from '@tramline/contracts';
+import { Holds } from './holds';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,7 +18,8 @@ import {
 	encrypt,
 	guarded,
 	LOAD,
-	MAGIC
+	MAGIC,
+	DATA_DEADLINE_MS
 } from './backups';
 import type { DesiredDrill } from '@tramline/contracts';
 import { pack } from 'tar-stream';
@@ -60,15 +62,14 @@ function setup() {
 		}
 		return new Response(new Uint8Array(download));
 	});
-	const held = new Set<string>();
-	const released: string[][] = [];
+	const held = new Holds();
+	const released: string[] = [];
 	const backups = new Backups(runtime, {
 		stateDir: mkdtempSync(path.join(tmpdir(), 'tramline-agent-')),
 		nodeId: () => 'node_1',
-		hold: (names) => names.forEach((n) => held.add(n)),
-		release: (names) => {
-			names.forEach((n) => held.delete(n));
-			released.push(names);
+		hold: (owner, names) => held.hold(owner, names),
+		release: (owner) => {
+			if (held.release(owner)) released.push(owner);
 		},
 		fetcher
 	});
@@ -143,7 +144,7 @@ describe('Backups.backup', () => {
 		});
 		expect(runtime.execs[0]).toMatchObject({
 			container: 'tl-dep_1-0',
-			cmd: ['sh', '-c', DUMP.postgres]
+			cmd: ['sh', '-c', expect.any(String), DUMP.postgres]
 		});
 		// the password stays in the container's environment, never on the command line
 		expect(DUMP.postgres).not.toMatch(/PASSWORD/);
@@ -307,7 +308,7 @@ describe('Backups.restore', () => {
 		const load = runtime.execs.find((e) => e.cmd[0] === 'sh')!;
 		expect(load).toMatchObject({
 			container: 'tl-dep_1-0',
-			cmd: ['sh', '-c', LOAD.postgres],
+			cmd: ['sh', '-c', expect.any(String), LOAD.postgres],
 			env: { FILE: '/tmp/tramline-restore-rst_1.gz' }
 		});
 		// connected apps can't stop the old database from being dropped
@@ -331,7 +332,7 @@ describe('Backups.restore', () => {
 		serve(await encrypted(archive));
 		runtime.onExec = (cmd) => {
 			// held while the volume is replaced
-			if (cmd[0] === 'find') expect(held).toEqual(new Set(['tl-dep_1-0']));
+			if (cmd[0] === 'find') expect(held.has('tl-dep_1-0')).toBe(true);
 			return 0;
 		};
 		const result = await backups.restore(
@@ -348,7 +349,7 @@ describe('Backups.restore', () => {
 			'-delete'
 		]);
 		expect(runtime.archives.get('tl-helper-rst_1:/data')).toEqual(archive);
-		expect(released).toEqual([['tl-dep_1-0']]);
+		expect(released).toEqual(['rst_1']);
 		expect(held.size).toBe(0);
 	});
 
@@ -606,5 +607,88 @@ describe('dump and load commands', () => {
 			'CREATE ROLE reporting;',
 			'ALTER ROLE postgres WITH SUPERUSER;'
 		]);
+	});
+});
+
+describe('stopping a job', () => {
+	it('stops the command in the database container, and everything it started', async () => {
+		const { runtime, backups } = setup();
+		const pids: number[] = [];
+		let ended: number | null = null;
+		// what Docker does: each command is a process group of its own
+		runtime.onExec = (cmd, options) =>
+			new Promise((resolve) => {
+				const command = cmd.map((c) => (c === DUMP.postgres ? 'sleep 61 | sleep 62' : c));
+				const child = spawn(command[0]!, command.slice(1), { detached: true });
+				if (cmd.includes(DUMP.postgres)) pids.push(child.pid!);
+				let rest = '';
+				child.stderr.on('data', (chunk: Buffer) => {
+					rest += chunk.toString();
+					for (let at; (at = rest.indexOf('\n')) >= 0; rest = rest.slice(at + 1)) {
+						options.onLine('stderr', rest.slice(0, at));
+					}
+				});
+				child.on('close', (code) => {
+					if (cmd.includes(DUMP.postgres)) ended = code ?? 143;
+					resolve(code ?? 143);
+				});
+			});
+		const controller = new AbortController();
+		const running = backups.backup(backupJob(), controller.signal);
+		await vi.waitFor(() => expect(pids).toHaveLength(1));
+		await new Promise((r) => setTimeout(r, 300));
+		controller.abort(new Error('Timed out after 120 minutes'));
+		expect(await running).toMatchObject({ state: 'failed' });
+		expect(ended).not.toBeNull();
+		// nothing of the group is left
+		expect(() => process.kill(-pids[0]!, 0)).toThrow();
+	});
+
+	it('ends a volume restore by removing its helper, and only then lets the service start', async () => {
+		const { runtime, backups, serve, held, released } = setup();
+		serve(await encrypted(gzipSync('tar bytes')));
+		const controller = new AbortController();
+		let end!: (code: number) => void;
+		runtime.onExec = () => new Promise<number>((resolve) => (end = resolve));
+		const running = backups.restore(
+			restoreJob({ kind: 'volume', container: null, stop: ['tl-dep_1-0'] }),
+			controller.signal
+		);
+		await vi.waitFor(() => expect(end).toBeDefined());
+		controller.abort(new Error('Timed out'));
+		expect(runtime.calls.at(-1)).toBe('remove tl-helper-rst_1');
+		expect(held.has('tl-dep_1-0')).toBe(true);
+		end(137);
+		expect(await running).toMatchObject({ state: 'failed' });
+		expect(released).toEqual(['rst_1']);
+		expect(runtime.archives.size).toBe(0);
+	});
+
+	it('gives the helper longer than any job may take, and clears up after a restart', async () => {
+		const { runtime, backups } = setup();
+		runtime.onExec = () => {
+			const [, seconds] = runtime.containers.get('tl-helper-bak_1')!.spec.cmd!;
+			expect(Number(seconds) * 1000).toBeGreaterThan(DATA_DEADLINE_MS);
+			return 0;
+		};
+		const volume = backupJob({ kind: 'volume', container: null });
+		expect(await backups.backup(volume)).toMatchObject({ state: 'succeeded' });
+
+		// a command that can't even start fails the backup, and leaves no file open
+		runtime.onExec = () => Promise.reject(new Error('No such container'));
+		expect(await backups.backup(volume)).toMatchObject({ error: 'No such container' });
+
+		await runtime.run({
+			name: 'tl-drill-old',
+			image: 'postgres:17',
+			env: {},
+			network: 'none',
+			aliases: [],
+			restart: { name: 'no', maxRetries: 0 },
+			labels: { [LABELS.role]: 'helper' },
+			security: { capabilities: [], pidsLimit: 1, memoryMb: null, readOnlyRootFilesystem: false }
+		});
+		await backups.reap();
+		expect(runtime.containers.has('tl-drill-old')).toBe(false);
 	});
 });

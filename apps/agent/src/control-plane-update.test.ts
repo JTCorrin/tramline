@@ -7,7 +7,8 @@ import {
 	ControlPlaneUpdater,
 	controlPlaneSpec,
 	demuxLogs,
-	swapControlPlane
+	swapControlPlane,
+	refusedImages
 } from './control-plane-update';
 import { HELPER_NAME } from './self-update';
 
@@ -556,5 +557,44 @@ describe('ControlPlaneUpdater', () => {
 			state: 'failed',
 			error: expect.stringMatching(/restarted/)
 		});
+	});
+});
+
+describe('which images an update may bring', () => {
+	const pin = (repository: string) => `${repository}@sha256:${'a'.repeat(64)}`;
+	const official = {
+		web: pin('ghcr.io/jtcorrin/tramline-web'),
+		agent: pin('ghcr.io/jtcorrin/tramline-agent')
+	};
+
+	it("takes the agent's own repository, and the control plane's from the same owner", () => {
+		expect(refusedImages('ghcr.io/jtcorrin/tramline-agent:0.1.12', official)).toBeNull();
+		expect(refusedImages(pin('ghcr.io/jtcorrin/tramline-agent'), official)).toBeNull();
+		expect(
+			refusedImages('registry.example.com:5000/me/tramline-agent', {
+				web: pin('registry.example.com:5000/me/tramline-web'),
+				agent: pin('registry.example.com:5000/me/tramline-agent')
+			})
+		).toBeNull();
+		expect(refusedImages('ghcr.io/fork/tramline-agent:latest', official)).toContain(
+			'docker-compose.yml'
+		);
+		const evil = { ...official, agent: pin('ghcr.io/evil/tramline-agent') };
+		expect(refusedImages('ghcr.io/jtcorrin/tramline-agent:latest', evil)).toContain(
+			'ghcr.io/evil/tramline-agent'
+		);
+		expect(
+			refusedImages('ghcr.io/jtcorrin/tramline-agent:latest', {
+				...official,
+				web: pin('ghcr.io/jtcorrin-evil/tramline-web')
+			})
+		).toContain("isn't from ghcr.io/jtcorrin");
+	});
+
+	it("only takes Tramline's own when the agent was built here", () => {
+		for (const own of ['tramline-agent', 'tramline-agent:dev', `sha256:${'b'.repeat(64)}`]) {
+			expect(refusedImages(own, official), own).toBeNull();
+			expect(refusedImages(own, { ...official, agent: pin('ghcr.io/evil/x') }), own).toBeTruthy();
+		}
 	});
 });

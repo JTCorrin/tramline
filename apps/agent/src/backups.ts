@@ -15,7 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { extract, pack } from 'tar-stream';
 import { HELPER_IMAGE } from './pins';
-import { LABELS, type ContainerRuntime } from './runtime';
+import { LABELS, type ContainerRuntime, type ExecStreamOptions } from './runtime';
 import { WORKLOAD_CAPABILITIES } from './spec';
 
 /** Encrypted backup format: magic, 12-byte IV, AES-256-GCM ciphertext, 16-byte tag. */
@@ -76,6 +76,20 @@ export const LOAD: Record<'postgres' | 'mysql' | 'mongo', string> = {
 		'mongorestore --archive="$FILE" --gzip --drop --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin'
 };
 
+/** How long one backup, restore or drill may take before it's stopped. */
+export const DATA_DEADLINE_MS = 2 * 3600_000;
+
+/**
+ * Runs a script (its argument) after saying which process it is. Docker can't
+ * stop a command it started in a container, so stopping it takes another one
+ * that signals this process and all it started.
+ */
+const ANNOUNCED = 'echo "tramline-pid $$" >&2; exec sh -c "$0"';
+const announcedPid = /^tramline-pid (\d+)$/;
+const STOP_SCRIPT = 'kill -TERM "-$1"';
+
+const never = () => new AbortController().signal;
+
 const RESTORE_DIR = '/tmp';
 const TRANSFER_TIMEOUT_MS = 6 * 3600_000;
 const MAX_ERROR_LINES = 50;
@@ -89,8 +103,8 @@ export interface BackupOptions {
 	stateDir: string;
 	nodeId: () => string;
 	/** Holds containers so convergence doesn't restart them during a volume restore. */
-	hold: (names: string[]) => void;
-	release: (names: string[]) => void;
+	hold: (owner: string, names: string[]) => void;
+	release: (owner: string) => void;
 	fetcher?: typeof fetch;
 	/**
 	 * Moves a backup to or from a self-hosted bucket, which only answers on
@@ -124,7 +138,53 @@ export class Backups {
 		return dir;
 	}
 
-	async backup(job: DesiredBackup): Promise<JobReport> {
+	/** Removes what a previous run left behind (the agent restarted during a job). */
+	async reap() {
+		for (const c of await this.runtime.list()) {
+			if (c.labels[LABELS.role] === 'helper') await this.runtime.remove(c.name);
+		}
+		rmSync(path.join(this.options.stateDir, 'backups'), { recursive: true, force: true });
+	}
+
+	/** Has `signal` remove a job's own container, which ends whatever runs in it. */
+	#removeOn(signal: AbortSignal, name: string) {
+		signal.addEventListener('abort', () => void this.runtime.remove(name).catch(ignore), {
+			once: true
+		});
+	}
+
+	/** Runs a script in a database's container, stopping it there when `signal` says so. */
+	async #script(
+		container: string,
+		script: string,
+		options: ExecStreamOptions,
+		signal: AbortSignal
+	): Promise<number> {
+		signal.throwIfAborted();
+		let pid: string | null = null;
+		const stop = () => {
+			if (!pid) return;
+			void this.runtime
+				.execStream(container, ['sh', '-c', STOP_SCRIPT, 'sh', pid], { onLine: ignore })
+				.catch(ignore);
+		};
+		signal.addEventListener('abort', stop, { once: true });
+		try {
+			return await this.runtime.execStream(container, ['sh', '-c', ANNOUNCED, script], {
+				...options,
+				onLine: (stream, line) => {
+					const said = !pid && stream === 'stderr' && announcedPid.exec(line);
+					if (!said) return options.onLine(stream, line);
+					pid = said[1]!;
+					if (signal.aborted) stop();
+				}
+			});
+		} finally {
+			signal.removeEventListener('abort', stop);
+		}
+	}
+
+	async backup(job: DesiredBackup, signal = never()): Promise<JobReport> {
 		const report = (state: JobReport['state'], extra: Partial<JobReport> = {}): JobReport => ({
 			id: job.id,
 			state,
@@ -144,30 +204,28 @@ export class Backups {
 			const raw = new PassThrough();
 			let produced: Promise<number>;
 			if (job.kind === 'volume') {
+				this.#removeOn(signal, helper);
 				await this.#helper(helper, job.volume, true);
+				signal.throwIfAborted();
 				// an archive of the volume, compressed here
 				produced = this.runtime.execStream(helper, ['tar', '-c', '-C', '/data', '.'], {
 					onLine,
 					stdout: raw
 				});
 				const written = pipeline(raw, createGzip(), encrypt(job.key), createWriteStream(file));
-				const code = await produced;
-				await written;
+				const code = await finished(produced, raw, written);
 				if (code !== 0) throw new Error(lastLines(errors) || `tar exited with ${code}`);
 			} else {
 				if (!job.container) throw new Error('The database is not running');
-				produced = this.runtime.execStream(job.container, ['sh', '-c', DUMP[job.kind]], {
-					onLine,
-					stdout: raw
-				});
+				produced = this.#script(job.container, DUMP[job.kind], { onLine, stdout: raw }, signal);
 				const written = pipeline(raw, encrypt(job.key), createWriteStream(file));
-				const code = await produced;
-				await written;
+				const code = await finished(produced, raw, written);
 				if (code !== 0) throw new Error(lastLines(errors) || `the dump exited with ${code}`);
 			}
 
+			signal.throwIfAborted();
 			const size = statSync(file).size;
-			await this.#upload(job.url, job.via, file, size);
+			await this.#upload(job.url, job.via, file, size, signal);
 			return report('succeeded', { size });
 		} catch (error) {
 			return report('failed', { error: message(error) });
@@ -177,7 +235,7 @@ export class Backups {
 		}
 	}
 
-	async restore(job: DesiredRestore): Promise<JobReport> {
+	async restore(job: DesiredRestore, signal = never()): Promise<JobReport> {
 		const report = (state: JobReport['state'], extra: Partial<JobReport> = {}): JobReport => ({
 			id: job.id,
 			state,
@@ -190,19 +248,21 @@ export class Backups {
 		const encrypted = path.join(this.#dir, `${job.id}.enc`);
 		const plain = path.join(this.#dir, `${job.id}.gz`);
 		const helper = `tl-helper-${job.id}`;
-		const held = job.kind === 'volume' ? job.stop : [];
 		try {
-			await this.#download(job.url, job.via, encrypted);
+			await this.#download(job.url, job.via, encrypted, signal);
 			// nothing is applied unless the whole backup decrypts and authenticates
 			await decryptFile(encrypted, plain, job.key);
+			signal.throwIfAborted();
 
 			if (job.kind === 'volume') {
-				this.options.hold(held);
-				for (const name of held) {
+				this.#removeOn(signal, helper);
+				this.options.hold(job.id, job.stop);
+				for (const name of job.stop) {
 					await this.runtime.stop(name, 30);
 					await this.runtime.remove(name);
 				}
 				await this.#helper(helper, job.volume, false);
+				signal.throwIfAborted();
 				const wipe = await this.runtime.execStream(
 					helper,
 					['find', '/data', '-mindepth', '1', '-delete'],
@@ -219,12 +279,17 @@ export class Backups {
 					tarOf(path.basename(file), plain)
 				);
 				const errors: string[] = [];
-				const code = await this.runtime.execStream(job.container, ['sh', '-c', LOAD[job.kind]], {
-					env: { FILE: file },
-					onLine: (stream, line) => {
-						if (stream === 'stderr') pushError(errors, line);
-					}
-				});
+				const code = await this.#script(
+					job.container,
+					LOAD[job.kind],
+					{
+						env: { FILE: file },
+						onLine: (stream, line) => {
+							if (stream === 'stderr') pushError(errors, line);
+						}
+					},
+					signal
+				);
 				await this.runtime
 					.execStream(job.container, ['rm', '-f', file], { onLine: ignore })
 					.catch(ignore);
@@ -238,16 +303,22 @@ export class Backups {
 			rmSync(plain, { force: true });
 			await this.runtime.remove(helper).catch(ignore);
 			// the agent's next pass starts the stopped containers again
-			this.options.release(held);
+			this.options.release(job.id);
 		}
 	}
 
-	async #upload(url: string, via: BackupVia | null, file: string, size: number) {
+	async #upload(
+		url: string,
+		via: BackupVia | null,
+		file: string,
+		size: number,
+		signal: AbortSignal
+	) {
 		if (via) return this.#relay(via, { method: 'PUT', url, file });
 		const response = await (this.options.fetcher ?? fetch)(url, {
 			method: 'PUT',
 			redirect: 'error',
-			signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+			signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]),
 			headers: { 'content-length': String(size), 'content-type': 'application/octet-stream' },
 			body: Readable.toWeb(createReadStream(file)) as ReadableStream,
 			duplex: 'half'
@@ -257,18 +328,19 @@ export class Backups {
 		}
 	}
 
-	async #download(url: string, via: BackupVia | null, file: string) {
+	async #download(url: string, via: BackupVia | null, file: string, signal: AbortSignal) {
 		if (via) return this.#relay(via, { method: 'GET', url, file });
 		const response = await (this.options.fetcher ?? fetch)(url, {
 			redirect: 'error',
-			signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
+			signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)])
 		});
 		if (!response.ok || !response.body) {
 			throw new Error(`Download failed: ${await failure(response)}`);
 		}
 		await pipeline(
 			Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),
-			createWriteStream(file)
+			createWriteStream(file),
+			{ signal }
 		);
 	}
 
@@ -284,7 +356,7 @@ export class Backups {
 	 * decrypt and authenticate, decompress, and parse. A Postgres dump is
 	 * loaded into a throwaway Postgres with no network.
 	 */
-	async drill(job: DesiredDrill): Promise<JobReport> {
+	async drill(job: DesiredDrill, signal = never()): Promise<JobReport> {
 		const report = (state: JobReport['state'], extra: Partial<JobReport> = {}): JobReport => ({
 			id: job.id,
 			state,
@@ -298,8 +370,9 @@ export class Backups {
 		const plain = path.join(this.#dir, `${job.id}.out`);
 		const scratch = `tl-drill-${job.id}`;
 		try {
-			await this.#download(job.url, job.via, encrypted);
+			await this.#download(job.url, job.via, encrypted, signal);
 			await decryptFile(encrypted, plain, job.key);
+			signal.throwIfAborted();
 
 			if (job.kind === 'volume') {
 				const { files, bytes } = await readArchive(plain);
@@ -321,7 +394,7 @@ export class Backups {
 				return report('succeeded', { detail: `A complete mysqldump (${sql.bytes} bytes)` });
 			}
 			if (!job.image) throw new Error('No Postgres image to restore into');
-			return report('succeeded', { detail: await this.#loadPostgres(scratch, job, plain) });
+			return report('succeeded', { detail: await this.#loadPostgres(scratch, job, plain, signal) });
 		} catch (error) {
 			return report('failed', { error: message(error) });
 		} finally {
@@ -332,8 +405,9 @@ export class Backups {
 	}
 
 	/** Loads a dump into a scratch Postgres and counts what arrived. */
-	async #loadPostgres(name: string, job: DesiredDrill, dump: string) {
+	async #loadPostgres(name: string, job: DesiredDrill, dump: string, signal: AbortSignal) {
 		const image = job.image!;
+		this.#removeOn(signal, name);
 		if (!(await this.runtime.hasImage(image))) await this.runtime.pull(image);
 		await this.runtime.run({
 			name,
@@ -368,6 +442,7 @@ export class Backups {
 		};
 		// the image's init runs a socket-only server first; TCP answers once the real one is up
 		for (let attempt = 0; ; attempt++) {
+			signal.throwIfAborted();
 			if ((await run('pg_isready -q -h 127.0.0.1 -U postgres')).code === 0) break;
 			if (attempt >= (this.options.drillStartAttempts ?? 120)) {
 				throw new Error('The scratch Postgres did not start');
@@ -406,7 +481,8 @@ export class Backups {
 		await this.runtime.run({
 			name,
 			image: HELPER_IMAGE,
-			cmd: ['sleep', '3600'],
+			// longer than any job may take: the archive it's making ends when it does
+			cmd: ['sleep', String((2 * DATA_DEADLINE_MS) / 1000)],
 			env: {},
 			network: 'none',
 			aliases: [],
@@ -426,6 +502,22 @@ export class Backups {
 				[LABELS.role]: 'helper'
 			}
 		});
+	}
+}
+
+/**
+ * Waits for a command and for its output to be written. One that never ran
+ * leaves its output without an end, so the file it goes to is closed here.
+ */
+async function finished(command: Promise<number>, output: PassThrough, written: Promise<void>) {
+	written.catch(ignore);
+	try {
+		const code = await command;
+		await written;
+		return code;
+	} catch (error) {
+		output.destroy();
+		throw error;
 	}
 }
 

@@ -15,14 +15,13 @@ export interface TransfersOptions {
 	/** The agent's image, which the helpers run; null without a mesh. */
 	agentImage: string | null;
 	/** Keeps containers stopped: convergence must not start them while their volume is copied. */
-	hold: (names: string[]) => void;
-	release: (names: string[]) => void;
+	hold: (owner: string, names: string[]) => void;
+	release: (owner: string) => void;
 	log: (message: string) => void;
 }
 
 interface Running {
 	report: TransferReport;
-	held: string[];
 	controller: AbortController;
 	done: boolean;
 }
@@ -66,7 +65,7 @@ export class Transfers {
 		for (const [id, job] of this.#jobs) {
 			if (wanted.has(id)) continue;
 			if (job.done) {
-				this.#finish(id, job);
+				this.#finish(id);
 				continue;
 			}
 			if (job.controller.signal.aborted) continue;
@@ -86,7 +85,6 @@ export class Transfers {
 					sha256: null,
 					error: null
 				},
-				held: [],
 				controller: new AbortController(),
 				done: false
 			};
@@ -106,7 +104,7 @@ export class Transfers {
 					job.done = true;
 					await this.#remove(transferHelperName(transfer.id));
 					// dropped while running: nothing else will let its containers go
-					if (job.controller.signal.aborted) this.#finish(transfer.id, job);
+					if (job.controller.signal.aborted) this.#finish(transfer.id);
 				});
 		}
 	}
@@ -125,9 +123,9 @@ export class Transfers {
 		}
 	}
 
-	#finish(id: string, job: Running) {
+	#finish(id: string) {
 		this.#jobs.delete(id);
-		if (job.held.length) this.options.release(job.held);
+		this.options.release(id);
 	}
 
 	async #run(transfer: DesiredTransfer, job: Running) {
@@ -211,8 +209,7 @@ export class Transfers {
 		await step('probe');
 		check();
 		// from here the service is down until it runs on the other node, or the move is called off
-		job.held = transfer.stop;
-		this.options.hold(job.held);
+		this.options.hold(transfer.id, transfer.stop);
 		for (const container of transfer.stop) {
 			// gracefully, as convergence would: a database flushes to disk first
 			await this.#remove(container, STATEFUL_STOP_TIMEOUT_SECONDS);

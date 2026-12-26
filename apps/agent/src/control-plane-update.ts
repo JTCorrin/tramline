@@ -149,6 +149,9 @@ export class ControlPlaneUpdater {
 			);
 		}
 
+		const refused = refusedImages(self.reference, update);
+		if (refused) throw new Error(refused);
+
 		this.#log(`control plane update ${update.id}: pulling ${update.version}`);
 		for (const image of [update.web, update.agent]) await this.#pull(image);
 		const webImage = await this.#name(update.web, web.Config.Image, update.version);
@@ -243,6 +246,35 @@ export class ControlPlaneUpdater {
 		writeFileSync(`${this.#file}.tmp`, JSON.stringify(record));
 		renameSync(`${this.#file}.tmp`, this.#file);
 	}
+}
+
+/** Where Tramline publishes its agent. */
+const PUBLISHED_AGENT = 'ghcr.io/jtcorrin/tramline-agent';
+
+/** `ghcr.io/acme/tramline-agent` in `ghcr.io/acme/tramline-agent:0.2.0`. */
+const repositoryOf = (reference: string) => reference.replace(/@.*$/, '').replace(/:[^/:]*$/, '');
+
+/**
+ * Why an update's images aren't ones to run, or null when they are. The agent
+ * can do anything on this machine and the control plane can't, so it doesn't
+ * take the control plane's word for where they come from: the agent's must be
+ * from the repository it was itself started from, and the control plane's from
+ * the same owner. One built here only updates to Tramline's own.
+ */
+export function refusedImages(
+	own: string,
+	update: Pick<DesiredControlPlaneUpdate, 'web' | 'agent'>
+): string | null {
+	const repository = repositoryOf(own);
+	const published = /^[^/]*[.:][^/]*\/.+\//.test(repository) ? repository : PUBLISHED_AGENT;
+	const owner = published.slice(0, published.lastIndexOf('/') + 1);
+	if (repositoryOf(update.agent) !== published) {
+		return `The update's agent image is ${repositoryOf(update.agent)}, but this one is from ${published}. To change where images come from, change them in docker-compose.yml.`;
+	}
+	if (!repositoryOf(update.web).startsWith(owner)) {
+		return `The update's image is ${repositoryOf(update.web)}, which isn't from ${owner.slice(0, -1)} like this agent's`;
+	}
+	return null;
 }
 
 type ContainerInfo = Awaited<ReturnType<Docker.Container['inspect']>>;

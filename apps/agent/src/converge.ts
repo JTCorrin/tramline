@@ -1,4 +1,5 @@
 import type { Containment, DesiredState, SecurityCount } from '@tramline/contracts';
+import { Holds } from './holds';
 import { ingressName } from './caddy';
 import { FirewallController, SCAN_CONNECTIONS_PER_MINUTE } from './converge/firewall';
 import { IngressController } from './converge/ingress';
@@ -67,7 +68,7 @@ export class Converger {
 	/** Containers that could not be started, with the reason (e.g. image not found). */
 	readonly errors = new Map<string, string>();
 	/** Containers not to start for now, e.g. while their volume is being restored. */
-	readonly held = new Set<string>();
+	readonly held = new Holds();
 
 	/** The node whose containers this converger owns. */
 	nodeId: string | null;
