@@ -88,6 +88,20 @@ test('the API rejects unauthenticated requests with the error envelope', async (
 	});
 });
 
+test('members and roles are only changed through Tramline’s own API', async ({ page }) => {
+	await signUp(page, 'Kept Org');
+	const post = (path: string) =>
+		page.request.post(`/api/auth/organization/${path}`, {
+			data: {},
+			headers: { origin: new URL(page.url()).origin }
+		});
+	for (const path of ['invite-member', 'update-member-role', 'remove-member', 'delete']) {
+		expect((await post(path)).status(), path).toBe(404);
+	}
+	// this one is the dashboard's, and only refuses the empty request
+	expect((await post('create')).status()).toBe(400);
+});
+
 test('an invite link brings someone new straight into the organization', async ({
 	page,
 	browser
@@ -104,6 +118,9 @@ test('an invite link brings someone new straight into the organization', async (
 	const guest = await browser.newContext();
 	const other = await guest.newPage();
 	await other.goto(link);
+	// opening the link isn't enough: signing up from here on joins whoever sent it
+	await expect(other.getByText('Join Inviting Org', { exact: true })).toBeVisible();
+	await other.getByRole('button', { name: 'Accept and create your account' }).click();
 	await expect(other).toHaveURL(/\/sign-up$/);
 	await other.getByLabel('Name').fill('Guest');
 	await other.getByLabel('Email').fill(`guest-${crypto.randomUUID()}@tramline.test`);

@@ -44,7 +44,7 @@ import {
 	revokeToken,
 	rotateLocalToken
 } from '../nodes/registry';
-import { requireInstallAdmin } from './admins';
+import { isInstallAdmin, requireInstallAdmin } from './admins';
 import { requireSafeAgentUrl } from '../plain-http';
 import type { Ctx } from './context';
 import { getAdapter } from '../adapters/registry';
@@ -195,6 +195,24 @@ export function list(ctx: Ctx): NodeSummary[] {
 				createdAt: row.createdAt.toISOString()
 			};
 		});
+}
+
+/**
+ * The nodes as `ctx` may see them. Everyone picks machines to run on, so
+ * everyone sees them, but where they are on the network and what's wrong
+ * with them is for the install's admins.
+ */
+export function visible(ctx: Ctx): NodeSummary[] {
+	const all = list(ctx);
+	const token = ctx.token && { ...ctx.token, installAdmin: ctx.token.scopes.includes('admin') };
+	if (isInstallAdmin({ ...ctx, token })) return all;
+	return all.map((n) => ({
+		...n,
+		hostname: null,
+		error: n.error && "An install admin can see what's wrong with it",
+		mesh: null,
+		unconfirmed: null
+	}));
 }
 
 function machineActionSummary(row: typeof node.$inferSelect): NodeSummary['machineAction'] {

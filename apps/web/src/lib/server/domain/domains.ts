@@ -1,5 +1,5 @@
 import { AddCustomDomain, type CustomDomain } from '@tramline/contracts';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
@@ -105,10 +105,19 @@ function requireFreeHostname(ctx: Ctx, hostname: string) {
 	if (ctx.settings.publicUrl && new URL(ctx.settings.publicUrl).hostname === hostname) {
 		throw new AppError('validation_failed', 'That is the address of Tramline itself');
 	}
+	// another organization's claim that isn't proven doesn't count, or anyone could keep a name
+	// from whoever owns it
 	const taken = ctx.db
 		.select({ id: customDomain.id })
 		.from(customDomain)
-		.where(eq(customDomain.hostname, hostname))
+		.innerJoin(service, eq(customDomain.serviceId, service.id))
+		.innerJoin(project, eq(service.projectId, project.id))
+		.where(
+			and(
+				eq(customDomain.hostname, hostname),
+				or(eq(customDomain.status, 'verified'), eq(project.organizationId, ctx.organizationId))
+			)
+		)
 		.get();
 	if (taken) throw new AppError('conflict', `${hostname} is already in use`);
 }
@@ -244,6 +253,13 @@ export async function remove(ctx: Ctx, id: string, fetcher?: typeof fetch) {
 	publish({ type: 'services', projectId, serviceId: row.serviceId });
 }
 
+const isVerified = (db: DbOrTx, hostname: string) =>
+	!!db
+		.select({ id: customDomain.id })
+		.from(customDomain)
+		.where(and(eq(customDomain.hostname, hostname), eq(customDomain.status, 'verified')))
+		.get();
+
 /** Checks one domain's TXT record and records the outcome. */
 async function check(
 	db: DbOrTx,
@@ -277,6 +293,11 @@ async function check(
 						: `Couldn't look up ${verificationName(row.hostname)}: ${code ?? (cause as Error).message}`;
 			}
 		}
+	}
+	// the first to prove a name has it, until they remove it
+	if (verified && row.status !== 'verified' && isVerified(db, row.hostname)) {
+		verified = false;
+		error = `${row.hostname} is already in use by another service on this Tramline`;
 	}
 	const updated = db
 		.update(customDomain)

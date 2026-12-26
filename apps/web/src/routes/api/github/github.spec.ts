@@ -103,7 +103,7 @@ const signed = (body: object, event: string, secret = 'hook-secret') => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	resetTokenCache();
-	webhook._resetWebhookDeliveries();
+	db.delete(schema.githubDelivery).run();
 });
 
 describe('webhook', () => {
@@ -209,6 +209,56 @@ describe('webhook', () => {
 		expect((await post(signed({ action: 'opened' }, 'pull_request'))).status).toBe(400);
 	});
 
+	it('ignores an old delivery sent again, however long ago it was handled', async () => {
+		seedApp();
+		const post = (sent: ReturnType<typeof signed>) =>
+			call(webhook.POST as Handler, { path: '/api/github/webhook', method: 'POST', ...sent });
+		const push = (daysAgo: number) =>
+			signed(
+				{
+					ref: 'refs/heads/main',
+					after: 'c'.repeat(40),
+					repository: {
+						full_name: 'nobody/nothing',
+						pushed_at: Math.floor(Date.now() / 1000) - daysAgo * 86_400
+					},
+					installation: { id: 1 }
+				},
+				'push'
+			);
+		expect((await post(push(0))).status).toBe(202);
+		// GitHub itself sends one again for up to three days
+		expect((await post(push(3))).status).toBe(202);
+		expect((await post(push(5))).status).toBe(204);
+
+		const closed = (at: number) =>
+			signed(
+				{
+					action: 'closed',
+					number: 4,
+					pull_request: {
+						html_url: 'https://github.com/nobody/nothing/pull/4',
+						updated_at: new Date(at).toISOString(),
+						head: { ref: 'feature', repo: { full_name: 'nobody/nothing' } },
+						base: { ref: 'main', repo: { full_name: 'nobody/nothing' } }
+					},
+					installation: { id: 1 }
+				},
+				'pull_request'
+			);
+		expect((await post(closed(Date.now()))).status).toBe(202);
+		expect((await post(closed(Date.now() - 5 * 86_400_000))).status).toBe(204);
+	});
+
+	it('lets GitHub send one again that could not be handled', async () => {
+		seedApp();
+		const broken = signed({ action: 'opened' }, 'pull_request');
+		const post = () =>
+			call(webhook.POST as Handler, { path: '/api/github/webhook', method: 'POST', ...broken });
+		expect((await post()).status).toBe(400);
+		expect((await post()).status).toBe(400);
+	});
+
 	it('deduplicates replayed deliveries and returns 400 for malformed signed payloads', async () => {
 		seedApp();
 		const push = signed(
@@ -221,25 +271,25 @@ describe('webhook', () => {
 			},
 			'push'
 		);
-		const headers = { ...push.headers, 'x-github-delivery': 'delivery-1' };
+		const headers = (id: string) => ({ ...push.headers, 'x-github-delivery': id });
 		expect(
 			(
 				await call(webhook.POST as Handler, {
 					path: '/api/github/webhook',
 					method: 'POST',
 					body: push.body,
-					headers
+					headers: headers('delivery-1')
 				})
 			).status
 		).toBe(202);
-		// same delivery ID replayed is ignored idempotently
+		// sent again it's ignored, even under another delivery ID: GitHub doesn't sign that
 		expect(
 			(
 				await call(webhook.POST as Handler, {
 					path: '/api/github/webhook',
 					method: 'POST',
 					body: push.body,
-					headers
+					headers: headers('delivery-2')
 				})
 			).status
 		).toBe(204);

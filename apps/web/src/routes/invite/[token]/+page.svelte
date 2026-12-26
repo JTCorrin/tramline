@@ -22,8 +22,17 @@
 			</Card.Header>
 			<Card.Content>
 				<form method="POST">
-					<Button type="submit" class="w-full">Join {data.organization}</Button>
+					<Button type="submit" class="w-full">
+						{data.signedIn ? `Join ${data.organization}` : 'Accept and create your account'}
+					</Button>
 				</form>
+				{#if !data.signedIn}
+					<p class="mt-4 text-center text-sm text-muted-foreground">
+						Already have an account? <a class="underline" href={resolve('/(auth)/sign-in')}>
+							Sign in</a
+						>, then open this link again.
+					</p>
+				{/if}
 			</Card.Content>
 		{:else}
 			<Card.Header>

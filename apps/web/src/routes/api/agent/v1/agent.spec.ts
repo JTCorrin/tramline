@@ -213,7 +213,8 @@ describe('agent API', () => {
 				name: 'local',
 				status: 'online',
 				dockerVersion: '27.0.0',
-				hostname: 'box'
+				// for install admins
+				hostname: null
 			})
 		]);
 	});

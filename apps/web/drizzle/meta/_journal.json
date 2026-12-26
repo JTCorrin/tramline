@@ -456,6 +456,13 @@
       "when": 1798289402688,
       "tag": "0064_certificates",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1798314164637,
+      "tag": "0065_hardening",
+      "breakpoints": true
     }
   ]
 }

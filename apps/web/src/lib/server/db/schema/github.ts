@@ -1,4 +1,4 @@
-import { index, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { organization } from './auth';
 import { timestamps } from './projects';
 
@@ -33,4 +33,14 @@ export const githubInstallation = sqliteTable(
 		createdAt: timestamps.createdAt
 	},
 	(table) => [index('github_installation_org_idx').on(table.organizationId)]
+);
+
+/** Webhook deliveries handled lately, by the hash of what GitHub signed, so none is handled twice. */
+export const githubDelivery = sqliteTable(
+	'github_delivery',
+	{
+		id: text('id').primaryKey(),
+		receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull()
+	},
+	(table) => [index('github_delivery_received_idx').on(table.receivedAt)]
 );
