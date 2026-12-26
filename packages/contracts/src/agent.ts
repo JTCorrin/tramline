@@ -29,6 +29,8 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
  * `registry`: it reaches the install's image registry, pushes what it builds there and can host it (`DesiredState.registry`).
  * `certificates`: it gives containers their domain's certificate (`DesiredState.certificates`).
+ * `port-forwarding`: it opens ports for services on other nodes (`DesiredState.portForwards`), and passes on
+ *   checks for their certificates (`DesiredState.ingress.challenges`).
  * `bucket-relay`: it carries the object browser's S3 requests to a Garage it runs (`DesiredState.bucketRequests`).
  */
 export const AGENT_FEATURES = [
@@ -46,7 +48,8 @@ export const AGENT_FEATURES = [
 	'public-ports',
 	// stops a container that's on its way out before starting another on its volume
 	'volume-handover',
-	'certificates'
+	'certificates',
+	'port-forwarding'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -627,6 +630,35 @@ export const TcpProxy = z.object({
 
 export type TcpProxy = z.infer<typeof TcpProxy>;
 
+/**
+ * The public ports one service on another node opens on this one. The agent
+ * runs a small forwarder for it, which passes connections on over the mesh.
+ */
+export const PortForward = z.object({
+	/** Container name, e.g. `tl-fwd-env_1-svc_1`. */
+	name: z.string(),
+	/** This node's mesh container, by its name on `network`. */
+	host: z.string(),
+	network: z.string(),
+	ports: z
+		.array(
+			z.object({
+				/** The port on this machine's IPv4 addresses. */
+				port: z.number().int(),
+				/** The mesh container's port for it. */
+				meshPort: z.number().int(),
+				/** Who may connect, `0.0.0.0/0` for anyone. */
+				allow: z.array(z.string()),
+				/** Tell the service each client's address, in a PROXY protocol header. */
+				proxyProtocol: z.boolean()
+			})
+		)
+		.min(1)
+		.max(20)
+});
+
+export type PortForward = z.infer<typeof PortForward>;
+
 /** The connector for the install's tunnel (`cloudflared`), on the node chosen to run it. */
 export const DesiredTunnel = z.object({
 	/** Container name, e.g. `tramline-tunnel-node_1`. */
@@ -705,6 +737,8 @@ export const DesiredState = z.object({
 	/** null on a single-node install, or before the node has a mesh key. */
 	mesh: DesiredMesh.nullable().default(null),
 	tcpProxies: z.array(TcpProxy).default([]),
+	/** Only sent when there are some. */
+	portForwards: z.array(PortForward).optional(),
 	tunnel: DesiredTunnel.nullable().default(null),
 	/**
 	 * The install's image registry; only sent to agents that can use it, when
@@ -748,6 +782,12 @@ export const DesiredState = z.object({
 		 * X-Forwarded-For the access log believes. Absent: none.
 		 */
 		trustedProxies: z.array(z.string()).optional(),
+		/**
+		 * Domains that point here but get their certificate on another node, where
+		 * their service is: only Let's Encrypt's check over plain HTTP goes there
+		 * (`dial` is `host:port`). Only sent when there are some.
+		 */
+		challenges: z.array(z.object({ host: z.string().max(253), dial: z.string() })).optional(),
 		/**
 		 * Domains served through the Cloudflare tunnel, on the node running its
 		 * connector: plain HTTP on `127.0.0.1:<port>`, where the connector (on the

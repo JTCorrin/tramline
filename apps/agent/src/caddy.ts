@@ -184,8 +184,17 @@ function routesFor(list: Route[], https: boolean, { behindTls = false } = {}) {
  * access.ts); Caddy's own messages stay on stderr. The tunnel server logs
  * under its own name, so the agent knows which requests the connector made.
  */
+/** Let's Encrypt's check for a domain whose certificate is made on another node goes there. */
+const challengeRoutes = (challenges: { host: string; dial: string }[]) =>
+	challenges.map(({ host, dial }) => ({
+		match: [{ host: [host], path: ['/.well-known/acme-challenge/*'] }],
+		handle: [{ handler: 'reverse_proxy', upstreams: [{ dial }] }],
+		terminal: true
+	}));
+
 export function caddyConfig(ingress: DesiredState['ingress'], certificates: string[] = []) {
 	const tunnel = ingress.tunnel ?? null;
+	const challenges = challengeRoutes(ingress.challenges ?? []);
 	return {
 		logging: {
 			logs: {
@@ -204,10 +213,14 @@ export function caddyConfig(ingress: DesiredState['ingress'], certificates: stri
 				servers: {
 					tramline: {
 						listen: ingress.tls ? [':443'] : [':80'],
-						routes: routesFor(ingress.routes, ingress.tls),
+						routes: [...(ingress.tls ? [] : challenges), ...routesFor(ingress.routes, ingress.tls)],
 						logs: { default_logger_name: 'ingress' },
 						...(ingress.tls ? {} : { automatic_https: { disable: true } })
 					},
+					// the check comes over plain HTTP. Caddy adds its own redirects to HTTPS after these
+					...(ingress.tls && challenges.length
+						? { challenges: { listen: [':80'], routes: challenges } }
+						: {}),
 					// Cloudflare terminates TLS and the connector delivers plain HTTP here, so
 					// this server never redirects or asks for certificates. Forwarded headers
 					// aren't trusted (service containers share networks with the ingress); the

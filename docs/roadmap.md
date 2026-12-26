@@ -968,7 +968,8 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
   - **Sending:** directly, or through a relay. The log warns when port 25 is blocked.
   - **Mailboxes:** a tab on the service adds and removes them, resets passwords and manages aliases. The rest of the server's settings stay at their defaults, on purpose.
   - **DNS:** the log lists the records to add, and the **Run a mail server** guide goes through them.
-  - **Next:** a server at home behind a VPS that forwards its ports, passes on real client addresses and sends its mail.
+  - **Forwarded ports ✅:** any service's public ports can open on another machine, which passes connections on over the mesh, with each client's address (PROXY protocol) and the check for its certificate.
+  - **Next:** the template using them, for a server at home behind a VPS that also sends its mail.
 - **AI sandbox third:** small, short-lived, isolated machines for running code an AI agent wrote (code interpreters, agent tools, evals). It's a node runtime and an API more than a stack, and it builds on 7.5's containment, since every sandbox is a hostile tenant by design:
   - **Isolation:** gVisor (`runsc`) as a second container runtime, which the agent installs on nodes marked for sandboxes. Each sandbox gets its own user-space kernel. By default it has no network; an egress allowlist is opt-in. It never reaches the mesh, the LAN or the metadata service, and has CPU, memory, disk and wall-clock limits.
   - **Fast to start:**

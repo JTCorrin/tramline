@@ -13,6 +13,7 @@ import {
 	test,
 	viaIngress
 } from './helpers';
+import { addOutsideClient, CLIENT, fromOutside, removeOutsideClient } from './outside';
 
 test.skip(process.env.TRAMLINE_E2E_DOCKER !== '1', 'needs Docker: set TRAMLINE_E2E_DOCKER=1');
 // a fresh Docker daemon pulls Caddy and the workload's image, and a volume moves there and back
@@ -332,6 +333,57 @@ test('enroll a second node, reach it over the mesh, then move off it and remove 
 	// each node's ingress serves its own replica
 	await expect.poll(async () => (await onNode2()).status, { timeout: 60_000 }).toBe(200);
 	await expect.poll(async () => (await onLocal()).status, { timeout: 30_000 }).toBe(200);
+
+	// a service on the second node opens its ports on this one, which passes on who connects
+	addOutsideClient();
+	try {
+		const api = async <T>(method: 'post' | 'patch' | 'delete', url: string, data: object = {}) => {
+			const response = await page.request[method](`/api/v1/${url}`, { data });
+			expect(response.ok(), await response.text()).toBe(true);
+			return (method === 'delete' ? null : await response.json()) as T;
+		};
+		const project = await api<{ id: string }>('post', 'projects', { name: 'Forwarded' });
+		const [env] = (await (
+			await page.request.get(`/api/v1/environments?projectId=${project.id}`)
+		).json()) as { id: string }[];
+		const behind = await api<{ id: string }>('post', 'services', {
+			projectId: project.id,
+			kind: 'image',
+			source: { type: 'image', image: 'nginx:1.27' }
+		});
+		await api('patch', `services/${behind.id}/config?environmentId=${env!.id}`, {
+			build: { scan: 'off' },
+			deploy: {
+				node: second.id,
+				files: [
+					{
+						path: '/etc/nginx/conf.d/default.conf',
+						content:
+							'server { listen 8081 proxy_protocol; location / { return 200 "client $proxy_protocol_addr"; } }'
+					}
+				]
+			},
+			networking: {
+				publicPortsNode: local.id,
+				publicPorts: [
+					{ port: 5090, target: 8081, allow: ['0.0.0.0/0'], proxyProtocol: true },
+					{ port: 5091, target: 8081, allow: ['203.0.113.7'], proxyProtocol: true }
+				]
+			}
+		});
+		await api('post', `environments/${env!.id}/deploy`);
+		await expect.poll(() => fromOutside(5090), { timeout: 300_000 }).toBe(`client ${CLIENT}`);
+		expect(fromOutside(5091)).toBe('');
+		// the ports close here once the service is gone
+		await api('delete', `projects/${project.id}`);
+		await expect
+			.poll(() => onHere('ps', '-q', '--filter', 'label=tramline.role=port-forward').trim(), {
+				timeout: 60_000
+			})
+			.toBe('');
+	} finally {
+		removeOutsideClient();
+	}
 
 	// a service with data moves to the second node, its volume copied over the mesh
 	// (the service panel is open, with an Add of its own for custom domains)

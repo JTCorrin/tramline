@@ -352,7 +352,13 @@ export const PublicPort = z
 					.pipe(z.union([z.ipv4(), z.cidrv4()]))
 			)
 			.min(1, 'Say who may connect: addresses, or 0.0.0.0/0 for anyone')
-			.max(50)
+			.max(50),
+		/**
+		 * On a forwarded port (`networking.publicPortsNode`): start each connection
+		 * with a PROXY protocol header, which tells the service the client's address.
+		 * The service has to expect one there. Missing means no.
+		 */
+		proxyProtocol: z.boolean().optional()
 	})
 	.strict();
 export type PublicPort = z.infer<typeof PublicPort>;
@@ -389,6 +395,12 @@ export const NetworkingConfig = z.object({
 			message: 'Two entries open the same port'
 		})
 		.optional(),
+	/**
+	 * Another machine to open the public ports on, which passes connections to
+	 * the service's own over the mesh: for a service at home behind a small
+	 * public server. Missing or null: they open where the service runs.
+	 */
+	publicPortsNode: z.string().min(1).max(64).nullable().optional(),
 	/**
 	 * One of the service's own verified domains, whose certificate it gets as
 	 * files in `CERTIFICATE_DIR`, for a service that does its own TLS (a mail
@@ -476,6 +488,7 @@ export const DEFAULT_SERVICE_CONFIG: ServiceConfig = {
 		tcpAllowlist: [],
 		privateNetworks: [],
 		publicPorts: [],
+		publicPortsNode: null,
 		certificate: null
 	},
 	volume: { mountPath: null }

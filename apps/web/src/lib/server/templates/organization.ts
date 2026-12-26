@@ -311,6 +311,7 @@ export function exportEnvironment(
 				);
 			}
 			delete config.networking.publicPorts;
+			delete config.networking.publicPortsNode;
 			// it goes with a domain, which stays with this service
 			delete config.networking.certificate;
 			if (config.networking.tcpAllowlist?.length) {

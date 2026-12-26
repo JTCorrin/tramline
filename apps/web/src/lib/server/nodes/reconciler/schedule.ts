@@ -4,6 +4,7 @@ import type { Db } from '../../db/client';
 import { build, container, deployment, node, service, serviceMove } from '../../db/schema';
 import { describeGpus, freeGpus, gpuMatches, gpuRequest, heldOn, nodeGpus } from '../gpus';
 import { isLeaving, mayUseSpot, nodesOf, replicaRequest, reservedOn } from '../placement';
+import { meshMembers, routes } from '../mesh';
 import { ONLINE_WINDOW_MS } from '../registry';
 import { volumeFor } from '../volumes';
 import {
@@ -13,7 +14,7 @@ import {
 	reservedByServices,
 	roomToBuild
 } from '../build-memory';
-import { portHolder, publicPorts } from '../../domain/public-ports';
+import { forwardedFrom, portHolder, publicPorts } from '../../domain/public-ports';
 import { credentialsWaiting } from '../../domain/buckets/lifecycle';
 import { buildsOf, needsBuild, WAITING_FOR_BUILD_MACHINE, type PoolInfo } from '../builders';
 import { knowsRegistry, registryImage } from '../image-registry';
@@ -220,6 +221,31 @@ export function schedule(db: Db, dep: DeploymentRow, cluster: Cluster, now: numb
 	// may connect needs the node's firewall. It's pinned, so there's one node to look at
 	const ports = publicPorts(dep.config);
 	for (const n of ports.length ? candidates : []) {
+		// ports that open on another machine: that one's agent passes them on, limits included
+		const front = forwardedFrom(dep.config, n.id);
+		if (front) {
+			const at = all.find((other) => other.id === front);
+			if (!at) return { message: 'The machine its public ports open on is gone: choose another' };
+			if (!at.info?.features?.includes('port-forwarding')) {
+				return {
+					message: `Waiting for ${at.name}'s agent, which can't open ports for another machine's services: update it`
+				};
+			}
+			const members = meshMembers(db, now);
+			const home = members.find((m) => m.id === n.id);
+			if (home && routes(members, home).unreachable.some((m) => m.id === front)) {
+				return {
+					message: `Its public ports can't be passed on: ${at.name} and ${n.name} can't reach each other. Give one of them a public endpoint on the Nodes page`
+				};
+			}
+			const holder = portHolder(db, front, dep, placed);
+			if (holder) {
+				return {
+					message: `Waiting for ${holder.service} to let go of port ${holder.port} on ${at.name}`
+				};
+			}
+			continue;
+		}
 		if (!n.info?.features?.includes('public-ports')) {
 			return { message: `Waiting for ${n.name}'s agent, which can't open public ports: update it` };
 		}

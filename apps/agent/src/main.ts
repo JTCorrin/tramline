@@ -22,6 +22,13 @@ if (process.argv[2] === 'proxy') {
 	await new Promise(() => {});
 }
 
+// and so do public ports of services on other nodes, in forward mode
+if (process.argv[2] === 'forward') {
+	const { runForwards } = await import('./port-forward');
+	await runForwards(JSON.parse(process.argv[3]!));
+	await new Promise(() => {});
+}
+
 // the mesh container runs this same program in mesh mode
 if (process.argv[2] === 'mesh') {
 	const { runMeshDaemon } = await import('./mesh-daemon');

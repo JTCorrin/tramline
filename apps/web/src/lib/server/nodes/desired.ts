@@ -30,7 +30,9 @@ import {
 	meshMembers,
 	meshNetworkName,
 	meshPorts,
+	outsidePorts,
 	planMesh,
+	planOutside,
 	planTcpProxies
 } from './mesh';
 import { buildMemoryMb, reservedByServices } from './build-memory';
@@ -53,6 +55,7 @@ import {
 	networkName,
 	RUNNING_STATUSES
 } from './names';
+import { forwardedFrom } from '../domain/public-ports';
 import { backupJobs, backupNetworks } from '../domain/backups';
 import { movingAway, staleCopies, transferJobs, transferRoutes } from '../domain/moves';
 import { certificateHost, verifiedHostnames } from '../domain/domains';
@@ -352,7 +355,7 @@ export function buildDesiredState(
 				tls,
 				...gpusFor(dep, replica),
 				...privateFor(config),
-				...(replica === 0 ? portsFor(config) : {}),
+				...(replica === 0 && !forwardedFrom(config, nodeId) ? portsFor(config) : {}),
 				...filesFor(config, env),
 				...argsFor(config),
 				...(bucket ? { bucket } : {})
@@ -399,6 +402,7 @@ export function buildDesiredState(
 		.limit(1)
 		.get();
 	const exports = members.length >= 2 || proxied ? meshExports(db) : [];
+	const outside = members.length >= 2 ? outsidePorts(db) : [];
 	// the connector's node relays tunnel traffic to services elsewhere, as an edge does
 	const relays = (self?.edge ?? false) || servesTunnel;
 	// self-hosted backup storage: reached from this node's relay, on its environment's network
@@ -410,7 +414,14 @@ export function buildDesiredState(
 		exports,
 		{ id: nodeId, edge: relays, networks: [...networks] },
 		self && host && knowsRegistry(self) && knowsRegistry(host) ? host.id : null,
-		transferRoutes(db, nodeId)
+		transferRoutes(db, nodeId),
+		outside
+	);
+	const { portForwards, challenges } = planOutside(
+		exports,
+		outside,
+		{ id: nodeId, edge: self?.edge ?? false },
+		mesh
 	);
 	const registryNode = self ? registryFor(db, self, mesh) : null;
 	const registry = registryNode ? desiredRegistry(db, secrets, self!, registryNode) : null;
@@ -427,7 +438,7 @@ export function buildDesiredState(
 	if (mesh) {
 		// links, the ingress and the mesh container meet on this network
 		networks.add(meshNetworkName(nodeId));
-		const ports = meshPorts(exports);
+		const ports = meshPorts(exports, outside);
 		const forwarded = new Set(mesh.forwards.filter((f) => f.to === 'remote').map((f) => f.port));
 		for (const e of exports) {
 			const port = ports.get(`${e.environmentId}:${e.serviceId}`)!;
@@ -463,6 +474,8 @@ export function buildDesiredState(
 		bucketRequests: pendingBucketRequests(nodeId),
 		mesh,
 		tcpProxies: planTcpProxies(exports, { id: nodeId, edge: self?.edge ?? false }, mesh),
+		// only when there are some, so other nodes' desired states don't change
+		...(portForwards.length ? { portForwards } : {}),
 		tunnel: desiredTunnel(db, secrets, nodeId),
 		// only when there's one, so other installs' desired states don't change
 		...(registry ? { registry } : {}),
@@ -482,6 +495,7 @@ export function buildDesiredState(
 			...(settings.traffic?.trustedProxies.length
 				? { trustedProxies: settings.traffic.trustedProxies }
 				: {}),
+			...(challenges.length ? { challenges } : {}),
 			...(servesTunnel && tunnelRoutes.length
 				? { tunnel: { port: TUNNEL_INGRESS_PORT, routes: tunnelRoutes } }
 				: {})

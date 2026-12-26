@@ -114,7 +114,12 @@ export function create(
 			// a domain, and so its certificate, belongs to one service in one environment
 			const copied = {
 				...original,
-				networking: { ...original.networking, publicPorts: [], certificate: null }
+				networking: {
+					...original.networking,
+					publicPorts: [],
+					publicPortsNode: null,
+					certificate: null
+				}
 			};
 			const config = preview ? preview.adjust(copied) : copied;
 			// a self-hosted bucket's Garage gets a secret of its own, and starts empty

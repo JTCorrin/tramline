@@ -5,7 +5,7 @@ import { deployment, node } from '../db/schema';
 import type { Secrets } from '../crypto';
 import { opensPublicPorts, setMachinePorts } from './adapters';
 import { getAdapter } from '../adapters/registry';
-import { publicPorts } from './public-ports';
+import { forwardedFrom, publicPorts } from './public-ports';
 
 /** How soon a provider that failed is asked again, doubling up to an hour. */
 export const PORTS_RETRY_FIRST_MS = 60_000;
@@ -20,17 +20,18 @@ export const PORTS_RETRY_MAX_MS = 60 * 60_000;
 export function wantedPorts(db: DbOrTx, nodeId: string): MachinePort[] {
 	const ports = new Map<number, MachinePort>();
 	const live = db
-		.select({ config: deployment.config })
+		.select({ config: deployment.config, runsOn: deployment.nodeId })
 		.from(deployment)
 		.where(
 			and(
-				eq(deployment.nodeId, nodeId),
+				isNotNull(deployment.nodeId),
 				inArray(deployment.status, ['deploying', 'active', 'crashed'])
 			)
 		)
 		.orderBy(asc(deployment.createdAt), asc(deployment.id))
 		.all();
-	for (const { config } of live) {
+	for (const { config, runsOn } of live) {
+		if ((forwardedFrom(config, runsOn) ?? runsOn) !== nodeId) continue;
 		for (const { port, allow } of publicPorts(config)) {
 			ports.set(port, { port, allow: [...new Set(allow)].sort() });
 		}

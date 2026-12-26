@@ -42,7 +42,7 @@ import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { hasActiveJob } from './backups/records';
 import { copyDeployment } from './deployments';
-import { publicPorts, takenPorts } from './public-ports';
+import { forwardedFrom, publicPorts, takenPorts } from './public-ports';
 import { drain } from './nodes';
 import { appliedConfig, getStaged, saveStaged } from './staging';
 
@@ -296,8 +296,17 @@ function planFor(
 			itemProblems.push(`${to.name} belongs to another environment's pool`);
 		}
 		const ports = publicPorts(dep.config);
-		itemProblems.push(...takenPorts(db, settings, to.id, dep, ports));
-		if (ports.length && !to.info?.features?.includes('public-ports')) {
+		// ports that open on another machine stay there, wherever the service runs
+		const forwarded = forwardedFrom(dep.config, to.id);
+		if (!forwarded) {
+			itemProblems.push(...takenPorts(db, settings, to.id, dep, ports));
+			if (ports.some((p) => p.proxyProtocol)) {
+				itemProblems.push(
+					`Its ports open on ${to.name} already and are passed on with client addresses, which it wouldn't get there`
+				);
+			}
+		}
+		if (ports.length && !forwarded && !to.info?.features?.includes('public-ports')) {
 			itemProblems.push(`${to.name}'s agent can't open public ports: update it`);
 		}
 		if (dep.config.networking.certificate && !to.info?.features?.includes('certificates')) {

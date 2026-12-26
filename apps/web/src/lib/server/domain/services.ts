@@ -201,6 +201,9 @@ export function stageConfig(
 	if (JSON.stringify(publicPorts(next)) !== JSON.stringify(ports)) {
 		requireInstallAdmin(ctx, 'change which ports are open to the internet');
 	}
+	if ((next.networking.publicPortsNode ?? null) !== (target.networking.publicPortsNode ?? null)) {
+		requireInstallAdmin(ctx, 'choose the machine public ports open on');
+	}
 	// the pin says which machine they're open on
 	if (ports.length && next.deploy.node !== target.deploy.node) {
 		requireInstallAdmin(ctx, 'choose the machine public ports open on');
