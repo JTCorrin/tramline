@@ -70,6 +70,10 @@ export async function conformance<Creds>(
 		'capabilities.edgePorts is true, but there is no setEdge'
 	);
 	expect(
+		!can.publicPorts || typeof adapter.setPorts === 'function',
+		'capabilities.publicPorts is true, but there is no setPorts'
+	);
+	expect(
 		!can.diskResize || typeof adapter.resizeDisk === 'function',
 		'capabilities.diskResize is true, but there is no resizeDisk'
 	);
@@ -166,6 +170,23 @@ export async function conformance<Creds>(
 			await adapter.setEdge!(creds, created.id, false);
 			await adapter.setEdge!(creds, created.id, false);
 			step('setEdge');
+		}
+
+		if (can.publicPorts) {
+			// documentation addresses, so nobody real can connect
+			const mail = { port: 25, allow: ['0.0.0.0/0'] };
+			const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+			await adapter.setPorts!(creds, created.id, [mail, admin]);
+			await adapter.setPorts!(creds, created.id, [mail, admin]);
+			// alongside the edge ports, in either order
+			if (can.edgePorts) await adapter.setEdge!(creds, created.id, true);
+			await adapter.setPorts!(creds, created.id, [{ ...admin, allow: ['203.0.113.8'] }]);
+			if (can.edgePorts) await adapter.setEdge!(creds, created.id, false);
+			await adapter.setPorts!(creds, created.id, []);
+			await adapter.setPorts!(creds, created.id, []);
+			// left open, for destroyNode to clean up
+			await adapter.setPorts!(creds, created.id, [mail]);
+			step('setPorts');
 		}
 
 		if (options.enrolled) {

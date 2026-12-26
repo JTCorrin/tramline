@@ -30,6 +30,7 @@ describe('the fake adapter', () => {
 		});
 		expect(steps).toContain('no orphans');
 		expect(steps).toContain('setEdge');
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('the machine enrolled');
 		expect(steps).toContain('restart');
 		expect(restartCalls).toHaveLength(1);
@@ -133,7 +134,41 @@ describe('edge ports', () => {
 	});
 });
 
+describe('public ports', () => {
+	it('replaces what is open to a machine, and forgets it with the machine', async () => {
+		const { adapter, ports, portCalls } = fakeAdapter();
+		const machine = await adapter.createNode(good, {
+			name: 'mail',
+			region: 'fake-1',
+			offer: 'small',
+			install: { url: 'u', token: 't', command: 'c' },
+			userData: '',
+			seedUrl: ''
+		});
+		const mail = { port: 25, allow: ['0.0.0.0/0'] };
+		const admin = { port: 9443, allow: ['203.0.113.7'] };
+		await adapter.setPorts!(good, machine.id, [mail, admin]);
+		await adapter.setPorts!(good, machine.id, [admin]);
+		expect(ports.get(machine.id)).toEqual([admin]);
+		await adapter.setPorts!(good, machine.id, []);
+		expect(ports.size).toBe(0);
+		expect(portCalls.map((c) => c.ports.length)).toEqual([2, 1, 0]);
+
+		await adapter.setPorts!(good, machine.id, [mail]);
+		await adapter.destroyNode(good, machine.id);
+		expect(ports.size).toBe(0);
+		await expect(adapter.setPorts!(good, machine.id, [mail])).rejects.toThrow('no machine');
+		await expect(adapter.setPorts!(good, machine.id, [])).resolves.toBeUndefined();
+	});
+});
+
 describe('the conformance suite', () => {
+	it('catches publicPorts without setPorts', async () => {
+		await expect(
+			conformance(broken({ setPorts: undefined }), { credentials: good })
+		).rejects.toThrow('there is no setPorts');
+	});
+
 	it('catches edgePorts without setEdge', async () => {
 		await expect(
 			conformance(broken({ setEdge: undefined }), { credentials: good })
