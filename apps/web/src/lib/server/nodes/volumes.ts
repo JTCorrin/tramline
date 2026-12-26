@@ -1,7 +1,7 @@
 import { and, eq, isNull, or } from 'drizzle-orm';
 import type { DbOrTx } from '../db/client';
 import { deployment, volume } from '../db/schema';
-import { publicPorts } from '../domain/public-ports';
+import { forwardedFrom, publicPorts } from '../domain/public-ports';
 import { newId } from '../ids';
 
 export type VolumeRow = typeof volume.$inferSelect;
@@ -114,7 +114,8 @@ export function recreatePlan(
 		plan(group, (older, newest) => gpusOf(older).some((gpu) => gpusOf(newest).includes(gpu)));
 	}
 	for (const group of Map.groupBy(
-		live.filter((d) => publicPorts(d.config).length),
+		// ports that open on another machine move over to the new version there, all at once
+		live.filter((d) => publicPorts(d.config).length && !forwardedFrom(d.config, d.nodeId)),
 		byService
 	).values()) {
 		plan(

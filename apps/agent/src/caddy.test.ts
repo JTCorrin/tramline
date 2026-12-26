@@ -257,3 +257,30 @@ describe("a private route's pages", () => {
 		expect(runScript(deniedScript, { cookie: 'other=1' }).reloads).toBe(0);
 	});
 });
+
+describe('checks for certificates made on another node', () => {
+	const challenges = [{ host: 'mail.example.com', dial: 'n1.mesh.tramline.internal:20001' }];
+	const check = {
+		match: [{ host: ['mail.example.com'], path: ['/.well-known/acme-challenge/*'] }],
+		handle: [
+			{ handler: 'reverse_proxy', upstreams: [{ dial: 'n1.mesh.tramline.internal:20001' }] }
+		],
+		terminal: true
+	};
+	const servers = (tls: boolean, some = challenges) =>
+		caddyConfig({ httpPort: 80, tls, routes: [], challenges: some }).apps.http.servers as Record<
+			string,
+			{ listen: string[]; routes: unknown[] }
+		>;
+
+	it('are passed on over plain HTTP, and nothing else is', () => {
+		expect(servers(true).challenges).toEqual({ listen: [':80'], routes: [check] });
+		expect(JSON.stringify(servers(true).tramline)).not.toContain('mail.example.com');
+	});
+
+	it('share the one server of an install without HTTPS', () => {
+		expect(servers(false).tramline!.routes[0]).toEqual(check);
+		expect(servers(false)).not.toHaveProperty('challenges');
+		expect(servers(true, [])).not.toHaveProperty('challenges');
+	});
+});

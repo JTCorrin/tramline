@@ -5,13 +5,16 @@ import {
 	type MeshForward,
 	type MeshLink,
 	type MeshPeer,
+	type PortForward,
+	type PublicPort,
 	type TcpProxy
 } from '@tramline/contracts';
 import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import type { DbOrTx } from '../db/client';
 import { deployment, environment, node, service, serviceInstance } from '../db/schema';
-import { verifiedHostnames } from '../domain/domains';
+import { certificateHost, verifiedHostnames } from '../domain/domains';
+import { forwardedFrom, publicPorts } from '../domain/public-ports';
 import { privateDomain } from '../domain/resolve';
 import { deploymentAlias, networkName, RUNNING_STATUSES } from './names';
 import { REGISTRY_GATE_TARGET, REGISTRY_PORT } from './image-registry';
@@ -71,6 +74,26 @@ export type TransferRoute =
 /** Where the receiving helper listens in its container (the agent's TRANSFER_PORT). */
 const TRANSFER_HELPER_PORT = 7700;
 
+/** A service whose public ports open on another node than its own. */
+export interface Outside {
+	serviceId: string;
+	environmentId: string;
+	/** Where it runs. */
+	nodeId: string;
+	/** Where its ports open. */
+	front: string;
+	/** Its chosen deployment's own alias. */
+	target: string;
+	ports: PublicPort[];
+	/** The domain whose certificate it's given: the check for it arrives at `front`. */
+	certificate: string | null;
+}
+
+const portKey = (o: Pick<Outside, 'serviceId' | 'environmentId'>, port: number) =>
+	`${o.environmentId}:${o.serviceId}/${port}`;
+/** Every such check for a node's certificates goes to the one ingress there. */
+const challengeKey = (nodeId: string) => `acme/${nodeId}`;
+
 const FIRST_PORT = 20_000;
 const PORTS = 40_000;
 
@@ -79,8 +102,17 @@ const PORTS = 40_000;
  * service and environment, so adding a service never moves another one.
  * Collisions take the next free port, in a fixed order.
  */
-export function meshPorts(exports: Pick<MeshExport, 'serviceId' | 'environmentId'>[]) {
+export function meshPorts(
+	exports: Pick<MeshExport, 'serviceId' | 'environmentId'>[],
+	outside: Outside[] = []
+) {
 	const keys = [...new Set(exports.map((e) => `${e.environmentId}:${e.serviceId}`))].sort();
+	// after the services' own, so opening a port never moves one of those
+	const more = outside.flatMap((o) => [
+		...o.ports.map((p) => portKey(o, p.port)),
+		...(o.certificate ? [challengeKey(o.nodeId)] : [])
+	]);
+	keys.push(...[...new Set(more)].sort());
 	const ports = new Map<string, number>();
 	const used = new Set<number>();
 	for (const key of keys) {
@@ -216,6 +248,37 @@ export function meshExports(db: DbOrTx): MeshExport[] {
 	);
 }
 
+/** Services whose public ports open on another node, each by its live deployment if it has one. */
+export function outsidePorts(db: DbOrTx): Outside[] {
+	const rows = db
+		.select()
+		.from(deployment)
+		.where(and(isNotNull(deployment.nodeId), inArray(deployment.status, [...RUNNING_STATUSES])))
+		.orderBy(asc(deployment.createdAt), asc(deployment.id))
+		.all()
+		.filter((dep) => forwardedFrom(dep.config, dep.nodeId));
+	if (!rows.length) return [];
+	const hostnames = verifiedHostnames(db);
+	const live = (dep: (typeof rows)[number]) => dep.status === 'active' || dep.status === 'crashed';
+	return [...Map.groupBy(rows, (dep) => `${dep.environmentId}:${dep.serviceId}`)].map(
+		([, deployments]) => {
+			const dep = deployments.findLast(live) ?? deployments.at(-1)!;
+			return {
+				serviceId: dep.serviceId,
+				environmentId: dep.environmentId,
+				nodeId: dep.nodeId!,
+				front: forwardedFrom(dep.config, dep.nodeId)!,
+				target: deploymentAlias(dep.id),
+				ports: publicPorts(dep.config),
+				certificate: certificateHost(
+					dep.config,
+					hostnames.get(`${dep.serviceId}:${dep.environmentId}`)
+				)
+			};
+		}
+	);
+}
+
 /**
  * One node's part of the mesh. `networks` are the environment networks it
  * runs containers on; an edge node also forwards to every public service.
@@ -227,7 +290,8 @@ export function planMesh(
 	exports: MeshExport[],
 	self: { id: string; edge: boolean; networks: string[] },
 	registry: string | null = null,
-	transfers: TransferRoute[] = []
+	transfers: TransferRoute[] = [],
+	outside: Outside[] = []
 ): DesiredMesh | null {
 	const me = members.find((m) => m.id === self.id);
 	if (!me || members.length < 2) return null;
@@ -247,7 +311,7 @@ export function planMesh(
 		};
 	});
 
-	const ports = meshPorts(exports);
+	const ports = meshPorts(exports, outside);
 	const networks = new Set(self.networks);
 	const forwards: MeshForward[] = [];
 	const links: MeshLink[] = [];
@@ -307,6 +371,28 @@ export function planMesh(
 			});
 		}
 	}
+	// public ports that open on one node for a service on another, and the checks for its certificate
+	const across = new Map<number, MeshForward>();
+	for (const o of outside) {
+		const here = o.nodeId === self.id;
+		if (!here && (o.front !== self.id || !reachable.has(o.nodeId))) continue;
+		const add = (port: number, target: string, network: string) =>
+			across.set(
+				port,
+				here
+					? { to: 'local', port, target, network }
+					: { to: 'remote', port, address: members.find((m) => m.id === o.nodeId)!.address }
+			);
+		for (const p of o.ports) {
+			const port = ports.get(portKey(o, p.port))!;
+			add(port, `${o.target}:${p.target}`, networkName(o.environmentId));
+		}
+		if (o.certificate) {
+			const port = ports.get(challengeKey(o.nodeId))!;
+			add(port, `tramline-ingress-${o.nodeId}:80`, meshNetworkName(o.nodeId));
+		}
+	}
+	forwards.push(...across.values());
 	forwards.sort((a, b) => a.port - b.port);
 	links.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -357,4 +443,45 @@ export function planTcpProxies(
 			}
 		];
 	});
+}
+
+/**
+ * What an edge or other public node does for services elsewhere whose ports
+ * open on it: the ports themselves, and the checks for their certificates,
+ * which only reach it on port 80 when it's an edge node.
+ */
+export function planOutside(
+	exports: MeshExport[],
+	outside: Outside[],
+	self: { id: string; edge: boolean },
+	mesh: DesiredMesh | null
+): { portForwards: PortForward[]; challenges: { host: string; dial: string }[] } {
+	const ports = meshPorts(exports, outside);
+	const forwarded = new Set(mesh?.forwards.filter((f) => f.to === 'remote').map((f) => f.port));
+	const host = meshAlias(self.id);
+	const here = outside.filter(
+		(o) => o.front === self.id && forwarded.has(ports.get(portKey(o, o.ports[0]!.port))!)
+	);
+	return {
+		portForwards: here
+			.map((o) => ({
+				name: `tl-fwd-${o.environmentId}-${o.serviceId}`,
+				host,
+				network: meshNetworkName(self.id),
+				ports: o.ports.map((p) => ({
+					port: p.port,
+					meshPort: ports.get(portKey(o, p.port))!,
+					allow: p.allow,
+					proxyProtocol: p.proxyProtocol ?? false
+				}))
+			}))
+			.sort((a, b) => a.name.localeCompare(b.name)),
+		challenges: here
+			.flatMap((o) =>
+				self.edge && o.certificate
+					? [{ host: o.certificate, dial: `${host}:${ports.get(challengeKey(o.nodeId))!}` }]
+					: []
+			)
+			.sort((a, b) => a.host.localeCompare(b.host))
+	};
 }

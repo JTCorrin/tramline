@@ -29,12 +29,28 @@ Connections go straight to the service's container, with nothing in between, so 
 - **Traffic:** these connections don't show in the service's traffic view.
 - **Moving the service** to another machine moves its ports, so the address changes. Update your DNS after.
 
+## Open them on another machine
+
+A service can run on one machine while its ports open on another. The usual reason is a server at home behind a small public one, a VPS: people connect to the VPS, and your home address stays private with no ports open on your router.
+
+1. Add both machines to Tramline. They connect to each other over an encrypted link. See [Nodes](nodes.md).
+2. In the service's **Public ports**, choose the machine it runs on. Under **Ports open on**, choose the public one.
+3. **Deploy**, and point your DNS at the public machine.
+
+The public machine only passes connections on. It holds no data or keys, and it can't read what's encrypted between people and the service.
+
+**Client addresses:** the service sees every connection as coming from Tramline. If it understands the **PROXY protocol**, turn on **Pass on client addresses** when you add the port, and it's told who each client is. Postfix, Dovecot, nginx, HAProxy and Traefik do. The service has to expect it on that container port, or it takes the header for a broken request. It also believes what the header says, and other services in the same environment can reach that port too. So never let an address alone give anyone more rights there.
+
+**Its certificate** works as below, with the public machine as the edge node. The check from Let's Encrypt is passed on, and the private key never leaves the machine the service runs on.
+
+**If the machines lose touch**, connections stop until they're back. One address can have 100 connections open to each port at a time.
+
 ## A certificate for the service
 
 A service that does its own TLS can have the certificate of its own domain, from Let's Encrypt:
 
 1. Under **Settings → Networking → Custom domains**, add the name people connect to, and the `TXT` record that proves it's yours.
-2. Point the name at the service's machine with an `A` record. The machine has to be an **edge node**, so that Let's Encrypt can reach it on port 80.
+2. Point the name at the machine its ports open on with an `A` record. The machine has to be an **edge node**, so that Let's Encrypt can reach it on port 80.
 3. Turn on **Give the service its certificate**, and deploy.
 
 The files appear in the container a few seconds after it starts, so have the service wait for them, and again after each renewal:
@@ -48,7 +64,7 @@ It has to reload them itself when they change. A domain published through the Cl
 
 ## Limit who can connect
 
-The machine's firewall drops connections from any address that isn't on the list. Tramline won't start the service until the limit is in place, or on a machine where containment is off, as nothing would enforce it there.
+The machine's firewall drops connections from any address that isn't on the list. Tramline won't start the service until the limit is in place, or on a machine where containment is off, as nothing would enforce it there. For ports that [open on another machine](#open-them-on-another-machine), that machine closes such connections itself.
 
 It doesn't apply to programs on the machine itself, outside Tramline. And when the machine restarts, Docker can start the service a few seconds before the firewall. Treat the list as a second lock, not the only one, and keep the service's own passwords on.
 

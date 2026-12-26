@@ -7,6 +7,7 @@ import { RegistryController, registryAuth } from './converge/registry';
 import {
 	ensureSpotWatch,
 	ensureSshWatch,
+	ensurePortForwards,
 	ensureTcpProxies,
 	ensureTunnel,
 	TLS_DIR,
@@ -225,6 +226,14 @@ export class Converger {
 			log(`the image registry failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 
+		// a port a service had on this machine from another one may be what a container here needs
+		const forwards = new Set((desired.portForwards ?? []).map((f) => f.name));
+		for (const container of existing) {
+			if (container.labels[LABELS.role] !== 'port-forward' || forwards.has(container.name))
+				continue;
+			await this.runtime.remove(container.name);
+		}
+
 		// 1. start what's missing
 		const now = this.#now();
 		for (const [name, spec] of wanted) {
@@ -280,6 +289,11 @@ export class Converger {
 			await ensureTcpProxies(this.runtime, nodeId, this.options.agentImage, desired, existing);
 		} catch (error) {
 			log(`a TCP proxy failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		try {
+			await ensurePortForwards(this.runtime, nodeId, this.options.agentImage, desired, existing);
+		} catch (error) {
+			log(`forwarding a port failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		try {
 			await ensureTunnel(this.runtime, nodeId, desired, existing, log);

@@ -17,6 +17,19 @@ const key = (i: Instance) => `${i.serviceId}:${i.environmentId}`;
 export const publicPorts = (config: Pick<ServiceConfig, 'networking'>): PublicPort[] =>
 	config.networking.publicPorts ?? [];
 
+/** The other machine a service's ports open on, when they don't open where it runs (`runsOn`). */
+export function forwardedFrom(
+	config: Pick<ServiceConfig, 'networking'>,
+	runsOn: string | null
+): string | null {
+	const front = config.networking.publicPortsNode ?? null;
+	return front && front !== runsOn && publicPorts(config).length ? front : null;
+}
+
+/** The machine a service's public ports open on, given the one it runs on. */
+const opensOn = (config: Pick<ServiceConfig, 'networking'>, runsOn: string | null) =>
+	forwardedFrom(config, runsOn) ?? runsOn;
+
 /** Ports this install uses on its machines, on top of the reserved ones everywhere. */
 function ownPorts(settings: PlatformSettings) {
 	const own = new Map([[settings.ingressPort, 'public domains']]);
@@ -58,7 +71,7 @@ export function takenPorts(
 		if (key(row) === key(instance)) continue;
 		const config =
 			next.get(key(row)) ?? (row.config ? mergeConfig(DEFAULT_SERVICE_CONFIG, row.config) : null);
-		if (!config || config.deploy.node !== nodeId) continue;
+		if (!config || opensOn(config, config.deploy.node) !== nodeId) continue;
 		for (const p of publicPorts(config)) taken.set(p.port, `${row.service} in ${row.environment}`);
 	}
 	const name = db.select({ name: node.name }).from(node).where(eq(node.id, nodeId)).get()?.name;
@@ -92,7 +105,7 @@ export function portHolder(
 		.where(eq(container.nodeId, nodeId))
 		.all();
 	for (const other of [...placed, ...leaving]) {
-		if (other.nodeId !== nodeId || key(other) === key(dep)) continue;
+		if (opensOn(other.config, other.nodeId) !== nodeId || key(other) === key(dep)) continue;
 		const held = publicPorts(other.config).find((p) => wanted.has(p.port));
 		if (!held) continue;
 		const name = db
@@ -124,5 +137,13 @@ export function publicPortProblem(
 	if (replicas > 1) return 'a service with public ports runs a single replica';
 	// the machine is the address people connect to, so it's a choice, never the scheduler's
 	if (!nodeId) return 'choose the machine its public ports open on (Settings → Networking)';
-	return takenPorts(db, settings, nodeId, own, ports, pending)[0] ?? null;
+	const front = forwardedFrom(own.config, nodeId);
+	if (front && !db.select({ id: node.id }).from(node).where(eq(node.id, front)).get()) {
+		return 'the machine its public ports open on is gone: choose another (Settings → Networking)';
+	}
+	const headers = front ? undefined : ports.find((p) => p.proxyProtocol);
+	if (headers) {
+		return `port ${headers.port} is set to pass on client addresses, which only a port that opens on another machine does. Add it again without that`;
+	}
+	return takenPorts(db, settings, front ?? nodeId, own, ports, pending)[0] ?? null;
 }

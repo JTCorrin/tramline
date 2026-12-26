@@ -92,7 +92,56 @@ export async function ensureTcpProxies(
 			return [proxy.name, spec];
 		})
 	);
-	const current = existing.filter((c) => c.labels[LABELS.role] === 'tcp-proxy');
+	await ensureAll(runtime, 'tcp-proxy', wanted, existing);
+}
+
+/** One container per service whose public ports open here while it runs on another node. */
+export async function ensurePortForwards(
+	runtime: ContainerRuntime,
+	nodeId: string,
+	agentImage: string | undefined,
+	desired: DesiredState,
+	existing: ManagedContainer[]
+): Promise<void> {
+	const wanted = new Map(
+		(agentImage ? (desired.portForwards ?? []) : []).map((forward) => {
+			const spec: RunSpec = {
+				name: forward.name,
+				image: agentImage!,
+				cmd: ['forward', JSON.stringify({ host: forward.host, ports: forward.ports })],
+				env: {},
+				network: forward.network,
+				aliases: [],
+				restart: { name: 'always', maxRetries: 0 },
+				// IPv4 only: Docker relays IPv6 itself, which would hide the client's address
+				ports: forward.ports.map((p) => ({ container: p.port, host: p.port, hostIp: '0.0.0.0' })),
+				security: {
+					capabilities: forward.ports.some((p) => p.port < 1024) ? ['NET_BIND_SERVICE'] : [],
+					pidsLimit: 128,
+					memoryMb: 192,
+					readOnlyRootFilesystem: true
+				},
+				labels: {
+					[LABELS.managed]: 'true',
+					[LABELS.node]: nodeId,
+					[LABELS.role]: 'port-forward',
+					[LABELS.spec]: hash({ forward, image: agentImage })
+				}
+			};
+			return [forward.name, spec];
+		})
+	);
+	await ensureAll(runtime, 'port-forward', wanted, existing);
+}
+
+/** Runs exactly the wanted containers of one role: others go first, as they may hold a port. */
+async function ensureAll(
+	runtime: ContainerRuntime,
+	role: string,
+	wanted: Map<string, RunSpec>,
+	existing: ManagedContainer[]
+) {
+	const current = existing.filter((c) => c.labels[LABELS.role] === role);
 	for (const container of current) {
 		if (wanted.get(container.name)?.labels[LABELS.spec] !== container.labels[LABELS.spec]) {
 			await runtime.remove(container.name);
@@ -106,7 +155,14 @@ export async function ensureTcpProxies(
 	for (const [name, spec] of wanted) {
 		if (present.has(name)) continue;
 		if (!(await runtime.hasImage(spec.image))) await runtime.pull(spec.image);
-		await runtime.run(spec);
+		try {
+			await runtime.run(spec);
+		} catch (error) {
+			// Docker keeps a container it couldn't start (its port is still taken, say), which
+			// would pass for a running one next time
+			await runtime.remove(name).catch(() => {});
+			throw error;
+		}
 	}
 }
 

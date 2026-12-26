@@ -1,5 +1,4 @@
 import type { Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { connect } from 'node:tls';
 import {
 	ALL_NODES_ONLINE,
@@ -9,6 +8,7 @@ import {
 	expect,
 	test
 } from './helpers';
+import { addOutsideClient, CLIENT, fromOutside, HOST, removeOutsideClient, sudo } from './outside';
 
 const serviceNode = (page: Page, name: string) =>
 	page.getByTestId('service-node').filter({ hasText: name });
@@ -56,37 +56,8 @@ test.describe('on a real machine', () => {
 	test.skip(process.env.TRAMLINE_E2E_DOCKER !== '1', 'needs Docker: set TRAMLINE_E2E_DOCKER=1');
 	test.setTimeout(600_000);
 
-	// A client that isn't on this machine, as far as its network is concerned: Docker treats
-	// connections from the host itself, or from its own networks, differently from outside ones.
-	const HOST = '198.51.100.1';
-	const CLIENT = '198.51.100.2';
-	const sudo = (...args: string[]) => execFileSync('sudo', ['-n', ...args], { encoding: 'utf8' });
-
-	test.beforeAll(() => {
-		sudo('ip', 'netns', 'add', 'tl-client');
-		sudo('ip', 'link', 'add', 'tl-out', 'type', 'veth', 'peer', 'name', 'tl-in');
-		sudo('ip', 'link', 'set', 'tl-in', 'netns', 'tl-client');
-		sudo('ip', 'addr', 'add', `${HOST}/24`, 'dev', 'tl-out');
-		sudo('ip', 'link', 'set', 'tl-out', 'up');
-		sudo('ip', '-n', 'tl-client', 'addr', 'add', `${CLIENT}/24`, 'dev', 'tl-in');
-		sudo('ip', '-n', 'tl-client', 'link', 'set', 'tl-in', 'up');
-	});
-	test.afterAll(() => {
-		// its end of the pair goes with it
-		sudo('ip', 'netns', 'del', 'tl-client');
-	});
-
-	/** What whoami answers the outside client on this port, or '' when nothing does. */
-	const fromOutside = (port: number) => {
-		try {
-			return sudo(
-				...['ip', 'netns', 'exec', 'tl-client'],
-				...['curl', '-s', '-m', '4', `http://${HOST}:${port}/`]
-			);
-		} catch {
-			return '';
-		}
-	};
+	test.beforeAll(addOutsideClient);
+	test.afterAll(() => void removeOutsideClient());
 
 	/** What a command says, or how it failed. */
 	const say = (...args: string[]) => {

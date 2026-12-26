@@ -11,6 +11,7 @@ import { notifyNodes } from '../nodes/bus';
 import { requireInstance } from './access';
 import { requireInstallAdmin } from './admins';
 import type { Ctx } from './context';
+import { forwardedFrom } from './public-ports';
 import { addTunnelRecord, reconcileTunnel } from './public-access';
 
 type Row = typeof customDomain.$inferSelect;
@@ -344,11 +345,15 @@ export function certificateOf(db: DbOrTx, serviceId: string, environmentId: stri
 		.get();
 	const host = live?.config.networking.certificate;
 	if (!live || !host) return null;
+	// Let's Encrypt looks where the name points: where its ports open
+	const front = forwardedFrom(live.config, live.node.id);
+	const at = front && db.select().from(node).where(eq(node.id, front)).get();
+	const reached = at || live.node;
 	return {
 		host,
 		status: {
 			expiresAt: live.node.certificates?.find((c) => c.host === host)?.expiresAt ?? null,
-			node: { name: live.node.name, edge: live.node.edge }
+			node: { name: reached.name, edge: reached.edge }
 		}
 	};
 }

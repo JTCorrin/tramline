@@ -122,6 +122,13 @@ export function describeConfigChanges(base: ServiceConfig, target: ServiceConfig
 				}
 				continue;
 			}
+			if (key === 'publicPortsNode') {
+				if ((before ?? null) !== value) {
+					const where = (id: unknown) => (id ? `another machine (${show(id)})` : 'its own machine');
+					lines.push(`public ports open on: ${where(before)} → ${where(value)}`);
+				}
+				continue;
+			}
 			if (key === 'certificate') {
 				// configs from before it don't have it
 				if ((before ?? null) !== value)
@@ -136,7 +143,7 @@ export function describeConfigChanges(base: ServiceConfig, target: ServiceConfig
 
 /** e.g. `5000 to container port 80 for 203.0.113.7`. */
 const portLabel = (p: PublicPort) =>
-	`${p.port} to container port ${p.target} for ${isLimited(p) ? p.allow.join(', ') : 'anyone'}`;
+	`${p.port} to container port ${p.target} for ${isLimited(p) ? p.allow.join(', ') : 'anyone'}${p.proxyProtocol ? ', with client addresses' : ''}`;
 
 export function sourceLabel(config: ServiceConfig | null) {
 	const source = config?.source;

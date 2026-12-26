@@ -16,11 +16,14 @@ const vps = {
 function setup(
 	networking: ServiceConfigPatch['networking'] = {},
 	node: string | null = null,
-	machine: Partial<typeof vps> = {}
+	machine: Partial<typeof vps> = {},
+	others: Partial<typeof vps>[] = []
 ) {
 	vi.stubGlobal(
 		'fetch',
-		vi.fn(async () => Response.json([{ ...vps, ...machine }]))
+		vi.fn(async () =>
+			Response.json([{ ...vps, ...machine }, ...others.map((o) => ({ ...vps, ...o }))])
+		)
 	);
 	const staged: ServiceConfigPatch[] = [];
 	const config = mergeConfig(DEFAULT_SERVICE_CONFIG, { networking, deploy: { node } });
@@ -98,6 +101,55 @@ describe('public ports', () => {
 		await expect
 			.element(page.getByTestId('public-ports-notes'))
 			.toHaveTextContent("opens these ports in the provider's firewall");
+	});
+
+	it('opens them on another machine, with client addresses if the service takes them', async () => {
+		const publicPorts = [{ port: 25, target: 25, allow: ['203.0.113.7'] }];
+		const home = {
+			id: 'node_2',
+			name: 'home',
+			mesh: { endpoint: '192.168.1.5:51820' }
+		};
+		const staged = setup({ publicPorts, publicPortsNode: 'node_1' }, 'node_2', {}, [home]);
+		await expect.element(page.getByLabelText('Machine')).toHaveTextContent('home');
+		await expect.element(page.getByLabelText('Ports open on')).toHaveTextContent('vps');
+		const notes = page.getByTestId('public-ports-notes');
+		await expect.element(notes).toHaveTextContent('connect to 203.0.113.9');
+		await expect
+			.element(notes)
+			.toHaveTextContent("vps's agent can't open ports for services on other machines yet");
+		// the machine in front limits who connects itself, without its firewall
+		await expect.element(notes).not.toHaveTextContent("can't limit who connects");
+
+		await page.getByRole('button', { name: 'Add port' }).click();
+		await page.getByLabelText('Port', { exact: true }).fill('993');
+		await page.getByLabelText('Container port').fill('10993');
+		await page.getByRole('switch', { name: 'Pass on client addresses' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		expect(staged).toEqual([
+			{
+				networking: {
+					publicPorts: [
+						...publicPorts,
+						{ port: 993, target: 10993, allow: ['0.0.0.0/0'], proxyProtocol: true }
+					]
+				}
+			}
+		]);
+	});
+
+	it('goes back to its own machine, without the headers nothing would send there', async () => {
+		const port = { port: 993, target: 10993, allow: ['0.0.0.0/0'] };
+		const staged = setup(
+			{ publicPorts: [{ ...port, proxyProtocol: true }], publicPortsNode: 'node_1' },
+			'node_2',
+			{},
+			[{ id: 'node_2', name: 'home' }]
+		);
+		await expect.element(page.getByTestId('public-port')).toHaveTextContent('with a PROXY header');
+		await page.getByLabelText('Ports open on').click();
+		await page.getByRole('option', { name: 'The same machine' }).click();
+		expect(staged).toEqual([{ networking: { publicPortsNode: null, publicPorts: [port] } }]);
 	});
 
 	it("says why the provider's firewall wasn't changed", async () => {

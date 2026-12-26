@@ -157,7 +157,8 @@ export function copyDeployment(
 		networking: {
 			...source.config.networking,
 			privateNetworks: applied?.networking.privateNetworks ?? [],
-			publicPorts: ports
+			publicPorts: ports,
+			publicPortsNode: applied?.networking.publicPortsNode ?? null
 		},
 		// snapshots from before volumes existed take the service's volume, so a
 		// database never goes back to keeping its data in the container
