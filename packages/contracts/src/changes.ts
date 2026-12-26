@@ -39,7 +39,9 @@ export const CanvasService = z.object({
 	/** `host:port` of its TCP proxy, once deployed with one. */
 	tcpProxy: z.string().nullable(),
 	/** The nodes its latest deployment runs on (or was placed on), by name. */
-	nodes: z.array(z.string())
+	nodes: z.array(z.string()),
+	/** It's a mail server whose mailboxes Tramline manages. */
+	mailServer: z.boolean()
 });
 
 export type CanvasService = z.infer<typeof CanvasService>;

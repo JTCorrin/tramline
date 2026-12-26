@@ -93,6 +93,12 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 		'DELETE /services/s?confirm=My%20Files'
 	],
 	['services.bucket', (c) => c.services.bucket('s', 'e'), 'GET /services/s/bucket?environmentId=e'],
+	['services.mail', (c) => c.services.mail('s', 'e'), 'GET /services/s/mail?environmentId=e'],
+	[
+		'services.changeMail',
+		(c) => c.services.changeMail('s', 'e', { action: 'remove', address: 'ann@example.com' }),
+		'PATCH /services/s/mail?environmentId=e'
+	],
 	['services.config', (c) => c.services.config('s', 'e'), 'GET /services/s/config?environmentId=e'],
 	[
 		'metrics.service',

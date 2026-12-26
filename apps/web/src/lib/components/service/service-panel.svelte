@@ -15,6 +15,7 @@
 	import BucketPanel from './bucket-panel.svelte';
 	import CustomDomains from './custom-domains.svelte';
 	import DataBrowser from './data-browser.svelte';
+	import Mailboxes from './mailboxes.svelte';
 	import ObjectBrowser from './object-browser.svelte';
 	import DeploymentsList from './deployments-list.svelte';
 	import ServiceSettings from './service-settings.svelte';
@@ -182,6 +183,9 @@
 			{#if service.kind === 'database' && service.icon === 'postgres'}
 				<Tabs.Trigger value="data">Data</Tabs.Trigger>
 			{/if}
+			{#if service.mailServer}
+				<Tabs.Trigger value="mailboxes">Mailboxes</Tabs.Trigger>
+			{/if}
 			{#if service.volumeMountPath}
 				<Tabs.Trigger value="backups">Backups</Tabs.Trigger>
 			{/if}
@@ -206,6 +210,16 @@
 					{suggestions}
 				/>
 			</Tabs.Content>
+			{#if service.mailServer}
+				<Tabs.Content value="mailboxes" class="p-4">
+					<Mailboxes
+						serviceId={service.id}
+						environmentId={workspace.environmentId}
+						version={workspace.version}
+						track={(request) => workspace.track(request)}
+					/>
+				</Tabs.Content>
+			{/if}
 			{#if service.kind === 'bucket'}
 				<!-- only for buckets: it asks the API for the bucket, which other services aren't -->
 				<Tabs.Content value="bucket" class="p-4">

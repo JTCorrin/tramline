@@ -1,5 +1,12 @@
 import type { Page } from '@playwright/test';
-import { createProject, expect, signUp, test } from './helpers';
+import {
+	becomeInstallAdmin,
+	createProject,
+	currentEnvironment,
+	expect,
+	signUp,
+	test
+} from './helpers';
 
 const node = (page: Page, name: string) =>
 	page.getByTestId('service-node').filter({ hasText: name });
@@ -123,4 +130,50 @@ test("an organization's own templates: in a section of their own, installed, sav
 	await expect(own).toContainText('The echo service, again');
 	await page.keyboard.press('Escape');
 	await expect(node(page, 'whoami')).toBeVisible();
+});
+
+test('a mail server’s mailboxes and aliases are managed in a tab of its own', async ({ page }) => {
+	await becomeInstallAdmin(page);
+	await page.goto('/');
+	await createProject(page, 'Post');
+	const projectId = new URL(page.url()).pathname.split('/').at(-1)!;
+	const nodes = (await (await page.request.get('/api/v1/nodes')).json()) as {
+		id: string;
+		name: string;
+	}[];
+	const installed = await page.request.post(`/api/v1/projects/${projectId}/templates`, {
+		data: {
+			template: 'mail',
+			node: nodes.find((n) => n.name === 'local')!.id,
+			environment: await currentEnvironment(page),
+			// a retry can't have the same name while the first try's is still there
+			answers: {
+				MAIL_HOSTNAME: `mail-${Date.now()}.localhost`,
+				FIRST_MAILBOX: 'ann@example.com'
+			}
+		}
+	});
+	expect(installed.ok(), await installed.text()).toBe(true);
+	await page.reload();
+	await page.locator('[data-testid="service-node"]', { hasText: 'docker-mailserver' }).click();
+	const panel = page.getByTestId('service-panel');
+	await panel.getByRole('tab', { name: 'Mailboxes' }).click();
+	const boxes = panel.getByTestId('mailbox');
+	await expect(boxes).toHaveCount(1);
+
+	await panel.getByLabel('New address').fill('bob@example.com');
+	await panel.getByRole('button', { name: 'Add mailbox' }).click();
+	await expect(panel.getByLabel('Generated password')).toHaveValue(/^[A-Za-z2-9]{20}$/);
+	await expect(boxes.filter({ hasText: 'bob@example.com' })).toContainText('Added on deploy');
+
+	await panel.getByLabel('Alias', { exact: true }).fill('info@example.com');
+	await panel.getByLabel('Goes to').fill('ann@example.com bob@example.com');
+	await panel.getByRole('button', { name: 'Save alias' }).click();
+	await expect(panel.getByTestId('mail-alias')).toContainText('ann@example.com, bob@example.com');
+	if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/mailboxes.png` });
+
+	await panel.getByLabel('Remove bob@example.com').click();
+	await page.getByRole('button', { name: 'Remove mailbox' }).click();
+	await expect(boxes).toHaveCount(1);
+	await expect(panel.getByTestId('mail-alias')).not.toContainText('bob');
 });

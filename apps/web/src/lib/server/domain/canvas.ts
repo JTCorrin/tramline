@@ -7,6 +7,7 @@ import { requireEnvironment } from './access';
 import type { Ctx } from './context';
 import { latestStatuses } from './deployments';
 import { onCanvas } from './guides';
+import { isMailServer } from './mail';
 import { referencedServices } from './resolve';
 import { sourceLabel } from './staging';
 import { hasStaged, loadEnvironmentState } from './state';
@@ -70,7 +71,8 @@ export function get(ctx: Ctx, environmentId: string): Canvas {
 				svc.tcpPort && svc.applied?.networking.tcpProxy
 					? `${tcpProxyHost(ctx.settings, svc.domain)}:${svc.tcpPort}`
 					: null,
-			nodes: placedOn.get(svc.service.id) ?? []
+			nodes: placedOn.get(svc.service.id) ?? [],
+			mailServer: isMailServer(svc.effective)
 		})),
 		edges,
 		guides: onCanvas(ctx, env, state, statuses)

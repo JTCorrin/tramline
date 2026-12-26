@@ -10,6 +10,7 @@ export * as guides from './guides';
 export * as adapters from './adapters';
 export * as admins from './admins';
 export * as invites from './invites';
+export * as mail from './mail';
 export * as metrics from './metrics';
 export * as moves from './moves';
 export * as nodes from './nodes';
