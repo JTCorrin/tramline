@@ -4,9 +4,7 @@
 # The server bundle is JavaScript, the same for every platform, so it's built on the
 # builder's own: under QEMU, building it for arm64 is slow and often crashes.
 FROM --platform=$BUILDPLATFORM node:24-alpine AS build
-# better-sqlite3 compiles a native addon when a prebuilt musl binary is unavailable
-RUN apk add --no-cache python3 make g++ \
-	&& corepack enable
+RUN corepack enable
 WORKDIR /src
 
 # Copy workspace manifests first so dependency installation caches across source edits.
@@ -39,10 +37,11 @@ COPY docs docs
 COPY SECURITY.md ./
 RUN TRAMLINE_SECRET_KEY=build-time-placeholder-not-used-at-runtime pnpm --filter @tramline/web build
 
-# Prod-only node_modules, for the platform the image runs on: better-sqlite3 is native.
-FROM node:24-alpine AS dependencies
-RUN apk add --no-cache python3 make g++ \
-	&& corepack enable
+# Prod-only node_modules, also made on the builder's own platform: Node under QEMU can crash
+# and leave the build hanging. The one native module the server loads, better-sqlite3, carries
+# prebuilt binaries for every platform, which the last stage checks.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS dependencies
+RUN corepack enable
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
 COPY packages packages
@@ -57,6 +56,8 @@ WORKDIR /app
 
 COPY --from=dependencies --chown=node:node /prod/node_modules ./node_modules
 COPY --from=dependencies --chown=node:node /prod/package.json ./package.json
+ARG TARGETARCH
+RUN test -f "node_modules/better-sqlite3/prebuilds/linuxmusl-$(echo "$TARGETARCH" | sed s/amd64/x64/).node"
 COPY --from=build --chown=node:node /src/apps/web/server.js ./server.js
 COPY --from=build --chown=node:node /src/apps/web/client-ip.js ./client-ip.js
 COPY --from=build --chown=node:node /src/apps/web/build ./build

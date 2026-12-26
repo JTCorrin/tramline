@@ -4,6 +4,9 @@ packages:
   - packages/adapters/*
 
 onlyBuiltDependencies:
-  - better-sqlite3
   - esbuild
   - sharp
+# It carries prebuilt binaries for every platform. pnpm would run node-gyp for it anyway, which
+# compiles nothing but needs Python.
+ignoredBuiltDependencies:
+  - better-sqlite3

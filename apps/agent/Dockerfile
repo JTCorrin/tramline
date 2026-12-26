@@ -1,6 +1,8 @@
 # The Tramline agent, for machines enrolled as nodes. Build from the repository root:
 #   docker build -f apps/agent/Dockerfile -t tramline-agent .
-FROM node:24-alpine AS build
+# The bundle is JavaScript, the same for every platform, so it's built on the builder's own:
+# Node under QEMU can crash and leave the build hanging.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS build
 RUN corepack enable
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
