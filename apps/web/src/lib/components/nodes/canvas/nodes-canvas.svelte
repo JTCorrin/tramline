@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '@xyflow/svelte/dist/style.css';
+	import '@xyflow/svelte/style.css';
 	import GuideNode, {
 		type GuideHandlers,
 		type GuideNodeType
@@ -190,7 +190,7 @@
 	}
 
 	export function fit() {
-		void flow.fitView({ maxZoom: 1, padding: 0.25, duration: 220 });
+		void flow.fitView({ maxZoom: 1, padding: '10%', duration: 220 });
 	}
 </script>
 
@@ -200,9 +200,9 @@
 			bind:nodes={flowNodes}
 			bind:edges={flowEdges}
 			{nodeTypes}
-			colorMode={mode.current ?? 'dark'}
+			forceColorMode={mode.current ?? 'dark'}
 			fitView
-			fitViewOptions={{ maxZoom: 1, padding: 0.25 }}
+			fitViewOptions={{ maxZoom: 1, padding: '10%' }}
 			minZoom={0.2}
 			deleteKey={null}
 			nodesConnectable={false}

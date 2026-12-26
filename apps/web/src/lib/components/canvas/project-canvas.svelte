@@ -1,5 +1,5 @@
 <script lang="ts">
-	import '@xyflow/svelte/dist/style.css';
+	import '@xyflow/svelte/style.css';
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
 	import type { Workspace } from '#lib/resources/workspace.svelte.js';
 	import BoxIcon from '@lucide/svelte/icons/box';
@@ -117,9 +117,9 @@
 			bind:nodes
 			bind:edges
 			{nodeTypes}
-			colorMode={mode.current ?? 'dark'}
+			forceColorMode={mode.current ?? 'dark'}
 			fitView
-			fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
+			fitViewOptions={{ maxZoom: 1, padding: '11.5%' }}
 			minZoom={0.2}
 			deleteKey={null}
 			nodesConnectable={false}
