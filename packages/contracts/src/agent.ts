@@ -1032,6 +1032,18 @@ export const NodeSummary = z.object({
 	 * when the person does, on their router or firewall.
 	 */
 	edgePorts: z.enum(['managed', 'manual']),
+	/**
+	 * Services' public ports in front of the machine. `managed` when its
+	 * adapter opens them in the provider's firewall, a few seconds after a
+	 * deploy: `open` are those it let through, and `error` says why the last
+	 * change failed (it's tried again). `manual` when the person opens them,
+	 * on their router or firewall.
+	 */
+	publicPorts: z.object({
+		by: z.enum(['managed', 'manual']),
+		open: z.array(z.number()),
+		error: z.string().nullable()
+	}),
 	/** Its disk, as its agent last measured it (MB); null before it has. */
 	disk: z.object({ usedMb: z.number(), totalMb: z.number() }).nullable(),
 	/**

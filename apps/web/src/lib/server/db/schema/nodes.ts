@@ -115,8 +115,21 @@ export const node = sqliteTable('node', {
 	 * would take the node's place in the mesh.
 	 */
 	unconfirmed: text('unconfirmed', { mode: 'json' }).$type<UnconfirmedHello>(),
+	/**
+	 * The services' public ports its provider's firewall was last asked to let
+	 * through, on a machine an adapter created. Null until there's one.
+	 */
+	machinePorts: text('machine_ports', { mode: 'json' }).$type<MachinePorts>(),
 	...timestamps
 });
+
+export interface MachinePorts {
+	ports: { port: number; allow: string[] }[];
+	/** Why the provider didn't do it, and when to ask again (epoch ms). */
+	error: string | null;
+	failures: number;
+	retryAt: number;
+}
 
 export interface NodeCapacity {
 	cpus: number;

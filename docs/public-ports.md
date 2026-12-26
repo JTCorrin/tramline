@@ -12,7 +12,12 @@ Only an install admin can, because it opens a port on one of your machines to th
 4. Choose the **machine**. The service runs there, and its ports open on that machine's address.
 5. Click **Deploy**.
 
-If the machine's provider has a firewall of its own, or it's behind a router, let the ports through there too. Tramline opens them on the machine, not in front of it.
+## The firewall in front of the machine
+
+- **Tramline created the machine:** it opens the ports in the provider's firewall too, a few seconds after you deploy, and closes them once no service uses them. If the provider refuses, the service's public ports setting says why, and Tramline keeps trying. Lambda and Proxmox are the exceptions: open the ports yourself.
+- **You added the machine yourself**, or it's behind a router: let the ports through there. Tramline only opens them on the machine.
+
+Many providers also block **outgoing** connections to port 25 on new accounts, which stops a mail server from sending. Ask their support to lift it.
 
 ## How it works
 
