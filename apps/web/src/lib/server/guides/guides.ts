@@ -1,5 +1,7 @@
+import { isIPv4 } from 'node:net';
 import type { GuideSummary } from '@tramline/contracts';
 import type { DocsSlug } from '../../docs/nav';
+import { isPrivateAddress } from '../plain-http';
 import type { ServiceState } from '../domain/state';
 import type { Facts } from './facts';
 import type { StepDefinition, Text } from './steps';
@@ -21,9 +23,11 @@ export interface GuideDefinition extends Pick<
 const isMail = (svc: ServiceState) =>
 	(svc.effective.networking.publicPorts ?? []).some((p) => p.port === 25);
 
-/** The address people reach a guide's machine at, as far as Tramline knows. */
-const addressOf = (facts: Facts) => {
-	const address = /^(\d+(?:\.\d+){3}):\d+$/.exec(facts.machine?.meshEndpoint ?? '')?.[1];
+/** The address the internet reaches a guide's machine at, as far as Tramline knows. */
+const addressOf = ({ machine }: Facts) => {
+	// its provider's word for it, or else where other nodes reach it, which can be on a LAN
+	const known = [machine?.publicAddress, machine?.meshEndpoint?.replace(/:\d+$/, '')];
+	const address = known.find((ip) => ip && isIPv4(ip) && !isPrivateAddress(ip));
 	return address ? `\`${address}\`` : 'the machine’s public IPv4 address';
 };
 const mailName = (facts: Facts) => facts.domains[0]?.hostname ?? 'mail.example.com';

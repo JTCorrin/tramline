@@ -124,7 +124,7 @@ describe('Agent', () => {
 		await agent.tick();
 		vi.restoreAllMocks();
 		expect(calls.reports.at(-1)!.certificates![0]!.expiresAt).not.toBeNull();
-		expect(runtime.archives.has('tl-dep_1-0:/')).toBe(true);
+		await vi.waitFor(() => expect(runtime.archives.has('tl-dep_1-0:/')).toBe(true));
 	});
 
 	it('reports Docker outages and says hello again when Docker comes back', async () => {

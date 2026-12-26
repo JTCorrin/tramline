@@ -31,6 +31,11 @@ export interface ContainerRuntime {
 	removeVolume(name: string): Promise<boolean>;
 	connect(container: string, network: string): Promise<void>;
 	/** A container's IPv4 address on each network it is attached to. */
+	/**
+	 * The user ID a container runs as, or null when Docker can't say. It's read
+	 * from outside: nothing in the container's image runs, so it can't get in the way.
+	 */
+	user(container: string): Promise<number | null>;
 	addresses(container: string): Promise<Record<string, string>>;
 	/** A network's IPv4 subnet, e.g. `172.18.0.0/16`; null when it doesn't exist. */
 	networkSubnet(name: string): Promise<string | null>;

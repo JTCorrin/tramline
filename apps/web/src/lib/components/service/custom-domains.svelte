@@ -56,7 +56,9 @@
 	});
 
 	// a certificate arrives without the canvas hearing of it
-	const awaiting = $derived(domains.some((d) => d.certificate && !d.certificate.expiresAt));
+	const awaiting = $derived(
+		domains.some((d) => d.status === 'verified' && d.certificate && !d.certificate.expiresAt)
+	);
 	$effect(() => {
 		if (!awaiting) return;
 		return startPolling(async () => {

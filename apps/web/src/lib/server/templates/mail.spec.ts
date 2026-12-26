@@ -8,13 +8,14 @@ import { customDomain } from '../db/schema';
 import * as environments from '../domain/environments';
 import * as projects from '../domain/projects';
 import * as services from '../domain/services';
+import * as variables from '../domain/variables';
 import { ensureLocalNode } from '../nodes/registry';
 import { grantInstallAdmin, seedCtx } from '../testing';
 import * as templates from './index';
 import { mail, MAIL_DNS, MAIL_START } from './mail';
 
 const template = Template.parse(mail);
-const answers = { MAIL_HOSTNAME: 'Mail.Example.com', FIRST_MAILBOX: 'ann@example.com' };
+const answers = { MAIL_HOSTNAME: 'Mail.Example.com.', FIRST_MAILBOX: 'ann@example.com' };
 
 function setup() {
 	const ctx = seedCtx();
@@ -81,6 +82,9 @@ describe('the mail server template', () => {
 			networking: { certificate: 'mail.example.com', port: null }
 		});
 		expect(networking(staging.id).networking.publicPorts).toHaveLength(4);
+		// the server calls itself what its certificate does, however the name was typed
+		const named = variables.list(ctx, { environmentId: staging.id, serviceId: id });
+		expect(named.find((v) => v.key === 'OVERRIDE_HOSTNAME')!.value).toBe('mail.example.com');
 		expect(networking(env.id).networking).toMatchObject({ publicPorts: [], certificate: null });
 		expect(ctx.db.select().from(customDomain).all()).toMatchObject([
 			{ hostname: 'mail.example.com', environmentId: staging.id, status: 'pending' }

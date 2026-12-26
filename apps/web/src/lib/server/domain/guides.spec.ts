@@ -368,6 +368,12 @@ describe('the mail server guide', () => {
 		// the machine Tramline runs on is an edge node already
 		expect(done()).toEqual(['add', 'edge']);
 		expect(step('point').body).toContain('`mail.example.com` with `203.0.113.9`');
+		// an address on a LAN is no use in public DNS
+		ctx.db.update(node).set({ meshEndpoint: '192.168.1.10:51820' }).run();
+		expect(step('point').body).toContain('with the machine’s public IPv4 address');
+		expect(step('reverse').body).not.toContain('192.168');
+		ctx.db.update(node).set({ publicAddress: '203.0.113.7' }).run();
+		expect(step('point').body).toContain('with `203.0.113.7`');
 
 		ctx.db.update(customDomain).set({ status: 'verified' }).run();
 		expect(done()).toContain('prove');

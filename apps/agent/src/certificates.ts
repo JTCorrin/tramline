@@ -1,6 +1,6 @@
 import { CERTIFICATE_DIR, type DesiredState } from '@tramline/contracts';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { pack } from 'tar-stream';
 import { errorMessage, writeFileAtomic } from './fs';
@@ -56,6 +56,10 @@ export class Certificates {
 	#checkedAt = new Map<string, number>();
 	/** What each container was last given, by its name and when it started. */
 	#given = new Map<string, string>();
+	/** Hand-outs under way, by the same: one that's stuck ends with a restart. */
+	#giving = new Map<string, Promise<void>>();
+	/** The domains last asked for; null until the first look, which clears up after a restart. */
+	#wanted: string | null = null;
 
 	constructor(
 		private runtime: ContainerRuntime,
@@ -74,7 +78,7 @@ export class Certificates {
 	async sync(desired: DesiredState, containers: ManagedContainer[]) {
 		const wanted = desired.certificates ?? [];
 		const hosts = new Set(wanted.map((c) => c.host));
-		for (const host of this.#issued.keys()) if (!hosts.has(host)) this.#forget(host);
+		this.#forgetAllBut(hosts);
 		const running = new Map(
 			containers.filter((c) => c.status === 'running').map((c) => [c.name, c])
 		);
@@ -86,18 +90,29 @@ export class Certificates {
 				if (!container) continue;
 				const id = `${name} ${container.startedAt}`;
 				current.add(id);
-				if (!issued || this.#given.get(id) === issued.fingerprint) continue;
-				try {
-					await this.#give(name, issued);
-					this.#given.set(id, issued.fingerprint);
-					this.options.log?.(`gave ${name} the certificate for ${host}`);
-				} catch (error) {
-					// one container that can't take it doesn't hold up the others
-					this.options.log?.(`giving ${name} its certificate failed: ${errorMessage(error)}`);
+				if (!issued || this.#given.get(id) === issued.fingerprint || this.#giving.has(id)) {
+					continue;
 				}
+				// not waited for: a container that's stuck must not hold up the others, or the node
+				const giving = this.#give(name, issued)
+					.then(
+						() => {
+							this.#given.set(id, issued.fingerprint);
+							this.options.log?.(`gave ${name} the certificate for ${host}`);
+						},
+						(error) =>
+							this.options.log?.(`giving ${name} its certificate failed: ${errorMessage(error)}`)
+					)
+					.finally(() => this.#giving.delete(id));
+				this.#giving.set(id, giving);
 			}
 		}
 		for (const id of this.#given.keys()) if (!current.has(id)) this.#given.delete(id);
+	}
+
+	/** Waits for hand-outs under way (tests). */
+	async settled() {
+		await Promise.all(this.#giving.values());
 	}
 
 	report(desired: DesiredState) {
@@ -107,9 +122,24 @@ export class Certificates {
 		}));
 	}
 
-	#forget(host: string) {
-		this.#issued.delete(host);
-		this.#checkedAt.delete(host);
+	/** Drops what's kept for domains no longer asked for, private keys on disk included. */
+	#forgetAllBut(hosts: Set<string>) {
+		const wanted = [...hosts].sort().join(' ');
+		if (wanted === this.#wanted) return;
+		for (const kept of [this.#issued, this.#checkedAt]) {
+			for (const host of kept.keys()) if (!hosts.has(host)) kept.delete(host);
+		}
+		const dir = path.join(this.options.stateDir, 'certificates');
+		let files: string[] = [];
+		try {
+			files = readdirSync(dir);
+		} catch {
+			// none were ever kept
+		}
+		for (const file of files) {
+			if (!hosts.has(file.replace(/\.pem$/, ''))) rmSync(path.join(dir, file), { force: true });
+		}
+		this.#wanted = wanted;
 	}
 
 	/** The newest certificate there is: the ingress's, or the copy kept from before. */
@@ -162,10 +192,10 @@ export class Certificates {
 
 	/** Writes both files at once, the key for only the user the container runs as. */
 	async #give(container: string, issued: Issued) {
-		const who = await this.runtime.exec(container, ['id', '-u']);
-		const uid = who.exitCode === 0 ? Number(who.output.trim()) : NaN;
-		// an image without `id` doesn't say, and the key is no use to a user who can't read it
-		const known = Number.isInteger(uid);
+		const uid = await this.runtime.user(container);
+		// when that isn't known, any user in the container may read the key: it's no use to one
+		// who can't. Higher IDs may be the host's own numbering, which means nothing in there
+		const known = uid !== null && uid < 65_536;
 		const archive = pack();
 		const parts = CERTIFICATE_DIR.split('/').filter(Boolean);
 		for (let i = 2; i <= parts.length; i++) {

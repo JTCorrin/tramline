@@ -1,10 +1,10 @@
 import { DesiredState } from '@tramline/contracts';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { extract } from 'tar-stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { caddyConfig } from './caddy';
 import { Certificates, MISSING_CHECK_MS, RENEWED_CHECK_MS, parseIssued } from './certificates';
 import { FakeRuntime } from './testing';
@@ -63,13 +63,23 @@ async function setup() {
 	await start(INGRESS, 'mail-0');
 	let now = Date.now();
 	const log: string[] = [];
-	const make = () =>
-		new Certificates(runtime, {
+	const make = () => {
+		const certificates = new Certificates(runtime, {
 			stateDir,
 			ingress: () => INGRESS,
 			now: () => now,
 			log: (line) => log.push(line)
 		});
+		return {
+			report: certificates.report.bind(certificates),
+			/** One pass that doesn't wait for its hand-outs, as the agent's don't. */
+			pass: certificates.sync.bind(certificates),
+			async sync(...args: Parameters<Certificates['sync']>) {
+				await certificates.sync(...args);
+				await certificates.settled();
+			}
+		};
+	};
 	const given = async (name: string) => {
 		const archive = runtime.archives.get(`${name}:/`);
 		return archive ? await unpack(archive) : null;
@@ -97,7 +107,7 @@ describe('certificates for services', () => {
 
 		const issued = selfSignedCertificate([HOST]);
 		t.runtime.execOutput.set(HOST, printed(issued));
-		t.runtime.execOutput.set('-u', '33\n');
+		t.runtime.users.set('mail-0', 33);
 		// not asked again at once
 		await certificates.sync(desired, await t.runtime.list());
 		expect(t.asked()).toBe(1);
@@ -179,6 +189,47 @@ describe('certificates for services', () => {
 		expect(t.asked()).toBe(1);
 	});
 
+	it('deletes what it kept once nobody wants it, also what an earlier run left', async () => {
+		const t = await setup();
+		const kept = () => readdirSync(path.join(t.stateDir, 'certificates'));
+		t.runtime.execOutput.set(HOST, printed(selfSignedCertificate([HOST])));
+		const wanted = state([{ host: HOST, containers: ['mail-0'] }]);
+		const certificates = t.make();
+		await certificates.sync(wanted, await t.runtime.list());
+		expect(kept()).toEqual([`${HOST}.pem`]);
+		await certificates.sync(state(), await t.runtime.list());
+		expect(kept()).toEqual([]);
+
+		await t.make().sync(wanted, await t.runtime.list());
+		expect(kept()).toHaveLength(1);
+		await t.make().sync(state(), await t.runtime.list());
+		expect(kept()).toEqual([]);
+	});
+
+	it('is never held up by a container that does not answer, nor asks it twice', async () => {
+		const t = await setup();
+		await t.start('mail-1');
+		t.runtime.execOutput.set(HOST, printed(selfSignedCertificate([HOST])));
+		let asked = 0;
+		t.runtime.user = async (container) => {
+			if (container !== 'mail-0') return 0;
+			asked++;
+			return new Promise<never>(() => {});
+		};
+		const certificates = t.make();
+		const desired = state([{ host: HOST, containers: ['mail-0', 'mail-1'] }]);
+		await certificates.pass(desired, await t.runtime.list());
+		await vi.waitFor(async () => expect(await t.given('mail-1')).not.toBeNull());
+		await certificates.pass(desired, await t.runtime.list());
+		expect(asked).toBe(1);
+		// a restart is a new start for it
+		const restarted = (await t.runtime.list()).map((c) => ({ ...c, startedAt: 'later' }));
+		await certificates.pass(desired, restarted);
+		expect(asked).toBe(2);
+		// nothing of the container's own image ever runs
+		expect(t.runtime.calls.filter((c) => c.startsWith('exec mail'))).toEqual([]);
+	});
+
 	it('carries on when a container refuses the files, and tries it again', async () => {
 		const t = await setup();
 		await t.start('mail-1');
@@ -198,10 +249,9 @@ describe('certificates for services', () => {
 		expect(await t.given('mail-0')).not.toBeNull();
 	});
 
-	it('lets any user in the container read the key when the image cannot say who runs it', async () => {
+	it('lets any user in the container read the key when Docker cannot say who runs it', async () => {
 		const t = await setup();
 		t.runtime.execOutput.set(HOST, printed(selfSignedCertificate([HOST])));
-		t.runtime.execExit = 127;
 		await t.make().sync(state([{ host: HOST, containers: ['mail-0'] }]), await t.runtime.list());
 		expect((await t.given('mail-0'))!.get('etc/tramline/certificate/tls.key')!.mode).toBe(0o644);
 	});

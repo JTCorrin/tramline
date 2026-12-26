@@ -5,7 +5,7 @@ import type { PlatformSettings } from './settings';
 /** Names that only resolve on a private network (`.test` is reserved for testing: RFC 6761). */
 const LOCAL_SUFFIXES = ['.localhost', '.local', '.lan', '.internal', '.home.arpa', '.test'];
 
-function isPrivateAddress(ip: string) {
+export function isPrivateAddress(ip: string) {
 	// an IPv4 address mapped into IPv6, which URLs write as `::ffff:c0a8:102`
 	const mapped = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
 	if (mapped) {
