@@ -28,6 +28,7 @@ export const AGENT_PROTOCOL_VERSION = 1;
  * `spot-notice`: it watches for a spot machine's notice (`DesiredState.spotNotice`).
  * `buckets`: it sets up a self-hosted bucket's Garage and loads its keys (`DesiredContainer.bucket`).
  * `registry`: it reaches the install's image registry, pushes what it builds there and can host it (`DesiredState.registry`).
+ * `certificates`: it gives containers their domain's certificate (`DesiredState.certificates`).
  * `bucket-relay`: it carries the object browser's S3 requests to a Garage it runs (`DesiredState.bucketRequests`).
  */
 export const AGENT_FEATURES = [
@@ -44,7 +45,8 @@ export const AGENT_FEATURES = [
 	'bucket-relay',
 	'public-ports',
 	// stops a container that's on its way out before starting another on its volume
-	'volume-handover'
+	'volume-handover',
+	'certificates'
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -728,6 +730,14 @@ export const DesiredState = z.object({
 	 * notice that it's taking the machine back, so its work can move first.
 	 */
 	spotNotice: SpotNoticeProtocol.nullable().optional(),
+	/**
+	 * Verified domains whose certificate the ingress gets, routed or not, and the
+	 * containers that are given it as files. Only a domain's own service is ever
+	 * listed with it, since the key comes along. Only sent when there are some.
+	 */
+	certificates: z
+		.array(z.object({ host: z.string().max(253), containers: z.array(z.string()) }))
+		.optional(),
 	ingress: z.object({
 		httpPort: z.number().int(),
 		/** Serve HTTPS with automatic certificates (real domains only). */
@@ -867,7 +877,12 @@ export const AgentReport = z.object({
 	/** The provider's notice that it's taking this spot machine back, once one came. */
 	spotNotice: SpotNotice.nullable().optional(),
 	/** Self-hosted buckets' Garage containers on this node. Absent from older agents. */
-	buckets: z.array(BucketReport).max(500).optional()
+	buckets: z.array(BucketReport).max(500).optional(),
+	/** The certificates this node was asked for: when each runs out, or null while there's none. */
+	certificates: z
+		.array(z.object({ host: z.string().max(253), expiresAt: z.iso.datetime().nullable() }))
+		.max(500)
+		.optional()
 });
 
 export type AgentReport = z.infer<typeof AgentReport>;

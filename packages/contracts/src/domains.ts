@@ -40,7 +40,15 @@ export const CustomDomain = z.object({
 	/** Why the last check didn't verify it. */
 	error: z.string().nullable(),
 	checkedAt: z.iso.datetime().nullable(),
-	verifiedAt: z.iso.datetime().nullable()
+	verifiedAt: z.iso.datetime().nullable(),
+	/** Set when its service is given its certificate: when that runs out, or null while it's awaited. */
+	certificate: z
+		.object({
+			expiresAt: z.iso.datetime().nullable(),
+			/** Where the service runs. The authority has to reach it there on port 80 or 443. */
+			node: z.object({ name: z.string(), edge: z.boolean() })
+		})
+		.nullable()
 });
 
 export type CustomDomain = z.infer<typeof CustomDomain>;

@@ -10,6 +10,7 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Backups } from './backups';
 import { BucketKeeper } from './buckets';
+import { Certificates } from './certificates';
 import { Transfers } from './transfers';
 import { BucketRelay } from './bucket-relay';
 import { runQuery } from './query';
@@ -110,6 +111,8 @@ export class Agent {
 	readonly builds = new Map<string, BuildReport>();
 	readonly backups: Backups;
 	readonly buckets: BucketKeeper;
+	/** Certificates services were given for their own domains. */
+	readonly certificates: Certificates;
 	/** Volumes being copied to or from other nodes. */
 	readonly transfers: Transfers;
 	/** null when the agent can't run the relay. */
@@ -157,6 +160,11 @@ export class Agent {
 		this.access = sendAccess ? new AccessShipper(options.runtime, sendAccess) : null;
 		this.spot = new SpotNotices(options.runtime);
 		this.buckets = new BucketKeeper(options.runtime, { log: this.#log });
+		this.certificates = new Certificates(options.runtime, {
+			stateDir: options.stateDir,
+			ingress: () => this.converger.ingressName,
+			log: this.#log
+		});
 		this.transfers = new Transfers(options.runtime, {
 			nodeId: () => {
 				if (!this.converger.nodeId) throw new Error('nodeId is not known yet');
@@ -570,6 +578,9 @@ export class Agent {
 			await this.buckets
 				.sync(desired, containers)
 				.catch((error) => this.#log(`loading bucket keys failed: ${errorMessage(error)}`));
+			await this.certificates
+				.sync(desired, containers)
+				.catch((error) => this.#log(`handing out certificates failed: ${errorMessage(error)}`));
 			// and again: the checks above wait too
 			const latest = this.desired ?? desired;
 			this.images.observe(containers);
@@ -595,6 +606,7 @@ export class Agent {
 			drills: [...this.jobs.drill.values()],
 			...(this.transfers.reports.length ? { transfers: this.transfers.reports } : {}),
 			buckets: this.buckets.report,
+			...(desired?.certificates?.length ? { certificates: this.certificates.report(desired) } : {}),
 			agentUpdate: this.options.selfUpdate?.report ?? null,
 			controlPlaneUpdate: this.options.controlPlaneUpdate?.report ?? null,
 			volumes,

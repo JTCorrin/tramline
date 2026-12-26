@@ -15,9 +15,10 @@ The gallery today:
 | **Convex**      | Self-hosted reactive backend, HTTP actions and dashboard                                                                |
 | **n8n**         | Workflow automation, with its own Postgres                                                                              |
 | **Forgejo**     | Git hosting with its own Postgres and a CI runner that needs no Docker                                                  |
+| **Mail server** | Email for your own domain, with webmail. See [Run a mail server](mail.md)                                               |
 | **Uptime Kuma** | Uptime monitoring with a status page                                                                                    |
 
-Every image is pinned by digest and scanned like any other. Generated secrets (passwords, keys, signed JWTs) are new in each environment and sealed, so they're never shown, only used. A template can't ask for anything a service you build by hand couldn't: no host mounts and no privileges. Templates can also write config files into a container (Supabase's gateway config and its database setup, say), with `${{ KEY }}` in them filled in from the service's variables when it deploys.
+Every image is pinned by digest and scanned like any other. Generated secrets (passwords, keys, signed JWTs) are new in each environment and sealed, so they're never shown, only used. A template can't ask for anything a service you build by hand couldn't: no host mounts and no privileges. One of Tramline's own that opens [ports to the internet](public-ports.md), like the mail server, says which, asks for the machine, and only an install admin can add it. Templates can also write config files into a container (Supabase's gateway config and its database setup, say), with `${{ KEY }}` in them filled in from the service's variables when it deploys.
 
 ## Your own templates
 

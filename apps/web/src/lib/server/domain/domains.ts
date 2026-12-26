@@ -1,10 +1,10 @@
 import { AddCustomDomain, type CustomDomain } from '@tramline/contracts';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
 import { AppError, notFound } from '../api/errors';
 import type { DbOrTx } from '../db/client';
-import { customDomain, project, service, serviceInstance } from '../db/schema';
+import { customDomain, deployment, node, project, service, serviceInstance } from '../db/schema';
 import { publish } from '../events';
 import { newId } from '../ids';
 import { notifyNodes } from '../nodes/bus';
@@ -27,7 +27,11 @@ const verificationValue = (token: string) => `tramline-verify=${token}`;
 export const isLocal = (hostname: string) =>
 	hostname === 'localhost' || hostname.endsWith('.localhost');
 
-function dto(row: Row, target: string | null): CustomDomain {
+function dto(
+	row: Row,
+	target: string | null,
+	certificate: CustomDomain['certificate'] = null
+): CustomDomain {
 	return {
 		id: row.id,
 		serviceId: row.serviceId,
@@ -39,7 +43,8 @@ function dto(row: Row, target: string | null): CustomDomain {
 		target,
 		error: row.error,
 		checkedAt: row.checkedAt?.toISOString() ?? null,
-		verifiedAt: row.verifiedAt?.toISOString() ?? null
+		verifiedAt: row.verifiedAt?.toISOString() ?? null,
+		certificate
 	};
 }
 
@@ -61,6 +66,7 @@ function generatedDomain(db: DbOrTx, serviceId: string, environmentId: string) {
 export function list(ctx: Ctx, serviceId: string, environmentId: string): CustomDomain[] {
 	requireInstance(ctx, serviceId, environmentId);
 	const target = generatedDomain(ctx.db, serviceId, environmentId);
+	const certificate = certificateOf(ctx.db, serviceId, environmentId);
 	return ctx.db
 		.select()
 		.from(customDomain)
@@ -74,23 +80,11 @@ export function list(ctx: Ctx, serviceId: string, environmentId: string): Custom
 		)
 		.orderBy(customDomain.hostname)
 		.all()
-		.map((row) => dto(row, target));
+		.map((row) => dto(row, target, certificate?.host === row.hostname ? certificate.status : null));
 }
 
-/**
- * Adds a domain. A direct one is pending until its TXT record is found. One
- * through the tunnel is live at once: Tramline creates its DNS record in the
- * tunnel's domain, which proves the install controls the name.
- */
-export async function add(
-	ctx: Ctx,
-	input: AddCustomDomain,
-	resolveTxt: ResolveTxt = dnsResolveTxt,
-	/** Cloudflare's API, for domains through the tunnel; replaced in tests. */
-	fetcher?: typeof fetch
-): Promise<CustomDomain> {
-	const { serviceId, environmentId, hostname, route } = AddCustomDomain.parse(input);
-	const { service: svc } = requireInstance(ctx, serviceId, environmentId);
+/** Refuses a hostname no service here may have, or that one already has. */
+function requireFreeHostname(ctx: Ctx, hostname: string) {
 	const base = ctx.settings.baseDomain;
 	// generated names belong to Tramline; letting a service claim one would let it take over another's
 	// (a local `localhost` install only refuses the generated names that exist)
@@ -116,6 +110,52 @@ export async function add(
 		.where(eq(customDomain.hostname, hostname))
 		.get();
 	if (taken) throw new AppError('conflict', `${hostname} is already in use`);
+}
+
+/**
+ * Adds a domain without looking up its DNS yet, for something that's making a
+ * service in the same transaction: it's pending until the next check.
+ */
+export function addUnchecked(
+	ctx: Ctx,
+	db: DbOrTx,
+	{
+		serviceId,
+		environmentId,
+		hostname
+	}: { serviceId: string; environmentId: string; hostname: string }
+) {
+	requireFreeHostname(ctx, hostname);
+	const local = isLocal(ctx.settings.baseDomain) && isLocal(hostname);
+	db.insert(customDomain)
+		.values({
+			id: newId('domain'),
+			serviceId,
+			environmentId,
+			hostname,
+			token: randomBytes(16).toString('hex'),
+			status: local ? 'verified' : 'pending',
+			verifiedAt: local ? new Date() : null
+		})
+		.run();
+}
+
+/**
+ * Adds a domain. A direct one is pending until its TXT record is found. One
+ * through the tunnel is live at once: Tramline creates its DNS record in the
+ * tunnel's domain, which proves the install controls the name.
+ */
+export async function add(
+	ctx: Ctx,
+	input: AddCustomDomain,
+	resolveTxt: ResolveTxt = dnsResolveTxt,
+	/** Cloudflare's API, for domains through the tunnel; replaced in tests. */
+	fetcher?: typeof fetch
+): Promise<CustomDomain> {
+	const { serviceId, environmentId, hostname, route } = AddCustomDomain.parse(input);
+	const { service: svc } = requireInstance(ctx, serviceId, environmentId);
+	requireFreeHostname(ctx, hostname);
+	const local = isLocal(ctx.settings.baseDomain);
 
 	if (route === 'tunnel') {
 		await addTunnelRecord(ctx, hostname, fetcher);
@@ -282,4 +322,49 @@ export function verifiedHostnames(db: DbOrTx) {
 		db.select().from(customDomain).where(eq(customDomain.status, 'verified')).all(),
 		(row) => `${row.serviceId}:${row.environmentId}`
 	);
+}
+
+/**
+ * The domain whose certificate a service has been given, or is waiting for:
+ * its deployed config names it, and it's one of the service's own.
+ */
+export function certificateOf(db: DbOrTx, serviceId: string, environmentId: string) {
+	const live = db
+		.select({ config: deployment.config, node })
+		.from(deployment)
+		.innerJoin(node, eq(node.id, deployment.nodeId))
+		.where(
+			and(
+				eq(deployment.serviceId, serviceId),
+				eq(deployment.environmentId, environmentId),
+				inArray(deployment.status, ['deploying', 'active', 'crashed'])
+			)
+		)
+		.orderBy(desc(deployment.createdAt), desc(deployment.id))
+		.get();
+	const host = live?.config.networking.certificate;
+	if (!live || !host) return null;
+	return {
+		host,
+		status: {
+			expiresAt: live.node.certificates?.find((c) => c.host === host)?.expiresAt ?? null,
+			node: { name: live.node.name, edge: live.node.edge }
+		}
+	};
+}
+
+/**
+ * The certificate a service asked for, if it may have it: only for a domain
+ * proven to be this very service's, since the private key comes along. One
+ * through the tunnel gets its certificate from Cloudflare, never here.
+ */
+export function certificateHost(
+	config: { networking: { certificate?: string | null } },
+	domains: Row[] | undefined
+): string | null {
+	const host = config.networking.certificate;
+	const own = domains?.find(
+		(d) => d.hostname === host && d.route === 'direct' && d.status === 'verified' && !d.private
+	);
+	return own ? own.hostname : null;
 }

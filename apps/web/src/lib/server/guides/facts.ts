@@ -6,9 +6,11 @@ import {
 	customDomain,
 	drill,
 	githubInstallation,
+	node,
 	volume
 } from '../db/schema';
 import type { Ctx } from '../domain/context';
+import { certificateOf } from '../domain/domains';
 import { referencedServices } from '../domain/resolve';
 import type { EnvironmentState, ServiceState } from '../domain/state';
 
@@ -48,6 +50,19 @@ export class Facts {
 			.from(githubInstallation)
 			.where(eq(githubInstallation.organizationId, this.ctx.organizationId))
 			.get();
+	}
+
+	/** The machine the guide's service was put on, by someone's choice. */
+	get machine() {
+		const id = this.target?.effective.deploy.node;
+		return id ? (this.ctx.db.select().from(node).where(eq(node.id, id)).get() ?? null) : null;
+	}
+
+	/** The certificate its service was given, or is waiting for. */
+	get certificate() {
+		return this.target
+			? certificateOf(this.ctx.db, this.target.service.id, this.state.environment.id)
+			: null;
 	}
 
 	/** The guide's service's own domains, not the address Tramline makes to open a private one. */

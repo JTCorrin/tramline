@@ -110,6 +110,10 @@
 				if (!guide.service?.id) return;
 				select(guide.service.id, action.tab, action.section);
 				void reveal(guide.id);
+			} else if (action.type === 'template') {
+				templatePosition = freeSpot({ x: guide.position.x + 400, y: guide.position.y });
+				templateChosen = action.template;
+				templateOpen = true;
 			} else if (action.type === 'add') {
 				const beside = { x: guide.position.x + 400, y: guide.position.y };
 				add(

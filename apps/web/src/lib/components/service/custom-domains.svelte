@@ -3,15 +3,30 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { reportError } from '#lib/forms.js';
-	import type { CustomDomain, CustomDomainRoute } from '@tramline/contracts';
+	import { Switch } from '#lib/components/ui/switch/index.js';
+	import { startPolling } from '#lib/poll.js';
+	import { CERTIFICATE_DIR, type CustomDomain, type CustomDomainRoute } from '@tramline/contracts';
 	import { toast } from 'svelte-sonner';
 
 	let {
 		serviceId,
 		environmentId,
 		version,
-		hasPort
-	}: { serviceId: string; environmentId: string; version: number; hasPort: boolean } = $props();
+		hasPort,
+		opensPorts = false,
+		certificate = null,
+		oncertificate
+	}: {
+		serviceId: string;
+		environmentId: string;
+		version: number;
+		hasPort: boolean;
+		/** It has public ports, so it may do its own TLS. */
+		opensPorts?: boolean;
+		/** The domain whose certificate it's given, from its next deploy. */
+		certificate?: string | null;
+		oncertificate?: (hostname: string | null) => void;
+	} = $props();
 
 	const client = api();
 	let domains = $state<CustomDomain[]>([]);
@@ -38,6 +53,15 @@
 			.getAll({ serviceId, environmentId })
 			.then((list) => (domains = list))
 			.catch(reportError);
+	});
+
+	// a certificate arrives without the canvas hearing of it
+	const awaiting = $derived(domains.some((d) => d.certificate && !d.certificate.expiresAt));
+	$effect(() => {
+		if (!awaiting) return;
+		return startPolling(async () => {
+			domains = await client.domains.getAll({ serviceId, environmentId });
+		}, 5_000);
 	});
 
 	async function add(event: SubmitEvent) {
@@ -93,7 +117,11 @@
 				Serve this service on your own domain. Traffic is routed once a DNS record proves the domain
 				is yours.
 			{/if}
-			{hasPort ? '' : 'The service needs a port first.'}
+			{#if !hasPort}
+				{opensPorts
+					? 'This service has no port for websites, so its domain is only for its certificate.'
+					: 'The service needs a port first.'}
+			{/if}
 		</p>
 	</div>
 	{#each domains as domain (domain.id)}
@@ -142,6 +170,39 @@
 				{#if domain.error}
 					<p class="text-xs text-muted-foreground">
 						{domain.error}. Tramline checks again every few minutes.
+					</p>
+				{/if}
+			{/if}
+			{#if domain.route === 'direct' && oncertificate && (opensPorts || certificate === domain.hostname)}
+				<label class="flex items-start justify-between gap-4 border-t pt-2">
+					<span class="text-xs">
+						<span class="font-medium">Give the service its certificate</span>
+						<span class="block text-muted-foreground">
+							As files in <code class="font-mono">{CERTIFICATE_DIR}</code>, kept up to date. For a
+							service that does its own TLS, like a mail server.
+						</span>
+					</span>
+					<Switch
+						checked={certificate === domain.hostname}
+						onCheckedChange={(on) => oncertificate(on ? domain.hostname : null)}
+						aria-label="Give the service its certificate"
+					/>
+				</label>
+				{#if domain.certificate?.expiresAt}
+					<p class="text-xs text-muted-foreground" data-testid="domain-certificate">
+						It has a certificate until {new Date(
+							domain.certificate.expiresAt
+						).toLocaleDateString()}, renewed before then.
+					</p>
+				{:else if domain.certificate && domain.status === 'verified'}
+					<p class="text-xs text-amber-600 dark:text-amber-400" data-testid="domain-certificate">
+						{#if domain.certificate.node.edge}
+							Waiting for its certificate. {domain.hostname} has to point at {domain.certificate
+								.node.name}, with port 80 open.
+						{:else}
+							Waiting for its certificate. {domain.certificate.node.name} has to be an edge node, so that
+							port 80 is open: turn that on under Nodes. {domain.hostname} has to point at it.
+						{/if}
 					</p>
 				{/if}
 			{/if}

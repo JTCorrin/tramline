@@ -184,7 +184,7 @@ function routesFor(list: Route[], https: boolean, { behindTls = false } = {}) {
  * access.ts); Caddy's own messages stay on stderr. The tunnel server logs
  * under its own name, so the agent knows which requests the connector made.
  */
-export function caddyConfig(ingress: DesiredState['ingress']) {
+export function caddyConfig(ingress: DesiredState['ingress'], certificates: string[] = []) {
 	const tunnel = ingress.tunnel ?? null;
 	return {
 		logging: {
@@ -198,6 +198,8 @@ export function caddyConfig(ingress: DesiredState['ingress']) {
 			}
 		},
 		apps: {
+			// domains whose certificate goes to a service, whether or not anything is routed there
+			...(certificates.length ? { tls: { certificates: { automate: certificates } } } : {}),
 			http: {
 				servers: {
 					tramline: {

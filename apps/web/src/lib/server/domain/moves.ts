@@ -300,6 +300,9 @@ function planFor(
 		if (ports.length && !to.info?.features?.includes('public-ports')) {
 			itemProblems.push(`${to.name}'s agent can't open public ports: update it`);
 		}
+		if (dep.config.networking.certificate && !to.info?.features?.includes('certificates')) {
+			itemProblems.push(`${to.name}'s agent can't give services a certificate: update it`);
+		}
 		const gpus = dep.config.deploy.gpus?.count ?? 0;
 		if (gpus && gpus * dep.config.deploy.replicas > targetGpus) {
 			itemProblems.push(`It needs ${gpus} GPU${gpus === 1 ? '' : 's'} per replica`);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Hostname } from './domains';
 import { EntityId } from './ids';
 import { BucketStorage } from './buckets';
 import { ScanMode } from './scan';
@@ -387,8 +388,17 @@ export const NetworkingConfig = z.object({
 		.refine((ports) => new Set(ports.map((p) => p.port)).size === ports.length, {
 			message: 'Two entries open the same port'
 		})
-		.optional()
+		.optional(),
+	/**
+	 * One of the service's own verified domains, whose certificate it gets as
+	 * files in `CERTIFICATE_DIR`, for a service that does its own TLS (a mail
+	 * server, say). Replaced there each time it's renewed. Missing means none.
+	 */
+	certificate: Hostname.nullable().optional()
 });
+
+/** Where a service finds its domain's certificate: `tls.crt` (the whole chain) and `tls.key`. */
+export const CERTIFICATE_DIR = '/etc/tramline/certificate';
 
 /** Absolute path inside the container, e.g. `/var/lib/postgresql/data`. */
 const mountPath = z
@@ -465,7 +475,8 @@ export const DEFAULT_SERVICE_CONFIG: ServiceConfig = {
 		tcpProxy: false,
 		tcpAllowlist: [],
 		privateNetworks: [],
-		publicPorts: []
+		publicPorts: [],
+		certificate: null
 	},
 	volume: { mountPath: null }
 };

@@ -122,6 +122,12 @@ export function describeConfigChanges(base: ServiceConfig, target: ServiceConfig
 				}
 				continue;
 			}
+			if (key === 'certificate') {
+				// configs from before it don't have it
+				if ((before ?? null) !== value)
+					lines.push(`certificate: ${show(before ?? null)} → ${show(value)}`);
+				continue;
+			}
 			if (!same(before, value)) lines.push(`${section}.${key}: ${show(before)} → ${show(value)}`);
 		}
 	}

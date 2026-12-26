@@ -944,7 +944,7 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
     - **Exporting:** images are pinned to the digests they last ran, references are rewritten to the template's keys, and start order goes with them. Sealed variables, and unsealed ones named like credentials, become secrets generated on install. Shared variables become questions. Services built from source or never run are left out, and listed.
     - **Organization-private:** stored per organization (`organization_template`), listed after the gallery, installed like any other, and invisible elsewhere. They never take a gallery template's id, and saving over one bumps its version. A `tramline.json` can also be uploaded or downloaded.
     - **API and MCP:** `POST /environments/:id/template`, `POST /templates`, `DELETE /templates/:id`, `GET /templates/:id/source`; `save_environment_as_template`.
-  - **Not yet:** Mailcow and the AI sandbox.
+  - **Not yet:** the AI sandbox.
 - **Supabase ✅** (not yet deployed end to end; that's the exit test):
   - **The stack:** Supabase's Postgres, Auth, PostgREST, Realtime, Storage (files on a volume), postgres-meta, Studio and Kong 2.8.1, after Supabase's own Docker setup. Kong's config and the database's setup SQL are config files.
   - **Kong:** routes Studio, the dashboard, `/pg/` and Realtime's tenant API nowhere, so only the Supabase API is on its public domain.
@@ -962,16 +962,12 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
   - **Reaching it:** one public domain on the gateway, and Postgres through the TLS-only TCP proxy for outside tools.
   - **Security:** Studio has no login of its own, so it is never given a public domain. It stays private, reachable through Tramline itself (**Open**, signed in, as above).
   - **Backups:** the Postgres volume is backed up like any database.
-- **Mailcow second:** a full mail server ([mailcow-dockerized](https://github.com/mailcow/mailcow-dockerized)). It needs things no other template does, so it shows what the format and the nodes are missing:
-  - **The stack:** Postfix, Dovecot, Rspamd, SOGo webmail, MariaDB, Redis, Unbound, ClamAV (optional, it wants about 1.5 GB of memory), and the admin UI behind Tramline's ingress.
-  - **Raw ports:** SMTP (25, 465, 587), IMAP (993) and ManageSieve (4190) published straight from the node with real client IPs, because Rspamd and Postfix judge senders by address. This builds on 7.5's real client IPs, and adds a general TCP/TLS port type beside the Postgres proxy.
-  - **One address, pinned:** mail is tied to an IP's reputation and its reverse DNS, so the stack is pinned to one node with a static public IP. The template checks the node can send on port 25 before it installs, since GCP blocks it, and AWS, Azure and most home ISPs do too unless asked. Otherwise it offers a relay (SMTP smarthost) question.
-  - **DNS:** after install it shows the records to add: MX, A and AAAA, SPF, the generated DKIM key, DMARC, autodiscover and autoconfig, and the PTR to request from the provider. It checks each one until they resolve.
-  - **Certificates:** Tramline's ACME issues the mail hostname's certificate, and Postfix and Dovecot get it as a mounted secret, reloaded on renewal. Mailcow's own ACME container is left out.
-  - **Security:**
-    - Mailcow's netfilter container needs `NET_ADMIN` on the host, which templates can't ask for. It is replaced by 7.5's detection and blocking for failed SMTP and IMAP logins.
-    - The admin UI and SOGo get public domains, and the admin UI requires 2FA on first sign-in.
-  - **Backups:** the mail volume as an archive, and MariaDB as a dump.
+- **Mail server ✅** (its images tested under Tramline's own restrictions; not yet on a real VPS): docker-mailserver with Roundcube webmail, rather than Mailcow, whose own containers need privileges on the host.
+  - **Ports:** SMTP (25, 465, 587) and IMAP (993) open straight on the machine chosen, so the server sees each client's address.
+  - **Certificate:** the ingress gets the mail name's certificate, and the agent gives it to the container, again after each renewal.
+  - **Sending:** directly, or through a relay. The log warns when port 25 is blocked.
+  - **DNS:** the log lists the records to add, and the **Run a mail server** guide goes through them.
+  - **Next:** a server at home behind a VPS that forwards its ports, passes on real client addresses and sends its mail.
 - **AI sandbox third:** small, short-lived, isolated machines for running code an AI agent wrote (code interpreters, agent tools, evals). It's a node runtime and an API more than a stack, and it builds on 7.5's containment, since every sandbox is a hostile tenant by design:
   - **Isolation:** gVisor (`runsc`) as a second container runtime, which the agent installs on nodes marked for sandboxes. Each sandbox gets its own user-space kernel. By default it has no network; an egress allowlist is opt-in. It never reaches the mesh, the LAN or the metadata service, and has CPU, memory, disk and wall-clock limits.
   - **Fast to start:**
@@ -989,7 +985,7 @@ A gallery of ready-to-go infrastructure: pick a template, and a whole stack land
   - Images are pinned by digest and scanned like any other.
   - Generated secrets are sealed by default.
   - A template can't ask for anything a hand-built service couldn't: no host mounts, no privileges.
-- **Exit:** "Supabase" from the gallery deploys a working stack. Its Auth and REST endpoints answer on the gateway's domain, an app on the canvas reaches it through references, and the data survives a redeploy. "Mailcow" deploys on a node with a static IP, sends and receives a test message that passes SPF, DKIM and DMARC, and refuses to install where port 25 is blocked and no relay is set. An AI sandbox runs its first command within a second of being asked for, the 7.5 hostile-tenant suite run inside one is blocked at every step, and a GPU sandbox sees its GPU with `nvidia-smi`.
+- **Exit:** "Supabase" from the gallery deploys a working stack. Its Auth and REST endpoints answer on the gateway's domain, an app on the canvas reaches it through references, and the data survives a redeploy. "Mail server" deploys on a node with a static IP, and sends and receives a test message that passes SPF, DKIM and DMARC. An AI sandbox runs its first command within a second of being asked for, the 7.5 hostile-tenant suite run inside one is blocked at every step, and a GPU sandbox sees its GPU with `nvidia-smi`.
 
 ### Phase 8.7: Storage services (S3-compatible buckets)
 
