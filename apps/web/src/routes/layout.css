@@ -1,3 +1,5 @@
+/* the canvas's styles come last, whichever of the two stylesheets loads first */
+@layer theme, base, components, utilities, xyflow;
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn-svelte/tailwind.css';
