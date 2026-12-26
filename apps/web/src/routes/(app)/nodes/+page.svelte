@@ -1,6 +1,10 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { api } from '#lib/api.js';
+	import type { GuideHandlers } from '#lib/components/guides/guide-node.svelte';
+	import GuidePicker from '#lib/components/guides/guide-picker.svelte';
 	import AlertList from '#lib/components/metrics/alert-list.svelte';
 	import AddNode from '#lib/components/nodes/add-node.svelte';
 	import {
@@ -38,8 +42,17 @@
 	import ListIcon from '@lucide/svelte/icons/list';
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import WorkflowIcon from '@lucide/svelte/icons/workflow';
-	import type { AdapterAccount, Alert, NodeSummary, Position } from '@tramline/contracts';
+	import type {
+		AdapterAccount,
+		Alert,
+		GuideAction,
+		NodesGuide,
+		NodeSummary,
+		Position,
+		UpdateNodesGuide
+	} from '@tramline/contracts';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
+	import { tick, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import type { PageProps } from './$types';
 
@@ -51,6 +64,7 @@
 	let publicAccess = $derived(data.access);
 	let nodePools = $derived(data.pools);
 	let admins = $derived(data.admins);
+	let guides = $derived<NodesGuide[]>(data.guides);
 	let alerts = $state<Alert[]>([]);
 
 	let viewMode = $state<'canvas' | 'list'>(loadViewMode());
@@ -70,6 +84,7 @@
 	let poolInitialAccount = $state<string | null>(null);
 	let compareOpen = $state(false);
 	let alertsOpen = $state(false);
+	let guidesOpen = $state(false);
 
 	const selectedId = $derived(nodeIdFromSelection(selection));
 	const onlineCount = $derived(nodes.filter((n) => n.status === 'online').length);
@@ -100,11 +115,106 @@
 			if (data.canManage && publicAccess?.tunnel && publicAccess.tunnel.status !== 'healthy') {
 				publicAccess = await api().publicAccess.get();
 			}
+			if (guides.some((guide) => guide.steps.some((step) => !step.done))) await loadGuides();
 			await loadAlerts();
 		} catch {
 			// keep showing the last snapshot
 		}
 	}
+
+	async function loadGuides() {
+		guides = await api().nodesGuides.getAll();
+	}
+
+	/** Shows a guide, once the canvas (and any panel that's opening) has been drawn. */
+	async function revealGuide(guideId: string) {
+		setViewMode('canvas');
+		await tick();
+		requestAnimationFrame(() => canvas?.reveal(guideId));
+	}
+
+	async function addGuide(guide: string) {
+		try {
+			const added = await api().nodesGuides.add({
+				guide,
+				nodeId: selection?.kind === 'machine' ? selection.id : undefined
+			});
+			await loadGuides();
+			await revealGuide(added.id);
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
+	async function updateGuide(guideId: string, patch: UpdateNodesGuide) {
+		try {
+			const updated = await api().nodesGuides.update(guideId, patch);
+			guides = guides.map((guide) => (guide.id === guideId ? updated : guide));
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
+	/** What a step's button opens. */
+	function openForGuide(guideId: string, action: Extract<GuideAction, { type: 'infra' }>) {
+		const machine = guides.find((guide) => guide.id === guideId)?.machine?.id;
+		switch (action.open) {
+			case 'add':
+				paletteOpen = true;
+				break;
+			case 'tunnel':
+				if (publicAccess?.tunnel) selection = { kind: 'tunnel' };
+				else tunnelDialogOpen = true;
+				break;
+			case 'provider':
+				openAddProvider(action.adapter);
+				break;
+			case 'machine': {
+				if (action.adapter === 'manual') return openProvisionMachine('manual');
+				const account = computeAccounts.find((a) => a.adapter === action.adapter);
+				// there's no account to make it with yet, so that comes first
+				if (account) openProvisionMachine(account.id);
+				else openAddProvider(action.adapter);
+				break;
+			}
+			case 'pool':
+				openCreatePool();
+				break;
+			case 'drain':
+				if (machine) openMoveDialog(machine, 'drain');
+				break;
+			case 'inspect':
+				if (machine) selection = { kind: 'machine', id: machine };
+				break;
+		}
+		if (selection) void revealGuide(guideId);
+	}
+
+	const guideHandlers: GuideHandlers = {
+		onaction(guideId, action) {
+			if (action.type === 'infra') openForGuide(guideId, action);
+		},
+		onchoose: (guideId, nodeId) => void updateGuide(guideId, { nodeId }),
+		ontick: (guideId, step) => void updateGuide(guideId, { step }),
+		async onremove(guideId) {
+			try {
+				await api().nodesGuides.remove(guideId);
+				guides = guides.filter((guide) => guide.id !== guideId);
+			} catch (error) {
+				reportError(error);
+			}
+		}
+	};
+
+	// opened from a docs page or a project, which put the guide here
+	$effect(() => {
+		const guide = untrack(() => page.url.searchParams.get('guide'));
+		if (!guide) return;
+		void goto(resolve('/(app)/nodes'), { replace: true, shallow: true });
+		// after the canvas has fitted itself to the window
+		const timer = setTimeout(() => revealGuide(guide), 300);
+		return () => clearTimeout(timer);
+	});
 
 	async function loadAlerts() {
 		alerts = (
@@ -297,6 +407,7 @@
 
 	const canvasActions = {
 		openAddPalette: () => (paletteOpen = true),
+		openGuides: () => (guidesOpen = true),
 		openTunnelSetup: () => (tunnelDialogOpen = true),
 		openAddProvider,
 		openProvisionMachine,
@@ -431,6 +542,8 @@
 					pools={nodePools}
 					access={publicAccess}
 					{alerts}
+					{guides}
+					{guideHandlers}
 					adminCount={admins.length}
 					canManage={data.canManage}
 					origin={page.url.origin}
@@ -562,10 +675,21 @@
 	oncreatePool={() => openCreatePool()}
 	oncomparePrices={() => (compareOpen = true)}
 	onautoArrange={autoArrange}
+	onguide={(guide) => {
+		if (guide) void addGuide(guide);
+		else guidesOpen = true;
+	}}
 	onselect={(next) => {
 		setViewMode('canvas');
 		selection = next;
 	}}
+/>
+
+<GuidePicker
+	bind:open={guidesOpen}
+	environmentId={null}
+	placed={guides.map((guide) => guide.guide)}
+	onpick={(guide) => addGuide(guide.id)}
 />
 
 <TunnelSetupDialog
@@ -589,6 +713,11 @@
 		} else {
 			computeAccounts = computeAccounts.map((a) => (a.id === saved.id ? saved : a));
 		}
+		void refresh();
+	}}
+	onguide={(adapterId) => {
+		const id = `provider-${adapterId}`;
+		return guides.some((guide) => guide.guide === id) ? null : () => void addGuide(id);
 	}}
 />
 

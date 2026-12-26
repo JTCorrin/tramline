@@ -12,6 +12,8 @@ import {
 	CONTROL_PLANE_ID,
 	GHOST_PROVIDER_ID,
 	GHOST_TUNNEL_ID,
+	guideNodeId,
+	guidePosition,
 	isPublicEnvUrl,
 	isTunnelGateActive,
 	loadSavedPositions,
@@ -441,5 +443,22 @@ describe('saved positions and view mode', () => {
 		expect(() => savePositions({ cp: { x: 1, y: 1 } })).not.toThrow();
 		expect(() => savePositions({})).not.toThrow();
 		expect(() => saveViewMode('list')).not.toThrow();
+	});
+});
+
+describe('guides on the canvas', () => {
+	it('go in a row left of the control plane, wherever that was moved to', () => {
+		const [first, second] = [guidePosition(0, {}), guidePosition(1, {})];
+		expect(first.x).toBeLessThanOrEqual(-320);
+		expect(first.x - second.x).toBeGreaterThan(320);
+		expect(second.y).toBe(first.y);
+		expect(guidePosition(0, { [CONTROL_PLANE_ID]: { x: 100, y: 50 } })).toEqual({
+			x: first.x + 100,
+			y: 50
+		});
+	});
+
+	it('open nothing when clicked', () => {
+		expect(selectionFromNodeId(guideNodeId('gde_1'))).toBeNull();
 	});
 });

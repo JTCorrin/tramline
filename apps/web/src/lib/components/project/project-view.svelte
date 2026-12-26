@@ -20,11 +20,12 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { reportError } from '#lib/forms.js';
+	import { openNodesGuide } from '#lib/guides/nodes.js';
 	import { startPolling } from '#lib/poll.js';
 	import { Workspace, type WorkspaceInit } from '#lib/resources/workspace.svelte.js';
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import VariableIcon from '@lucide/svelte/icons/variable';
-	import type { CreateService, Position } from '@tramline/contracts';
+	import type { CreateService, GuideSummary, Position, UpdateGuide } from '@tramline/contracts';
 	import { SvelteFlowProvider } from '@xyflow/svelte';
 	import { tick, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
@@ -74,10 +75,11 @@
 		requestAnimationFrame(() => canvas?.reveal(guideId, workspace.selectedServiceId !== null));
 	}
 
-	async function addGuide(guide: string) {
+	async function addGuide(guide: GuideSummary) {
 		try {
+			if (guide.canvas === 'nodes') return await openNodesGuide(guide.id);
 			const added = await client.guides.add(workspace.environmentId, {
-				guide,
+				guide: guide.id,
 				serviceId: workspace.selectedServiceId ?? undefined,
 				position: guidePosition
 			});
@@ -88,8 +90,19 @@
 		}
 	}
 
+	async function updateGuide(guideId: string, patch: UpdateGuide) {
+		try {
+			await client.guides.update(workspace.environmentId, guideId, patch);
+			await workspace.refresh();
+		} catch (error) {
+			reportError(error);
+		}
+	}
+
 	const guideHandlers: GuideHandlers = {
-		onaction(guide, action) {
+		onaction(guideId, action) {
+			const guide = workspace.canvas.guides.find((g) => g.id === guideId);
+			if (!guide) return;
 			if (action.type === 'page') {
 				// in a new tab: the guide stays here, and ticks its step when you're back
 				window.open(resolve(`/(app)/${action.page}`), '_blank', 'noopener');
@@ -97,7 +110,7 @@
 				if (!guide.service?.id) return;
 				select(guide.service.id, action.tab, action.section);
 				void reveal(guide.id);
-			} else {
+			} else if (action.type === 'add') {
 				const beside = { x: guide.position.x + 400, y: guide.position.y };
 				add(
 					action.kind === 'repo' ? { kind: 'repo' } : { kind: 'database', engine: action.kind },
@@ -106,17 +119,11 @@
 				);
 			}
 		},
-		async onupdate(guide, patch) {
+		onchoose: (guideId, serviceId) => void updateGuide(guideId, { serviceId }),
+		ontick: (guideId, step) => void updateGuide(guideId, { step }),
+		async onremove(guideId) {
 			try {
-				await client.guides.update(workspace.environmentId, guide.id, patch);
-				await workspace.refresh();
-			} catch (error) {
-				reportError(error);
-			}
-		},
-		async onremove(guide) {
-			try {
-				await client.guides.remove(workspace.environmentId, guide.id);
+				await client.guides.remove(workspace.environmentId, guideId);
 				await workspace.refresh();
 			} catch (error) {
 				reportError(error);

@@ -1,15 +1,17 @@
 import { z } from 'zod';
 import { EntityId } from './ids';
 
-export const GUIDE_TOPICS = ['Deploy', 'Data', 'Domains', 'Machines'] as const;
+export const GUIDE_TOPICS = ['Deploy', 'Data', 'Domains', 'Machines', 'Providers'] as const;
 
-/** A step-by-step guide that can be put on a project's canvas. */
+/** A step-by-step guide that can be put on a canvas. */
 export const GuideSummary = z.object({
 	/** e.g. `backups` */
 	id: z.string(),
 	/** What it helps with, as a task: "Set up backups". */
 	title: z.string(),
 	summary: z.string(),
+	/** Where it goes: a project's canvas, or the Nodes canvas, which only install admins can change. */
+	canvas: z.enum(['project', 'nodes']),
 	topic: z.enum(GUIDE_TOPICS),
 	/** Other words people search for it by. */
 	keywords: z.array(z.string()),
@@ -33,7 +35,23 @@ export const GuideAction = z.discriminatedUnion('type', [
 		/** The part of the tab to scroll to. */
 		section: z.enum(['networking']).optional()
 	}),
-	z.object({ type: z.literal('page'), label: z.string(), page: z.enum(['settings', 'nodes']) })
+	z.object({ type: z.literal('page'), label: z.string(), page: z.enum(['settings', 'nodes']) }),
+	/** A page of the documentation, for a step done somewhere else. */
+	z.object({
+		type: z.literal('docs'),
+		label: z.string(),
+		page: z.string(),
+		anchor: z.string().optional()
+	}),
+	/** Something on the Nodes canvas. */
+	z.object({
+		type: z.literal('infra'),
+		label: z.string(),
+		/** `drain` and `inspect` are about the guide's machine. */
+		open: z.enum(['add', 'tunnel', 'provider', 'machine', 'pool', 'drain', 'inspect']),
+		/** The provider to connect, or to make a machine at; `manual` for a machine you already have. */
+		adapter: z.string().optional()
+	})
 ]);
 export type GuideAction = z.infer<typeof GuideAction>;
 
@@ -74,7 +92,25 @@ export const CanvasGuide = z.object({
 });
 export type CanvasGuide = z.infer<typeof CanvasGuide>;
 
+/**
+ * A guide on the Nodes canvas, with how far this install has got. Where it is
+ * on the canvas is kept in the browser, as for everything else there.
+ */
+export const NodesGuide = CanvasGuide.omit({ position: true, service: true }).extend({
+	/** The machine it's about, and those it could be about; null for a guide about none. */
+	machine: z
+		.object({
+			id: z.string().nullable(),
+			options: z.array(z.object({ id: z.string(), name: z.string() }))
+		})
+		.nullable()
+});
+export type NodesGuide = z.infer<typeof NodesGuide>;
+
 const position = z.object({ x: z.number(), y: z.number() });
+
+/** Ticks (or unticks) a step Tramline can't check, or skips an optional one. */
+const TickStep = z.object({ id: z.string().max(64), ticked: z.boolean() }).strict();
 
 export const AddGuide = z
 	.object({
@@ -91,11 +127,21 @@ export const UpdateGuide = z
 	.object({
 		position: position.optional(),
 		serviceId: EntityId.optional(),
-		/** Ticks (or unticks) a step Tramline can't check, or skips an optional one. */
-		step: z
-			.object({ id: z.string().max(64), ticked: z.boolean() })
-			.strict()
-			.optional()
+		step: TickStep.optional()
 	})
 	.strict();
 export type UpdateGuide = z.infer<typeof UpdateGuide>;
+
+export const AddNodesGuide = z
+	.object({
+		guide: z.string().max(64),
+		/** The machine it's about; ignored when it's about none. */
+		nodeId: EntityId.optional()
+	})
+	.strict();
+export type AddNodesGuide = z.infer<typeof AddNodesGuide>;
+
+export const UpdateNodesGuide = z
+	.object({ nodeId: EntityId.optional(), step: TickStep.optional() })
+	.strict();
+export type UpdateNodesGuide = z.infer<typeof UpdateNodesGuide>;

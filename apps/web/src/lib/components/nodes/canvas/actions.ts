@@ -2,6 +2,8 @@ import { getContext, setContext } from 'svelte';
 
 export interface NodesCanvasActions {
 	openAddPalette: () => void;
+	/** Opens the guide picker. */
+	openGuides: () => void;
 	openTunnelSetup: () => void;
 	openAddProvider: (adapterId?: string) => void;
 	openProvisionMachine: (accountId?: string | 'manual') => void;

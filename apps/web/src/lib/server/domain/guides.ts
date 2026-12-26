@@ -11,10 +11,13 @@ import { canvasGuide, type environment } from '../db/schema';
 import { publish } from '../events';
 import { Facts } from '../guides/facts';
 import { GUIDES, type GuideDefinition } from '../guides/guides';
+import { say, tick, toSteps } from '../guides/steps';
 import { newId } from '../ids';
 import { requireEnvironment, requireService } from './access';
+import { isInstallAdmin } from './admins';
 import type { Ctx } from './context';
 import { latestStatuses } from './deployments';
+import * as nodesGuides from './nodes-guides';
 import { loadEnvironmentState, type EnvironmentState } from './state';
 
 type Row = typeof canvasGuide.$inferSelect;
@@ -33,23 +36,28 @@ function load(ctx: Ctx, env: Environment) {
 	};
 }
 
-/** Every guide; with an environment, which ones fit what's on its canvas. */
+/**
+ * The guides for projects; with an environment, which ones fit what's on its
+ * canvas. An install admin also gets those for the Nodes canvas, to be sent there.
+ */
 export function list(ctx: Ctx, environmentId?: string): GuideSummary[] {
 	let facts: Facts | undefined;
 	if (environmentId) {
 		const { state, statuses } = load(ctx, requireEnvironment(ctx, environmentId));
 		facts = new Facts(ctx, state, statuses, null);
 	}
-	return GUIDES.map((guide) => ({
+	const projects = GUIDES.map((guide) => ({
 		id: guide.id,
 		title: guide.title,
 		summary: guide.summary,
+		canvas: 'project' as const,
 		topic: guide.topic,
 		keywords: guide.keywords,
 		steps: guide.steps.length,
 		docs: guide.docs,
 		suggested: !!facts && guide.suggest(facts)
 	}));
+	return isInstallAdmin(ctx) ? [...projects, ...nodesGuides.summaries()] : projects;
 }
 
 /** The service a guide is about: the one chosen, or the only one it could be. */
@@ -68,8 +76,6 @@ function toDto(
 ): CanvasGuide {
 	const { options, target } = targetOf(guide, row.serviceId, state);
 	const facts = new Facts(ctx, state, statuses, target);
-	const text = (value: string | ((facts: Facts) => string)) =>
-		typeof value === 'string' ? value : value(facts);
 	return {
 		id: row.id,
 		guide: guide.id,
@@ -82,20 +88,8 @@ function toDto(
 					options: options.map((svc) => ({ id: svc.service.id, name: svc.service.name }))
 				}
 			: null,
-		steps: guide.steps.map((step) => {
-			const ticked = row.ticked.includes(step.id);
-			return {
-				id: step.id,
-				title: step.title,
-				body: text(step.body),
-				done: ticked || !!step.done?.(facts),
-				automatic: !!step.done,
-				optional: !!step.optional,
-				ticked,
-				action: step.action ?? null
-			};
-		}),
-		finish: text(guide.finish)
+		steps: toSteps(guide.steps, facts, row.ticked),
+		finish: say(guide.finish, facts)
 	};
 }
 
@@ -197,14 +191,7 @@ export function update(
 	}
 	serviceId = patch.serviceId ?? serviceId;
 
-	if (patch.step) {
-		const step = guide.steps.find((s) => s.id === patch.step!.id);
-		if (!step) throw notFound('Step');
-		if (step.done && !step.optional)
-			throw new AppError('bad_request', 'Tramline ticks this step itself, once it’s done');
-		ticked = ticked.filter((s) => s !== step.id);
-		if (patch.step.ticked) ticked = [...ticked, step.id];
-	}
+	if (patch.step) ticked = tick(guide.steps, ticked, patch.step);
 
 	const updated = ctx.db
 		.update(canvasGuide)

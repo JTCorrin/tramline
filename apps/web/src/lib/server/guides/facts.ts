@@ -1,19 +1,16 @@
 import type { CanvasService } from '@tramline/contracts';
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
 	backup,
 	backupStorage,
 	customDomain,
 	drill,
 	githubInstallation,
-	node,
 	volume
 } from '../db/schema';
-import { agentUrl } from '../domain/public-access';
 import type { Ctx } from '../domain/context';
 import { referencedServices } from '../domain/resolve';
 import type { EnvironmentState, ServiceState } from '../domain/state';
-import { isOnline } from '../nodes/registry';
 
 /** What guides check their steps against. Read only when a step asks. */
 export class Facts {
@@ -117,20 +114,5 @@ export class Facts {
 			.from(drill)
 			.where(and(inArray(drill.backupId, ids), eq(drill.status, 'succeeded')))
 			.get();
-	}
-
-	/** Machines can join over the internet. */
-	get publicAddress() {
-		return !!agentUrl(this.ctx.db, this.ctx.settings)?.startsWith('https://');
-	}
-
-	/** Every machine but the one Tramline runs on. */
-	get otherNodes() {
-		return this.ctx.db
-			.select()
-			.from(node)
-			.where(ne(node.name, 'local'))
-			.all()
-			.map((row) => ({ id: row.id, name: row.name, online: isOnline(row) }));
 	}
 }

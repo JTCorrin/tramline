@@ -23,6 +23,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import LayoutTemplateIcon from '@lucide/svelte/icons/layout-template';
 	import { DATABASES, type AddServiceAction } from './add-service';
+	import { revealGuide } from '#lib/guides/reveal.js';
 	import GuideNode, {
 		type GuideHandlers,
 		type GuideNodeType
@@ -95,31 +96,10 @@
 		return { x: point.x - 128, y: point.y - 50 };
 	}
 
-	/**
-	 * Moves the canvas until a guide is readable and in sight: beside the
-	 * service panel when that's open and leaves room for it.
-	 */
+	/** Moves the canvas until a guide is in sight, beside the service panel if that's open. */
 	export function reveal(guideId: string, panelOpen: boolean) {
-		const guide = workspace.canvas.guides.find((g) => g.id === guideId);
-		const box = document.querySelector('.svelte-flow')?.getBoundingClientRect();
-		if (!guide || !box) return;
-		const size = flow.getNode(guideId)?.measured;
-		const width = size?.width ?? 320;
-		const height = size?.height ?? 320;
 		const panel = document.querySelector('[data-testid="service-panel"]');
-		const free = panelOpen ? box.width - (panel?.getBoundingClientRect().width ?? 576) : box.width;
-		// on a small screen the panel covers everything; the guide is there once it's closed
-		if (free < width + 16) return;
-		const current = flow.getZoom();
-		const zoom =
-			current < 0.8 || current * width > free ? Math.min(1, free / (width + 32)) : current;
-		// a tall guide is aligned to the top, so its first steps are what's seen
-		const y = Math.min(height / 2, box.height / zoom / 2 - 24);
-		flow.setCenter(
-			guide.position.x + width / 2 + (box.width - free) / 2 / zoom,
-			guide.position.y + y,
-			{ zoom, duration: 300 }
-		);
+		revealGuide(flow, guideId, panelOpen ? panel : null);
 	}
 
 	const add = (action: AddServiceAction) => onadd(action, menuPosition);
@@ -172,7 +152,7 @@
 			</ContextMenu.Item>
 		{:else if menuGuide}
 			{@const guide = workspace.canvas.guides.find((g) => g.id === menuGuide)}
-			<ContextMenu.Item onSelect={() => guide && guideHandlers.onremove(guide)}>
+			<ContextMenu.Item onSelect={() => guide && guideHandlers.onremove(guide.id)}>
 				<TrashIcon /> Remove guide
 			</ContextMenu.Item>
 		{:else}

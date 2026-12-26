@@ -1,8 +1,14 @@
 <script lang="ts">
 	import '@xyflow/svelte/dist/style.css';
+	import GuideNode, {
+		type GuideHandlers,
+		type GuideNodeType
+	} from '#lib/components/guides/guide-node.svelte';
+	import { revealGuide } from '#lib/guides/reveal.js';
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
 	import GlobeLockIcon from '@lucide/svelte/icons/globe-lock';
 	import LayersIcon from '@lucide/svelte/icons/layers';
+	import ListChecksIcon from '@lucide/svelte/icons/list-checks';
 	import PanelRightOpenIcon from '@lucide/svelte/icons/panel-right-open';
 	import PauseCircleIcon from '@lucide/svelte/icons/pause-circle';
 	import PlayCircleIcon from '@lucide/svelte/icons/play-circle';
@@ -17,6 +23,7 @@
 		AdapterAccount,
 		AdapterInfo,
 		Alert,
+		NodesGuide,
 		NodePool,
 		NodeSummary,
 		Position,
@@ -38,6 +45,8 @@
 	import {
 		buildNodesGraph,
 		CONTROL_PLANE_ID,
+		guideNodeId,
+		guidePosition,
 		isTunnelGateActive,
 		selectionFromNodeId,
 		TUNNEL_ID,
@@ -59,6 +68,8 @@
 		pools,
 		access,
 		alerts,
+		guides,
+		guideHandlers,
 		adminCount,
 		canManage,
 		origin,
@@ -76,6 +87,8 @@
 		pools: NodePool[];
 		access: PublicAccess | null;
 		alerts: Alert[];
+		guides: NodesGuide[];
+		guideHandlers: GuideHandlers;
 		adminCount: number;
 		canManage: boolean;
 		origin: string;
@@ -89,6 +102,7 @@
 
 	setNodesCanvasActions({
 		openAddPalette: () => actions.openAddPalette(),
+		openGuides: () => actions.openGuides(),
 		openTunnelSetup: () => actions.openTunnelSetup(),
 		openAddProvider: (id) => actions.openAddProvider(id),
 		openProvisionMachine: (id) => actions.openProvisionMachine(id),
@@ -111,10 +125,11 @@
 		pool: PoolNode,
 		machine: MachineNode,
 		provisioning: ProvisioningNodeCard,
-		ghost: OnboardingGhostNode
+		ghost: OnboardingGhostNode,
+		guide: GuideNode
 	};
 
-	let flowNodes = $state.raw<InfraFlowNode[]>([]);
+	let flowNodes = $state.raw<(InfraFlowNode | GuideNodeType)[]>([]);
 	let flowEdges = $state.raw<Edge[]>([]);
 
 	$effect(() => {
@@ -133,7 +148,17 @@
 			tunnelGateBypassed,
 			savedPositions
 		});
-		flowNodes = built.nodes;
+		flowNodes = [
+			...built.nodes,
+			...guides.map((guide, i) => ({
+				id: guideNodeId(guide.id),
+				type: 'guide' as const,
+				position: savedPositions[guideNodeId(guide.id)] ?? guidePosition(i, savedPositions),
+				data: { guide, handlers: guideHandlers },
+				// dragged by its header, so its text can be selected and its buttons pressed
+				dragHandle: '.guide-handle'
+			}))
+		];
 		flowEdges = built.edges;
 	});
 
@@ -154,8 +179,15 @@
 			? (provisioning.find((p) => p.id === menuSelection.id) ?? null)
 			: null
 	);
+	const menuGuide = $derived(guides.find((g) => guideNodeId(g.id) === menuNodeId) ?? null);
 	const connectable = $derived(adapters.filter((a) => a.id !== 'manual'));
 	const gateActive = $derived(isTunnelGateActive(access, tunnelGateBypassed));
+
+	/** Moves the canvas until a guide is readable and in sight, beside the inspector if that's open. */
+	export function reveal(guideId: string) {
+		const inspector = document.querySelector('[data-testid="node-inspector"]');
+		revealGuide(flow, guideNodeId(guideId), inspector);
+	}
 
 	export function fit() {
 		void flow.fitView({ maxZoom: 1, padding: 0.25, duration: 220 });
@@ -269,6 +301,11 @@
 					</ContextMenu.Item>
 				{/if}
 			{/if}
+		{:else if menuGuide}
+			{@const guide = menuGuide}
+			<ContextMenu.Item onSelect={() => guideHandlers.onremove(guide.id)}>
+				<TrashIcon /> Remove guide
+			</ContextMenu.Item>
 		{:else if menuPending}
 			{@const pending = menuPending}
 			<ContextMenu.Item onSelect={() => onselect({ kind: 'provisioning', id: pending.id })}>
@@ -325,6 +362,10 @@
 					</ContextMenu.Item>
 				{/if}
 			{/if}
+			<ContextMenu.Separator />
+			<ContextMenu.Item onSelect={() => actions.openGuides()}>
+				<ListChecksIcon /> Guide…
+			</ContextMenu.Item>
 		{:else}
 			<ContextMenu.Label>Read-only infrastructure view</ContextMenu.Label>
 		{/if}
@@ -367,6 +408,7 @@
 	:global(.svelte-flow .svelte-flow__node-pool),
 	:global(.svelte-flow .svelte-flow__node-machine),
 	:global(.svelte-flow .svelte-flow__node-provisioning),
+	:global(.svelte-flow .svelte-flow__node-guide),
 	:global(.svelte-flow .svelte-flow__node-ghost) {
 		padding: 0;
 		border: 0;

@@ -90,6 +90,15 @@ export const poolNodeId = (poolId: string) => `pool:${poolId}`;
 export const machineNodeId = (nodeId: string) => `node:${nodeId}`;
 export const provisioningNodeId = (pendingId: string) => `prov:${pendingId}`;
 
+/** A step-by-step guide on the canvas. It isn't part of the graph: nothing connects to it. */
+export const guideNodeId = (guideId: string) => `guide:${guideId}`;
+
+/** Where the nth guide goes until someone moves it: in a row, left of the control plane. */
+export function guidePosition(index: number, savedPositions: Record<string, Position>): Position {
+	const start = savedPositions[CONTROL_PLANE_ID] ?? { x: 0, y: -LAYOUT.CP_H / 2 };
+	return { x: start.x - (index + 1) * (LAYOUT.GUIDE_W + LAYOUT.GUIDE_GAP), y: start.y };
+}
+
 export function selectionFromNodeId(nodeId: string): Selection | null {
 	if (nodeId === CONTROL_PLANE_ID) return { kind: 'controlPlane' };
 	if (nodeId === TUNNEL_ID) return { kind: 'tunnel' };
@@ -156,6 +165,8 @@ export function isTunnelGateActive(access: PublicAccess | null, bypassed: boolea
 /** Layout dimensions (in flow canvas pixels). */
 export const LAYOUT = {
 	CARD_W: 264,
+	GUIDE_W: 320,
+	GUIDE_GAP: 60,
 	CP_H: 118,
 	TUNNEL_H: 118,
 	MACHINE_H: 136,

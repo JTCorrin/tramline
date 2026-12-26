@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { createProject, expect, signUp, test } from './helpers';
+import { becomeInstallAdmin, createProject, expect, signUp, test } from './helpers';
 
 const guide = (page: Page) => page.getByTestId('guide-node');
 const step = (page: Page, title: string) =>
@@ -12,12 +12,10 @@ async function besidePanel(page: Page) {
 	return card!.x >= 0 && card!.x + card!.width <= panel!.x;
 }
 
-test.beforeEach(async ({ page }) => {
+test('find a guide by what you want to do, and follow it on the canvas', async ({ page }) => {
 	await signUp(page);
 	await createProject(page, 'Shop');
-});
 
-test('find a guide by what you want to do, and follow it on the canvas', async ({ page }) => {
 	// the picker offers what fits the project, not everything
 	await page.getByRole('button', { name: 'Show me how' }).click();
 	const results = page.getByTestId('guide-results');
@@ -74,18 +72,97 @@ test('find a guide by what you want to do, and follow it on the canvas', async (
 });
 
 test('put a guide on the canvas from the docs, and skip a step', async ({ page }) => {
-	await page.goto('/docs/nodes');
+	await signUp(page);
+	await createProject(page, 'Shop');
+
+	await page.goto('/docs/deploys');
 	await page.getByTestId('docs-guide').getByRole('button', { name: 'Put on my canvas' }).click();
 	await page.getByRole('menuitem', { name: 'Shop' }).click();
 	await expect(page).toHaveURL(/\/project\//);
-	await expect(guide(page)).toContainText('Add a machine');
+	await expect(guide(page)).toContainText('Deploy an app from GitHub');
 	await expect(guide(page)).toBeInViewport({ ratio: 1 });
 
-	const first = step(page, 'Give Tramline a public address');
+	const first = step(page, 'Connect GitHub');
 	await first.getByRole('button', { name: 'Skip' }).click();
 	await expect(first).toHaveAttribute('data-done', 'true');
 	// the next step opens by itself
 	await expect(
-		step(page, 'Add the machine').getByRole('button', { name: 'Open Nodes' })
+		step(page, 'Add your repository').getByRole('button', { name: 'Add a repository' })
 	).toBeVisible();
+
+	// a guide for the machines is no use to someone who can't change them
+	await page.goto('/docs/adapters/vultr');
+	await expect(page.getByTestId('docs-page')).toContainText('Vultr');
+	await expect(page.getByTestId('docs-guide')).toBeHidden();
+});
+
+test('an install admin follows a provider’s guide on the Nodes canvas', async ({ page }) => {
+	await becomeInstallAdmin(page);
+	// the canvas is shared with the other tests' admin, so this one looks only at its own guide
+	const vultr = page.getByRole('group', { name: 'Guide: Add a machine on Vultr' });
+	const part = (title: string) => vultr.getByTestId('guide-step').filter({ hasText: title });
+
+	await page.goto('/docs/adapters/vultr');
+	await page
+		.getByTestId('docs-guide')
+		.getByRole('button', { name: 'Put on the Nodes canvas' })
+		.click();
+	await expect(page).toHaveURL(/\/nodes$/);
+	await expect(vultr).toBeInViewport({ ratio: 1 });
+
+	// done at the provider, so the step links to how, and is ticked by hand
+	const key = part('Create an API key');
+	await expect(key.getByRole('link', { name: 'Show me how' })).toHaveAttribute(
+		'href',
+		'/docs/adapters/vultr#an-api-key'
+	);
+	await key.getByRole('button', { name: 'Mark as done' }).click();
+	await expect(key).toHaveAttribute('data-done', 'true');
+	await part('Give Tramline a public address').getByRole('button', { name: 'Skip' }).click();
+
+	// its button opens the form for that provider
+	await vultr.getByRole('button', { name: 'Connect Vultr' }).click();
+	const dialog = page.getByTestId('provider-dialog');
+	await expect(dialog.getByRole('heading', { name: 'Connect Vultr' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+
+	// what was ticked is kept, and the guide goes away when it's removed
+	await page.reload();
+	await expect(vultr.getByTestId('guide-progress')).toHaveText('2 of 5');
+	await vultr.getByRole('button', { name: 'Remove guide' }).click();
+	await expect(vultr).toBeHidden();
+});
+
+test('machines’ guides are found by searching, on Nodes and in a project', async ({ page }) => {
+	await becomeInstallAdmin(page);
+	const lambda = page.getByRole('group', { name: 'Guide: Add a machine on Lambda' });
+	const results = page.getByTestId('guide-results');
+
+	// the picker offers a few, or one topic's, or what matches
+	await page.getByTestId('nodes-add-button').click();
+	await page.getByRole('option', { name: 'Guide…' }).click();
+	await expect(results.getByRole('option').first()).toBeVisible();
+	expect(await results.getByRole('option').count()).toBeLessThanOrEqual(3);
+	await page.getByRole('button', { name: 'Providers' }).click();
+	await expect(results.getByRole('option')).toHaveCount(10);
+	await page.getByPlaceholder('What do you want to do?').fill('gpu');
+	await results.getByRole('option', { name: 'Add a machine on Lambda' }).click();
+	await expect(lambda).toBeInViewport({ ratio: 1 });
+	await lambda.getByRole('button', { name: 'Remove guide' }).click();
+	await expect(lambda).toBeHidden();
+
+	// from a project, picking it goes to the canvas it belongs on
+	await page.goto('/');
+	const project = `Guides ${crypto.randomUUID().slice(0, 8)}`;
+	await createProject(page, project);
+	await page.getByRole('button', { name: 'Show me how' }).click();
+	await page.getByPlaceholder('What do you want to do?').fill('gpu');
+	const option = results.getByRole('option', { name: 'Add a machine on Lambda' });
+	await expect(option).toContainText('Opens in Nodes');
+	await option.click();
+	await expect(page).toHaveURL(/\/nodes$/);
+	await expect(lambda).toBeInViewport({ ratio: 1 });
+	await lambda.getByRole('button', { name: 'Remove guide' }).click();
+	await expect(lambda).toBeHidden();
 });

@@ -13,6 +13,7 @@ export * as invites from './invites';
 export * as metrics from './metrics';
 export * as moves from './moves';
 export * as nodes from './nodes';
+export * as nodesGuides from './nodes-guides';
 export * as oidc from './oidc';
 export * as open from './open';
 export * as organizations from './organizations';

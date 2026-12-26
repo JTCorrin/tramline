@@ -19,6 +19,8 @@ Connect a provider, and Tramline creates the machines for you. Each one boots, i
 | [Linode (Akamai Cloud)](adapters/linode.md) | Budget VPSes in the Americas, Europe and Asia-Pacific      | 5 minutes         |
 | [Lambda](adapters/lambda.md)                | GPU instances                                              | 10 minutes        |
 
+To be taken through it one step at a time, right-click the Nodes canvas, choose **Guide…** and search for your provider. The [guide](guides.md#on-the-nodes-canvas) stays on the canvas while you work.
+
 On a fresh install, the Nodes canvas starts with just your **Tramline Control Plane** node:
 
 1. Cloud machines need to reach Tramline over the internet, so [give it a public address](public-access.md) first. If Tramline is already reachable on your LAN or has a public `TRAMLINE_AGENT_URL`, you can skip this.

@@ -31,6 +31,15 @@ const ROUTES: [string, (c: TramlineClient) => Promise<unknown>, string][] = [
 		'PATCH /environments/e/guides/g'
 	],
 	['guides.remove', (c) => c.guides.remove('e', 'g'), 'DELETE /environments/e/guides/g'],
+	['nodesGuides.list', (c) => c.nodesGuides.list(), 'GET /guides?canvas=nodes'],
+	['nodesGuides.getAll', (c) => c.nodesGuides.getAll(), 'GET /nodes/guides'],
+	['nodesGuides.add', (c) => c.nodesGuides.add({ guide: 'add-machine' }), 'POST /nodes/guides'],
+	[
+		'nodesGuides.update',
+		(c) => c.nodesGuides.update('g', { nodeId: 'n' }),
+		'PATCH /nodes/guides/g'
+	],
+	['nodesGuides.remove', (c) => c.nodesGuides.remove('g'), 'DELETE /nodes/guides/g'],
 	['docs.list', (c) => c.docs.list(), 'GET /docs'],
 	['docs.search', (c) => c.docs.search('backups'), 'GET /docs/search?q=backups'],
 	['docs.get', (c) => c.docs.get('adapters/hetzner'), 'GET /docs/pages/adapters/hetzner'],
