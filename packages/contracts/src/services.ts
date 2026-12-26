@@ -368,6 +368,11 @@ export const isLimited = (port: { allow: string[] }) => !port.allow.some((a) => 
 
 export const NetworkingConfig = z.object({
 	port: z.number().int().min(1).max(65535).nullable(),
+	/**
+	 * Only other services use `port`: no domain is ever routed to it, so one the
+	 * service has is just for its certificate. Missing means it's for websites too.
+	 */
+	privatePort: z.boolean().optional(),
 	publicDomain: z.boolean(),
 	/**
 	 * Reach the service from outside Tramline through a TCP port on the edge
@@ -408,6 +413,10 @@ export const NetworkingConfig = z.object({
 	 */
 	certificate: Hostname.nullable().optional()
 });
+
+/** The port a service's domains lead to, or null when they don't lead anywhere. */
+export const webPort = ({ networking }: { networking: z.infer<typeof NetworkingConfig> }) =>
+	networking.privatePort ? null : networking.port;
 
 /** Where a service finds its domain's certificate: `tls.crt` (the whole chain) and `tls.key`. */
 export const CERTIFICATE_DIR = '/etc/tramline/certificate';

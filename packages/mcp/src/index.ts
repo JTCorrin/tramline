@@ -402,7 +402,7 @@ export function createTramlineServer(client: TramlineClient, version = '0.1.0') 
 		'update_service_config',
 		{
 			description:
-				"Stage a change to a service's config in one environment: source, build (builder, buildCommand, scan, watchPaths), deploy (startCommand or args, preDeployCommand, replicas, healthcheckPath, restartPolicy, cronSchedule, memoryMb, files, dependsOn…), networking (port, publicDomain, tcpProxy, publicPorts: TCP ports open to the internet on the machine in deploy.node, for install admins) or volume (mountPath). Sections merge; a list such as files replaces the old one, so read get_service_config first.",
+				"Stage a change to a service's config in one environment: source, build (builder, buildCommand, scan, watchPaths), deploy (startCommand or args, preDeployCommand, replicas, healthcheckPath, restartPolicy, cronSchedule, memoryMb, files, dependsOn…), networking (port, privatePort: true when only other services use it, publicDomain, tcpProxy, publicPorts: TCP ports open to the internet on the machine in deploy.node, for install admins) or volume (mountPath). Sections merge; a list such as files replaces the old one, so read get_service_config first.",
 			inputSchema: {
 				serviceId: EntityId,
 				environmentId: EntityId,

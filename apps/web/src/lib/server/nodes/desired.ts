@@ -2,6 +2,7 @@ import {
 	DEFAULT_SERVICE_CONFIG,
 	mergeConfig,
 	replaceReferences,
+	webPort,
 	type DesiredBuild,
 	type DesiredScan,
 	type DesiredContainer,
@@ -368,21 +369,22 @@ export function buildDesiredState(
 
 		// public traffic only ever goes to the live deployment, which is what makes swaps zero-downtime
 		const live = dep.status === 'active' || dep.status === 'crashed';
-		if (live && domain && config.networking.publicDomain && config.networking.port) {
+		const web = webPort(config);
+		if (live && domain && config.networking.publicDomain && web) {
 			routes.push({
 				host: domain,
-				upstreams: [`${deploymentAlias(dep.id)}:${config.networking.port}`],
+				upstreams: [`${deploymentAlias(dep.id)}:${web}`],
 				network
 			});
 		}
 		// the user's own domains, once their ownership is proven
-		if (live && config.networking.port) {
+		if (live && web) {
 			for (const custom of hostnames.get(`${dep.serviceId}:${dep.environmentId}`) ?? []) {
 				if (custom.route === 'tunnel' && !servesTunnel) continue;
 				if (custom.private && !gatesHere) continue;
 				(custom.route === 'tunnel' ? tunnelRoutes : routes).push({
 					host: custom.hostname,
-					upstreams: [`${deploymentAlias(dep.id)}:${config.networking.port}`],
+					upstreams: [`${deploymentAlias(dep.id)}:${web}`],
 					network,
 					custom: true,
 					...(custom.private ? gate(custom.id) : {})

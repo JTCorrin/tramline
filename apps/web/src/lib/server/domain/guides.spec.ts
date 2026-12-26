@@ -387,4 +387,38 @@ describe('the mail server guide', () => {
 			.run();
 		expect(done()).toEqual(['add', 'point', 'prove', 'edge', 'deploy']);
 	});
+
+	it('is about the machine in front, when the server is at home behind one', () => {
+		const { ctx, project, env, add, done } = setup();
+		grantInstallAdmin(ctx);
+		ctx.settings = { ...ctx.settings, baseDomain: 'apps.example.net' };
+		const dir = mkdtempSync(path.join(tmpdir(), 'tramline-guide-'));
+		const vps = ensureLocalNode(ctx.db, dir).node.id;
+		const home = 'node_home';
+		const row = ctx.db.select().from(node).get()!;
+		ctx.db
+			.insert(node)
+			.values({ ...row, id: home, name: 'cellar', edge: false, tokenHash: 'other' })
+			.run();
+		ctx.db
+			.update(node)
+			.set({ name: 'vps', publicAddress: '203.0.113.7' })
+			.where(eq(node.id, vps))
+			.run();
+		add('mail-server');
+		templates.install(ctx, project.id, {
+			template: 'mail',
+			node: home,
+			portsNode: vps,
+			answers: { MAIL_HOSTNAME: 'mail.example.com', FIRST_MAILBOX: 'ann@example.com' }
+		});
+		const body = (id: string) =>
+			canvas.get(ctx, env.id).guides[0]!.steps.find((s) => s.id === id)!.body;
+		expect(body('point')).toContain('with `203.0.113.7`');
+		expect(body('edge')).toContain('reach **vps** on port 80');
+		expect(body('reverse')).toContain('At **vps**’s provider');
+		expect(body('send')).toContain('on the `mail-out` service');
+		// the machine in front is an edge node; that mail goes through it says nothing about port 25
+		expect(done()).toEqual(['add', 'edge']);
+	});
 });

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { EntityId } from './ids';
-import { DATABASE_ENGINES, ServiceConfigPatch } from './services';
+import { DATABASE_ENGINES, NetworkingConfig, ServiceConfigPatch } from './services';
 import { VariableKey } from './variables';
 
 /**
@@ -98,6 +98,23 @@ export const TemplateService = z.object({
 	 */
 	domain: z.object({ question: z.string(), certificate: z.boolean().default(false) }).optional(),
 	variables: z.record(VariableKey, z.union([z.string().max(4096), GeneratedValue])).default({}),
+	/**
+	 * For a service with public ports: what's different when they open on
+	 * another machine, which passes connections on to it. Its variables are
+	 * added to the others.
+	 */
+	forwarded: z
+		.object({
+			networking: NetworkingConfig.pick({ port: true, privatePort: true, publicPorts: true })
+				.partial()
+				.strict()
+				.default({}),
+			variables: z.record(VariableKey, z.union([z.string().max(4096), GeneratedValue])).default({})
+		})
+		.strict()
+		.optional(),
+	/** Only added when the ports open on another machine, and runs there. */
+	front: z.boolean().default(false),
 	/** Where it sits on the canvas, relative to the template's first service. */
 	position: z.object({ x: z.number(), y: z.number() }).default({ x: 0, y: 0 })
 });
@@ -130,8 +147,22 @@ export const Template = z
 	})
 	.superRefine((template, ctx) => {
 		const keys = new Set(template.services.map((s) => s.key));
+		const opens = (s: (typeof template.services)[number]) =>
+			!!s.config.networking?.publicPorts?.length;
 		for (const s of template.services) {
 			const { domain } = s;
+			if (s.forwarded && !opens(s)) {
+				ctx.addIssue({
+					code: 'custom',
+					message: `${s.key} says what changes when its ports are forwarded, but opens none`
+				});
+			}
+			if (s.front && (opens(s) || !template.services.some(opens))) {
+				ctx.addIssue({
+					code: 'custom',
+					message: `${s.key} is for the machine another service's ports are forwarded from, so that has to open some, and it can't itself`
+				});
+			}
 			if (domain && !template.questions.some((q) => q.key === domain.question && q.required)) {
 				ctx.addIssue({
 					code: 'custom',
@@ -173,10 +204,12 @@ export const TemplateSummary = z.object({
 			publicDomain: z.boolean(),
 			volume: z.boolean(),
 			/** TCP ports it opens to the internet, on the machine chosen for it. */
-			publicPorts: z.array(z.number())
+			publicPorts: z.array(z.number()),
+			/** Only added when those open on another machine, and runs there. */
+			front: z.boolean()
 		})
 	),
-	/** What its services reserve together, so it's clear what it needs from a node. */
+	/** What its services reserve together (`front` ones aside), so it's clear what it needs from a node. */
 	requests: z.object({ memoryMb: z.number(), cpus: z.number(), diskGb: z.number().nullable() }),
 	notes: z.array(z.string())
 });
@@ -225,6 +258,11 @@ export const InstallTemplate = z
 		position: z.object({ x: z.number(), y: z.number() }).optional(),
 		/** Run all its services on this node (its id); null lets Tramline choose one with room for each. */
 		node: EntityId.nullable().default(null),
+		/**
+		 * For a template that opens public ports: open them on this node instead,
+		 * which passes connections on to `node`. For a server at home behind a VPS.
+		 */
+		portsNode: EntityId.nullable().default(null),
 		/**
 		 * The environment that gets what only one can have, public ports and
 		 * domains: the one it's deployed in, unless this says, or else the first.

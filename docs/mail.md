@@ -8,7 +8,7 @@ The **Run a mail server** [guide](guides.md) puts the steps below on your canvas
 
 - **An install admin's account**, because it opens ports to the internet.
 - **A domain** whose DNS you manage.
-- **A machine with its own public IPv4 address** that won't change, such as a small VPS with 2 GB of memory. Mail servers judge each other by address, so a home connection rarely works.
+- **A machine with its own public IPv4 address** that won't change, such as a small VPS with 2 GB of memory. Mail servers judge each other by address, so a home connection rarely works on its own. To keep your mail at home, put a [small public machine in front](#run-it-at-home).
 - **A way to send mail out**: see the next section first, as it decides which provider to use.
 
 ## Sending
@@ -27,7 +27,7 @@ Mail servers deliver to each other on port 25, and most providers block outgoing
 
 With any other provider, ask before you start.
 
-**A relay** is a mail service that delivers for you. Enter its server, port, username and password when you add the template, or later as `RELAY_HOST` (such as `smtp.relay.example:587`), `RELAY_USER` and `RELAY_PASSWORD` on the `mail` service. Mail you receive still comes straight to you. Don't pick port 465 for the relay: the connection has to start plain and then switch to TLS.
+**A relay** is a mail service that delivers for you. Enter its server, port, username and password when you add the template, or later as `RELAY_HOST` (such as `smtp.relay.example:587`), `RELAY_USER` and `RELAY_PASSWORD` on the `mail` service (or on `mail-out`, if it runs [at home](#run-it-at-home)). Mail you receive still comes straight to you. Don't pick port 465 for the relay: the connection has to start plain and then switch to TLS.
 
 If port 25 is blocked and there's no relay, the `mail` service's log says so when it starts.
 
@@ -42,6 +42,25 @@ If port 25 is blocked and there's no relay, the `mail` service's log says so whe
 7. Open the `mail` service's log and add the DNS records it lists: `MX`, and `TXT` records for SPF, DKIM and DMARC. If you use a relay, add what its docs say to the SPF record.
 8. At the machine's provider, set the address's **reverse DNS** (PTR) to `mail.example.com`. With a relay you can skip this.
 9. Open the `webmail` service's address and sign in with your email address and password. Send a message to an address elsewhere, and reply to it from there.
+
+## Run it at home
+
+The server, and everyone's mail, can be on a machine at home while a small VPS is its public address. People and other mail servers connect to the VPS, which passes everything on over Tramline's encrypted link. Mail you send goes out from the VPS too. Your home address isn't in your DNS, and your router needs no open ports.
+
+1. Add both machines to Tramline. See [Nodes](nodes.md).
+2. When you add the template, choose the machine at home under **Run on**, and the VPS under **Ports open on**.
+3. Follow the steps above, with the VPS as the machine for the `A` record, the edge node, the reverse DNS and outgoing port 25.
+
+This adds a third service, `mail-out`, which runs on the VPS and sends your mail.
+
+- **What's on the VPS:** no mailboxes, and no private key for your certificate. What you send waits there until the other server takes it, usually for seconds. Mail between servers isn't encrypted end to end, so whoever controls the VPS could read what passes through.
+- **Who can use it:** only your mail server, with a password made for it. It has no public port.
+- **Its log** says so if the provider blocks port 25. To use a relay, set `RELAY_HOST`, `RELAY_USER` and `RELAY_PASSWORD` on `mail-out`, not on `mail`.
+- **Spam filtering works as usual:** the VPS tells your server each sender's real address.
+- **A warning you can ignore:** the `mail` service's log says port 12525 is an open relay. That's the image's general warning about that port. Here nobody can send through it to other servers, whatever address they claim to have.
+- **If your home goes offline,** other servers keep trying for a few days, so mail arrives late rather than never.
+
+The VPS needs little memory, but about 2 GB of free disk, as `mail-out` uses the mail server's image. Choose this when you add the template: moving the ports of a mail server you already have doesn't set up the rest.
 
 ## Mail apps
 
