@@ -19,6 +19,7 @@ import { secrets } from '#lib/server/api/handler.js';
 import { pollRepositories } from '#lib/server/github/poll.js';
 import { runBackupSchedules } from '#lib/server/domain/backups.js';
 import { isLocal, recheckDomains } from '#lib/server/domain/domains.js';
+import { pruneHistory } from '#lib/server/domain/history.js';
 import { reconcileTunnel } from '#lib/server/domain/public-access.js';
 import { autoscale } from '#lib/server/domain/pools.js';
 import { pruneAuditLog } from '#lib/server/domain/tokens.js';
@@ -200,7 +201,8 @@ export const init: ServerInit = () => {
 				['tunnel', () => reconcileTunnel(db, secrets)],
 				['audit-prune', () => pruneAuditLog(db)],
 				['oidc-prune', () => pruneExpiredTokens(db)],
-				['log-prune', () => pruneLogs(settings.dataDir)]
+				['log-prune', () => pruneLogs(settings.dataDir)],
+				['history-prune', () => pruneHistory(db)]
 			])
 		),
 		scheduleJob('asn', METRICS_INTERVAL_MS, () => asnData.refresh()),

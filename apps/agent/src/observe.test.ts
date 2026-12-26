@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HealthChecker } from './health';
+import { HealthChecker, PASSED_CHECK_MS } from './health';
 import { LogShipper } from './logs';
 import { observe } from './state';
 import { desiredContainer, desiredState, FakeRuntime } from './testing';
@@ -46,14 +46,42 @@ describe('HealthChecker', () => {
 			name: 'tramline-ingress-node_1',
 			labels: { 'tramline.role': 'ingress' }
 		});
-		const health = new HealthChecker(runtime, () => 'tramline-ingress-node_1');
+		let now = 0;
+		const health = new HealthChecker(
+			runtime,
+			() => 'tramline-ingress-node_1',
+			() => now
+		);
+		const check = async () => health.check(desired, await runtime.list());
+		const call = 'exec tramline-ingress-node_1 http://tl-dep_1-0:80/health';
+		const asked = () => runtime.calls.filter((c) => c === call).length;
 
-		await health.check(desired, await runtime.list());
-		expect(runtime.calls).toContain('exec tramline-ingress-node_1 http://tl-dep_1-0:80/health');
+		// every pass until it answers, which its deployment waits for
+		runtime.execExit = 1;
+		await check();
+		await check();
+		expect(asked()).toBe(2);
+		expect(health.results.get('tl-dep_1-0')).toBe(false);
+		runtime.execExit = 0;
+		await check();
 		expect(health.results.get('tl-dep_1-0')).toBe(true);
 
+		// then now and then
 		runtime.execExit = 1;
-		await health.check(desired, await runtime.list());
+		await check();
+		expect(asked()).toBe(3);
+		expect(health.results.get('tl-dep_1-0')).toBe(true);
+		now += PASSED_CHECK_MS;
+		await check();
+		expect(asked()).toBe(4);
+		expect(health.results.get('tl-dep_1-0')).toBe(false);
+
+		// and at once after a restart
+		runtime.execExit = 0;
+		await check();
+		runtime.containers.get('tl-dep_1-0')!.startedAt = '2027-01-01T00:00:00.000Z';
+		runtime.execExit = 1;
+		await check();
 		expect(health.results.get('tl-dep_1-0')).toBe(false);
 
 		await health.check(desired, []);

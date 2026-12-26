@@ -282,6 +282,9 @@ export function desiredBucket(
 	return { name: row.name, keys };
 }
 
+/** How often an unchanged count of what a bucket holds is noted as still right. */
+const USAGE_EVERY_MS = 60_000;
+
 /**
  * What a node's agent found in the Garage containers it runs. Only counts
  * for a bucket whose Garage deployment is on that node.
@@ -299,16 +302,25 @@ export function recordBucketReports(db: DbOrTx, nodeId: string, reports: BucketR
 		if (!dep || dep.nodeId !== nodeId || dep.serviceId !== row.serviceId) continue;
 
 		if (row.status !== 'deleting') {
-			db.update(bucket)
-				.set({
-					status: report.ready ? 'ready' : report.error ? 'failed' : row.status,
-					error: report.ready ? null : report.error,
-					...(report.objects !== null
-						? { objects: report.objects, bytes: report.bytes, usageAt: now }
-						: {})
-				})
-				.where(eq(bucket.id, row.id))
-				.run();
+			const status = report.ready ? 'ready' : report.error ? 'failed' : row.status;
+			const error = report.ready ? null : report.error;
+			const counted = report.objects !== null;
+			// each report repeats the last count until the agent counts again
+			const stale =
+				counted &&
+				(report.objects !== row.objects ||
+					report.bytes !== row.bytes ||
+					now.getTime() - (row.usageAt?.getTime() ?? 0) >= USAGE_EVERY_MS);
+			if (status !== row.status || error !== row.error || stale) {
+				db.update(bucket)
+					.set({
+						status,
+						error,
+						...(counted ? { objects: report.objects, bytes: report.bytes, usageAt: now } : {})
+					})
+					.where(eq(bucket.id, row.id))
+					.run();
+			}
 		}
 		const loaded = new Set(report.keys);
 		const keys = db.select().from(bucketKey).where(eq(bucketKey.bucketId, row.id)).all();

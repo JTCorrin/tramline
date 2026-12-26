@@ -114,6 +114,8 @@ export interface ManagedContainer {
 	name: string;
 	labels: Record<string, string>;
 	networks: string[];
+	/** Its address on each of them, when listing says (empty where it has none). */
+	addresses?: Record<string, string>;
 	status: 'created' | 'running' | 'restarting' | 'exited' | 'dead' | 'paused' | 'removing';
 	exitCode: number | null;
 	restartCount: number;

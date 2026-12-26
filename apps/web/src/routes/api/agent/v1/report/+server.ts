@@ -9,7 +9,7 @@ import { settings } from '#lib/server/settings.server.js';
 
 export const POST = agentEndpoint(async (node, event) => {
 	const report = await body(event, AgentReport);
-	recordReport(db, node.id, report);
+	const changed = recordReport(db, node.id, report);
 	// a spot machine about to go: its work moves now, while it still runs
 	if (report.spotNotice) {
 		noticeSpot(
@@ -18,5 +18,6 @@ export const POST = agentEndpoint(async (node, event) => {
 			report.spotNotice
 		);
 	}
-	reconcile(db, settings);
+	// one that only repeats the last leaves it to the reconciler's own timer
+	if (changed || report.spotNotice) reconcile(db, settings);
 });

@@ -32,7 +32,7 @@ The app now gets the database's address and password, and you never had to copy 
 
 ## 5. Undo something
 
-Every deployment is kept in the **Deployments** tab. Click **Rollback** on an older one to go back to it.
+The **Deployments** tab lists a service's last 50 deployments. Click **Rollback** on an older one to go back to it. Older ones are removed 30 days after they stop.
 
 ## Next
 

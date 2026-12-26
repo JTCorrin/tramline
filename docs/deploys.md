@@ -6,7 +6,7 @@ Right-click a project's canvas (or press <kbd>⌘K</kbd>) and add a service from
 
 ## Changes are staged
 
-Adding a service or changing its settings doesn't touch what's running. Changes collect on the changes bar, where you review them and click **Deploy**. Logs stream in as it happens, the new version replaces the old one without downtime, and any old deployment can be rolled back to from the service's **Deployments** tab.
+Adding a service or changing its settings doesn't touch what's running. Changes collect on the changes bar, where you review them and click **Deploy**. Logs stream in as it happens, the new version replaces the old one without downtime, and any deployment in the service's **Deployments** tab can be rolled back to.
 
 Services with a volume are the exception: the old version stops before the new one starts, since only one can use the data.
 

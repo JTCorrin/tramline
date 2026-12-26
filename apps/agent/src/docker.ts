@@ -2,6 +2,7 @@ import Docker from 'dockerode';
 import readline from 'node:readline';
 import { finished, PassThrough, type Readable } from 'node:stream';
 import { pack } from 'tar-stream';
+import { Inspections } from './inspections';
 import {
 	LABELS,
 	type ContainerRuntime,
@@ -37,6 +38,7 @@ const statusCode = (error: unknown) => (error as { statusCode?: number })?.statu
 export class DockerRuntime implements ContainerRuntime {
 	/** Image ID → `repo@sha256:…`, so listing containers doesn't inspect every image every time. */
 	#digests = new Map<string, string | null>();
+	#inspections = new Inspections<Docker.ContainerInspectInfo>();
 
 	constructor(private docker = new Docker()) {}
 
@@ -64,15 +66,24 @@ export class DockerRuntime implements ContainerRuntime {
 			all: true,
 			filters: { label: [`${LABELS.managed}=true`] }
 		});
+		this.#inspections.keepOnly(summaries.map((s) => s.Id));
 		const containers = await Promise.all(
 			summaries.map(async (summary) => {
 				try {
-					const info = await this.docker.getContainer(summary.Id).inspect();
+					const info = await this.#inspections.of(summary, () =>
+						this.docker.getContainer(summary.Id).inspect()
+					);
 					const running = info.State.Running;
 					return {
 						name: info.Name.replace(/^\//, ''),
 						labels: info.Config.Labels ?? {},
 						networks: Object.keys(info.NetworkSettings.Networks ?? {}),
+						addresses: Object.fromEntries(
+							Object.entries(summary.NetworkSettings?.Networks ?? {}).map(([name, net]) => [
+								name,
+								net.IPAddress
+							])
+						),
 						status: (info.State.Restarting
 							? 'restarting'
 							: info.State.Status) as ManagedContainer['status'],
