@@ -4,6 +4,7 @@ import { API, PER_PAGE } from './client';
 import {
 	digitalOceanAdapter,
 	dropletName,
+	MAX_RULES,
 	METADATA_ADDRESS,
 	throwawaySshKey,
 	type DigitalOceanCredentials
@@ -15,7 +16,8 @@ import {
  * exercised, and a Droplet's create action reports "in-progress" once before
  * it finishes, when the Droplet gets its public IPv4. Firewalls come back the
  * way DigitalOcean writes them: ICMP rules with ports "0", and empty lists
- * for the targets that weren't given.
+ * for the targets that weren't given. A new or changed one is "waiting"
+ * until it's been asked for twice, and only then lets its ports in.
  */
 
 const TOKEN = `dop_v1_${'a'.repeat(64)}`;
@@ -53,6 +55,9 @@ interface FakeFirewall {
 	tags: string[];
 	inbound_rules: FakeRule[];
 	outbound_rules: FakeRule[];
+	/** What it really lets in, once DigitalOcean has put it on its Droplets. */
+	live?: FakeRule[];
+	polls?: number;
 }
 interface FakeKey {
 	id: number;
@@ -71,6 +76,10 @@ let requests: string[];
 let dropletActions: string[];
 let readOnly: boolean;
 let failing: Set<string>;
+/** Methods and paths, up to an ID, this token has no scope for. */
+let unscoped: Set<string>;
+/** How the next firewall change ends. */
+let firewallEnds: 'succeeded' | 'failed' | 'waiting';
 let unavailable: Set<string>;
 let seq: number;
 
@@ -144,6 +153,8 @@ function reset() {
 	dropletActions = [];
 	readOnly = false;
 	failing = new Set();
+	unscoped = new Set();
+	firewallEnds = 'succeeded';
 	unavailable = new Set();
 	seq = 1000;
 	// someone else's Droplet in the same account
@@ -202,6 +213,19 @@ function written(rule: FakeRule, target: 'sources' | 'destinations'): FakeRule {
 	};
 }
 
+/** A firewall's body, as a create or an update leaves it: what's left out is reset. */
+const firewallFrom = (id: string, body: Partial<FakeFirewall>): FakeFirewall => ({
+	id,
+	name: body.name!,
+	status: 'waiting',
+	droplet_ids: body.droplet_ids ?? [],
+	tags: body.tags ?? [],
+	inbound_rules: (body.inbound_rules ?? []).map((r) => written(r, 'sources')),
+	outbound_rules: (body.outbound_rules ?? []).map((r) => written(r, 'destinations')),
+	polls: 0
+});
+const firewallJson = ({ live: _live, polls: _polls, ...firewall }: FakeFirewall) => firewall;
+
 async function handle(url: URL, init: RequestInit): Promise<Response> {
 	const method = init.method ?? 'GET';
 	expect(url.href.startsWith(API)).toBe(true);
@@ -212,6 +236,9 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	}
 	if (readOnly && method !== 'GET') {
 		return apiError(403, 'forbidden', 'You do not have access for the attempted action.');
+	}
+	if (unscoped.has(`${method} ${path.split('/')[0]}`) && !path.endsWith('/droplets')) {
+		return apiError(403, 'forbidden', 'You are missing the required permission');
 	}
 	const body = init.body ? JSON.parse(String(init.body)) : null;
 	let m: RegExpMatchArray | null;
@@ -248,21 +275,36 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	}
 
 	if (path === 'firewalls') {
-		if (method === 'GET') return page(url, 'firewalls', [...firewalls.values()]);
+		if (method === 'GET') {
+			return page(url, 'firewalls', [...firewalls.values()].map(firewallJson));
+		}
 		for (const tag of body.tags ?? []) {
 			if (!tags.has(tag)) return apiError(422, 'unprocessable_entity', `tag ${tag} not found`);
 		}
-		const firewall: FakeFirewall = {
-			id: `fw-${++seq}`,
-			name: body.name,
-			status: 'succeeded',
-			droplet_ids: body.droplet_ids ?? [],
-			tags: body.tags ?? [],
-			inbound_rules: (body.inbound_rules ?? []).map((r: FakeRule) => written(r, 'sources')),
-			outbound_rules: (body.outbound_rules ?? []).map((r: FakeRule) => written(r, 'destinations'))
-		};
+		const firewall = firewallFrom(`fw-${++seq}`, body);
 		firewalls.set(firewall.id, firewall);
-		return json({ firewall }, 202);
+		return json({ firewall: firewallJson(firewall) }, 202);
+	}
+	if ((m = path.match(/^firewalls\/([\w-]+)$/))) {
+		const firewall = firewalls.get(m[1]!);
+		if (!firewall) return apiError(404, 'not_found', 'firewall not found');
+		if (method === 'GET') {
+			if (firewall.status === 'waiting' && ++firewall.polls! > 1) {
+				firewall.status = firewallEnds;
+				if (firewallEnds === 'succeeded') firewall.live = firewall.inbound_rules;
+			}
+			return json({ firewall: firewallJson(firewall) });
+		}
+		if (method === 'DELETE') {
+			firewalls.delete(firewall.id);
+			return empty();
+		}
+		expect(method).toBe('PUT');
+		firewalls.set(firewall.id, {
+			...firewallFrom(firewall.id, body),
+			live: firewall.live
+		});
+		return json({ firewall: firewallJson(firewalls.get(firewall.id)!) });
 	}
 	if ((m = path.match(/^firewalls\/([\w-]+)\/(droplets|tags)$/))) {
 		const firewall = firewalls.get(m[1]!);
@@ -400,6 +442,14 @@ const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 
 const firewall = (name: string) => [...firewalls.values()].find((f) => f.name === name);
 const writes = (from: number) => requests.slice(from).filter((r) => !r.startsWith('GET'));
+/** What a Droplet lets in through its own ports firewalls: `25 0.0.0.0/0`. */
+const open = (id: string) =>
+	[...firewalls.values()]
+		.filter((f) => f.name.startsWith('tramline-ports') && f.droplet_ids.includes(Number(id)))
+		.flatMap((f) => f.live ?? [])
+		.map((r) => `${r.ports} ${r.sources!.addresses!.join(' ')}`);
+const mail = { port: 25, allow: ['0.0.0.0/0'] };
+const admin = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
 const anywhere = { addresses: ['0.0.0.0/0', '::/0'] };
 
 beforeEach(reset);
@@ -413,6 +463,8 @@ describe('DigitalOcean adapter', () => {
 			offer: 's-1vcpu-1gb',
 			pollMs: 1
 		});
+		expect(steps).toContain('setEdge');
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('no orphans');
 		// only someone else's Droplet, the firewalls and the SSH key are left
 		expect([...droplets.keys()]).toEqual([1]);
@@ -810,6 +862,213 @@ describe('DigitalOcean adapter', () => {
 			/SSH key tramline-no-login wasn't created by Tramline/
 		);
 		expect([...droplets.values()].map((d) => d.name)).toEqual(['theirs', 'do-node']);
+	});
+
+	it('opens public ports to one Droplet, through a firewall of its own', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const other = await adapter.createNode(creds(), spec({ name: 'other' }));
+		const name = `tramline-ports-${node.id}`;
+
+		// two Droplets at once don't get in each other's way
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, [admin, mail]),
+			adapter.setPorts!(creds(), other.id, [{ port: 993, allow: ['203.0.113.200/24'] }])
+		]);
+		expect(firewall(name)).toMatchObject({
+			droplet_ids: [Number(node.id)],
+			tags: [],
+			outbound_rules: []
+		});
+		// it returned once the ports were open
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0', '9443 198.51.100.0/24 203.0.113.7/32']);
+		expect(open(other.id)).toEqual(['993 203.0.113.0/24']);
+
+		// again, in another order, changes nothing
+		const before = requests.length;
+		await adapter.setPorts!(creds(), node.id, [
+			mail,
+			{ ...admin, allow: [...admin.allow].reverse() }
+		]);
+		expect(writes(before)).toEqual([]);
+
+		// other addresses, then one port fewer, in the same firewall and in one step
+		const { id } = firewall(name)!;
+		await adapter.setPorts!(creds(), node.id, [mail, { ...admin, allow: ['203.0.113.8'] }]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0', '9443 203.0.113.8/32']);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		expect(writes(before)).toEqual([`PUT firewalls/${id}`, `PUT firewalls/${id}`]);
+		expect(firewall(name)!.droplet_ids).toEqual([Number(node.id)]);
+
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(firewall(name)).toBeUndefined();
+		const closed = requests.length;
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(writes(closed)).toEqual([]);
+		expect(open(other.id)).toEqual(['993 203.0.113.0/24']);
+	});
+
+	it('keeps public ports and edge ports apart, whichever comes first', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const id = Number(node.id);
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(firewall('tramline-edge')!.droplet_ids).toEqual([id]);
+		await adapter.setEdge!(creds(), node.id, false);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		await adapter.setEdge!(creds(), node.id, true);
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(firewall('tramline-edge')!.droplet_ids).toEqual([id]);
+		expect(open(node.id)).toEqual([]);
+	});
+
+	it('says when DigitalOcean did not put a change on the Droplet, and tries again', async () => {
+		const hasty = digitalOceanAdapter({ fetch: fetcher, pollMs: 1, firewallTimeoutMs: 5 });
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail, admin]);
+		firewallEnds = 'failed';
+		await expect(adapter.setPorts!(creds(), node.id, [mail])).rejects.toThrow(
+			/couldn’t put the firewall tramline-ports-\d+ on its Droplet/
+		);
+		// the port that should be closed is still open, so asking again sends it again
+		expect(open(node.id)).toHaveLength(2);
+		firewallEnds = 'waiting';
+		await expect(hasty.setPorts!(creds(), node.id, [mail])).rejects.toThrow(/took too long/);
+		firewallEnds = 'succeeded';
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+	});
+
+	it('closes the ports even when the token cannot delete firewalls', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		unscoped.add('DELETE firewalls');
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(open(node.id)).toEqual([]);
+		// the empty firewall it had to leave opens nothing; opening again puts the Droplet back
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		unscoped.clear();
+		await adapter.setPorts!(creds(), node.id, []);
+		expect(firewall(`tramline-ports-${node.id}`)).toBeUndefined();
+	});
+
+	it('leaves Droplets and ports firewalls it did not make alone', async () => {
+		await expect(adapter.setPorts!(creds(), '1', [mail])).rejects.toThrow(
+			/theirs wasn't created by Tramline/
+		);
+		await expect(adapter.setPorts!(creds(), '1', [])).rejects.toThrow(/left alone/);
+		const node = await adapter.createNode(creds(), spec());
+		const id = Number(node.id);
+		const name = `tramline-ports-${id}`;
+		const rule = { protocol: 'tcp', ports: '25', sources: { addresses: ['203.0.113.7'] } };
+		const theirs: Partial<FakeFirewall>[] = [
+			// on another machine too, or on a tag
+			{ droplet_ids: [id, 1] },
+			{ tags: ['env:prod'] },
+			// with rules Tramline doesn't make
+			{ outbound_rules: [{ protocol: 'tcp', ports: '0', destinations: anywhere }] },
+			{ inbound_rules: [{ ...rule, protocol: 'udp' }] },
+			{ inbound_rules: [{ ...rule, ports: '8000-9000' }] },
+			{ inbound_rules: [{ ...rule, sources: anywhere }] },
+			{ inbound_rules: [{ ...rule, sources: { ...rule.sources, tags: ['env:prod'] } }] }
+		];
+		for (const change of theirs) {
+			const made = {
+				id: 'fw-theirs',
+				name,
+				status: 'succeeded',
+				droplet_ids: [id],
+				tags: [],
+				inbound_rules: [rule],
+				outbound_rules: [],
+				...change
+			};
+			firewalls.set('fw-theirs', made);
+			for (const ports of [[mail], []]) {
+				await expect(adapter.setPorts!(creds(), node.id, ports)).rejects.toThrow(
+					new RegExp(`firewall ${name} wasn't created by Tramline`)
+				);
+			}
+			expect(firewalls.get('fw-theirs')).toBe(made);
+		}
+		// removing the node leaves it too
+		await adapter.destroyNode(creds(), node.id);
+		expect(firewalls.has('fw-theirs')).toBe(true);
+	});
+
+	it('leaves one ports firewall when two calls each made one', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, [mail]),
+			adapter.setPorts!(creds(), node.id, [admin])
+		]);
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
+		await Promise.all([
+			adapter.setPorts!(creds(), node.id, []),
+			adapter.setPorts!(creds(), node.id, [])
+		]);
+		expect([...firewalls.values()].map((f) => f.name)).toEqual(['tramline-mesh']);
+	});
+
+	it('removes the ports firewall with the Droplet, also when a try stopped half-way', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), node.id, [mail]);
+		unscoped.add('DELETE firewalls');
+		// a token that can't delete firewalls doesn't keep the node from being removed
+		await adapter.destroyNode(creds(), node.id);
+		expect(droplets.has(Number(node.id))).toBe(false);
+		expect(firewall(`tramline-ports-${node.id}`)?.droplet_ids ?? []).toEqual([]);
+		unscoped.clear();
+		await adapter.destroyNode(creds(), node.id);
+		expect(firewall(`tramline-ports-${node.id}`)).toBeUndefined();
+
+		// a Droplet that went away by itself
+		const second = await adapter.createNode(creds(), spec());
+		await adapter.setPorts!(creds(), second.id, [mail]);
+		droplets.delete(Number(second.id));
+		await expect(adapter.setPorts!(creds(), second.id, [mail])).rejects.toThrow(
+			`There is no Droplet ${second.id}`
+		);
+		await adapter.setPorts!(creds(), second.id, []);
+		expect(firewall(`tramline-ports-${second.id}`)).toBeUndefined();
+	});
+
+	it('explains DigitalOcean’s firewall limits and errors, and changes nothing', async () => {
+		const node = await adapter.createNode(creds(), spec());
+		const before = requests.length;
+		await expect(
+			adapter.setPorts!(
+				creds(),
+				node.id,
+				Array.from({ length: MAX_RULES + 1 }, (_, n) => ({ ...mail, port: 1000 + n }))
+			)
+		).rejects.toThrow(/allows 50 rules in a firewall, and this Droplet's public ports need 51/);
+		// every range of 1 to 32 addresses in two documentation blocks: 1,008 of them
+		const allow = ['203.0.113', '198.51.100'].flatMap((block) =>
+			[32, 31, 30, 29, 28, 27].flatMap((bits) =>
+				Array.from(
+					{ length: 2 ** (bits - 24) },
+					(_, n) => `${block}.${n * 2 ** (32 - bits)}/${bits}`
+				)
+			)
+		);
+		await expect(adapter.setPorts!(creds(), node.id, [{ port: 25, allow }])).rejects.toThrow(
+			/allows 1000 addresses in a firewall rule, and port 25 lists 1008/
+		);
+		for (const allow of [[], ['somewhere'], ['203.0.113.300'], ['203.0.113.0/33']]) {
+			await expect(adapter.setPorts!(creds(), node.id, [{ port: 25, allow }])).rejects.toThrow(
+				/nobody allowed|isn't an IPv4 address/
+			);
+		}
+		expect(writes(before)).toEqual([]);
+		readOnly = true;
+		await expect(adapter.setPorts!(creds(), node.id, [mail])).rejects.toThrow(/may be read-only/);
+		readOnly = false;
+		// the same port twice is one port, and anyone includes everyone
+		await adapter.setPorts!(creds(), node.id, [mail, { port: 25, allow: ['203.0.113.7'] }]);
+		expect(open(node.id)).toEqual(['25 0.0.0.0/0']);
 	});
 
 	it('names Droplets the way hostnames allow', () => {

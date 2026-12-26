@@ -35,17 +35,19 @@ In the [DigitalOcean control panel](https://cloud.digitalocean.com/), go to **AP
 
 For its scopes, choose **Full Access**, or **Custom Scopes** with exactly these:
 
-| Resource   | Scopes               | Why                                                                  |
-| ---------- | -------------------- | -------------------------------------------------------------------- |
-| droplet    | create, read, delete | the nodes                                                            |
-| firewall   | create, read, update | `tramline-mesh` and `tramline-edge`, and adding Droplets to the edge |
-| ssh_key    | create, read         | the throwaway key, so no root password is emailed                    |
-| tag        | create, read         | the `tramline` tag that marks Tramline's Droplets                    |
-| image      | read                 | the Ubuntu image                                                     |
-| actions    | read                 | waiting for a Droplet to be created                                  |
-| regions    | read                 | regions                                                              |
-| sizes      | read                 | sizes and their prices                                               |
-| spaces_key | create, read, delete | only for [buckets](#buckets-optional): a key per service             |
+| Resource   | Scopes                       | Why                                                                                                      |
+| ---------- | ---------------------------- | -------------------------------------------------------------------------------------------------------- |
+| droplet    | create, read, delete         | the nodes                                                                                                |
+| firewall   | create, read, update, delete | `tramline-mesh`, `tramline-edge`, and a firewall per Droplet with [public ports](#what-tramline-creates) |
+| ssh_key    | create, read                 | the throwaway key, so no root password is emailed                                                        |
+| tag        | create, read                 | the `tramline` tag that marks Tramline's Droplets                                                        |
+| image      | read                         | the Ubuntu image                                                                                         |
+| actions    | read                         | waiting for a Droplet to be created                                                                      |
+| regions    | read                         | regions                                                                                                  |
+| sizes      | read                         | sizes and their prices                                                                                   |
+| spaces_key | create, read, delete         | only for [buckets](#buckets-optional): a key per service                                                 |
+
+`firewall` **delete** is only used for public ports. A token made without it still closes them, but leaves an empty firewall behind, which does nothing. A token's scopes are easiest to change by making a new one and editing the account.
 
 Copy the token (it starts with `dop_v1_`): it is shown once. Enter it under Nodes → Compute accounts → DigitalOcean. Tramline stores it encrypted and never shows it again. Testing the account checks the token with a read; whether it can write only shows when the first Droplet is created.
 
@@ -86,8 +88,9 @@ Droplets enroll over the internet, so Tramline needs an address they can reach. 
 - **The address:** every Droplet has a public IPv4 (Tramline asks for public networking), and keeps it until it's deleted, even while powered off. Cloud-init reads it from the Droplet's metadata service and offers it as the node's mesh endpoint, so nodes elsewhere reach it directly. Tramline doesn't use a reserved IP: one can only be assigned once the Droplet is running, traffic to it arrives on the Droplet's anchor address while replies leave from its own address (which breaks WireGuard without routing changes), and an unassigned one is billed.
 - **Mesh:** the cloud firewall `tramline-mesh` (made once per account) applies to the tag `tramline`, so every node gets it as it's created. It lets in UDP 51820 from anywhere and nothing else, so SSH is closed too, and lets everything out.
 - **Edge nodes:** turning on a node's Edge switch adds that Droplet, by ID, to a second firewall, `tramline-edge` (made the first time). It lets in TCP 80 and 443 from anywhere; DigitalOcean combines the rules of every firewall on a Droplet. Turning it off takes the Droplet out; the firewall stays. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private.
+- **Public ports:** when a service on the node opens public TCP ports (a mail server's, say), Tramline makes a firewall for that Droplet alone, `tramline-ports-<Droplet ID>`. It lets in those ports, each from the addresses the service allows. Tramline changes it when the ports change, and deletes it when the last one closes or the node is removed. DigitalOcean allows 50 rules in a firewall, so 50 public ports on a Droplet.
 - **Safety:** Tramline only lists, deletes and changes Droplets with its tag, so a token for a shared account still can't delete your other Droplets. Don't put the `tramline` tag on a Droplet of your own: Tramline would treat it as a node, and the mesh firewall would apply to it. A create that fails removes the Droplet.
-  - DigitalOcean firewalls and SSH keys have no labels, so Tramline recognises its own by their contents: a firewall with its name and exactly the rules it gives it (and, for `tramline-edge`, applied to no tag), and an ed25519 key with its name whose comment is `tramline-no-login`. It won't use or change one with those names that doesn't match. To open more ports on nodes, add a firewall of your own rather than editing Tramline's; editing them makes Tramline refuse to use them.
+  - DigitalOcean firewalls and SSH keys have no labels, so Tramline recognises its own by their contents: a firewall with its name and exactly the rules it gives it (and, for `tramline-edge`, applied to no tag), a firewall named after a Droplet's ID that applies to that Droplet alone, to no tag, and only lets in single TCP ports from IPv4 addresses, and an ed25519 key with its name whose comment is `tramline-no-login`. It won't use or change one with those names that doesn't match. To open more ports on nodes, add a firewall of your own rather than editing Tramline's; editing them makes Tramline refuse to use them.
 
 ## Not supported
 
@@ -101,6 +104,6 @@ TRAMLINE_DIGITALOCEAN_TOKEN=… TRAMLINE_DIGITALOCEAN_REGION=nyc3 TRAMLINE_DIGIT
   pnpm --filter @tramline/adapter-digitalocean test
 ```
 
-It creates a Droplet of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls, the tag and the SSH key stay, for the next run.
+It creates a Droplet of that size, checks that it's listed, opens and closes its edge ports and public ports, deletes it, and checks nothing is left behind. The firewalls `tramline-mesh` and `tramline-edge`, the tag and the SSH key stay, for the next run.
 
 Adding `TRAMLINE_DIGITALOCEAN_SPACES_KEY`, `TRAMLINE_DIGITALOCEAN_SPACES_SECRET` and optionally `TRAMLINE_DIGITALOCEAN_SPACES_REGION` (default `ams3`) also makes a `tl-conformance-…` Space, issues and revokes two keys, and deletes it again. Note that this starts the Spaces subscription if the account has none.

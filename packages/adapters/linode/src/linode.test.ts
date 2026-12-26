@@ -1,4 +1,9 @@
-import { conformance, HOURS_PER_MONTH, type NodeSpec } from '@tramline/adapter-sdk';
+import {
+	conformance,
+	HOURS_PER_MONTH,
+	type MachinePort,
+	type NodeSpec
+} from '@tramline/adapter-sdk';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { API, PAGE_SIZE } from './client';
 import {
@@ -9,6 +14,7 @@ import {
 	linodeUserData,
 	LOCAL_PUBLIC_ADDRESS,
 	MESH_FIREWALL,
+	portsFirewall,
 	publicIpv4,
 	TAG,
 	type LinodeCredentials
@@ -20,7 +26,8 @@ import {
  * whatever page size is asked for, so paging is exercised; `X-Filter` is
  * honoured for the fields the adapter filters on. Like Linode, a Linode is
  * in at most one enabled firewall, and deleting one takes it out of its
- * firewall.
+ * firewall. Deleting a firewall that's in use works, and leaves its Linodes
+ * without one, as Linode's does.
  */
 
 const TOKEN = 'a1'.repeat(32);
@@ -64,6 +71,14 @@ let readOnly: boolean;
 /** What the next create does wrong. */
 let createFault: null | 'server-error-after-create' | 'no-firewall' | 'no-ipv4' | 'linode-only';
 let transferDown: boolean;
+/** Calls (`<method> <path>`) that fail once with a 500, before or after they did their work. */
+let failing: Map<string, 'before' | 'after'>;
+/** How many firewalls the account can have. */
+let maxFirewalls: number;
+/** How many more times a deleted Linode is still found. */
+let lingers: number;
+/** What lets connections in to the first Linode made, after each change. */
+let history: string[][];
 let seq: number;
 
 const ALL = ['Linodes', 'Metadata', 'Cloud Firewall', 'Block Storage'];
@@ -169,6 +184,10 @@ function reset() {
 	readOnly = false;
 	createFault = null;
 	transferDown = false;
+	failing = new Map();
+	maxFirewalls = 100;
+	lingers = 0;
+	history = [];
 	seq = 1000;
 	// someone else's Linode on the same account
 	linodes.set(1, {
@@ -213,7 +232,44 @@ function filtered<T extends object>(init: RequestInit, all: Iterable<T>) {
 	);
 }
 
-const firewallView = (f: FakeFirewall) => ({ ...f, created: '2026-01-01T00:00:00' });
+const firewallView = (f: FakeFirewall) => ({
+	...f,
+	created: '2026-01-01T00:00:00',
+	entities: [...linodes.values()]
+		.filter((l) => l.firewalls.includes(f.id))
+		.map((l) => ({ id: l.id, type: 'linode', label: l.label }))
+});
+
+/** What Linode checks about a firewall's rules; null when they're fine. */
+function ruleProblem(rules: FakeFirewall['rules']) {
+	const all = [...rules.inbound, ...rules.outbound];
+	if (all.length > 25) return 'A Firewall may have up to 25 rules';
+	for (const rule of all) {
+		const { ipv4, ipv6 } = (rule.addresses ?? {}) as { ipv4?: string[]; ipv6?: string[] };
+		if (ipv4?.length === 0 || ipv6?.length === 0) return 'Must not be an empty list';
+		if ((ipv4?.length ?? 0) + (ipv6?.length ?? 0) > 255) return 'Too many addresses';
+		if (ipv4?.some((ip) => !/^\d+(\.\d+){3}\/\d+$/.test(ip))) return 'Must be in IP/mask format';
+		const label = String(rule.label ?? 'none').length;
+		if (label < 3 || label > 32) return 'Label must be 3 to 32 characters';
+	}
+	return null;
+}
+
+/** What's open to a Linode: `51820`, `80, 443`, `25 from 203.0.113.7/32`; everything without a firewall. */
+function openTo(linode: FakeLinode | undefined) {
+	if (!linode) return ['gone'];
+	const enabled = linode.firewalls
+		.map((id) => firewalls.get(id))
+		.filter((f) => f?.status === 'enabled');
+	if (!enabled.length) return ['everything'];
+	return enabled.flatMap((f) =>
+		f!.rules.inbound.map((rule) => {
+			const { ipv4 } = (rule.addresses ?? {}) as { ipv4?: string[] };
+			const from = (ipv4 ?? ['0.0.0.0/0']).join(' ');
+			return from === '0.0.0.0/0' ? String(rule.ports) : `${rule.ports} from ${from}`;
+		})
+	);
+}
 const linodeView = ({ firewalls: _f, body: _b, ...l }: FakeLinode) => l;
 
 function attach(linode: FakeLinode, ids: number[]) {
@@ -224,6 +280,22 @@ function attach(linode: FakeLinode, ids: number[]) {
 }
 
 async function handle(url: URL, init: RequestInit): Promise<Response> {
+	const call = `${init.method ?? 'GET'} ${url.pathname.replace(/^\/v4\//, '')}`;
+	const fault = failing.get(call);
+	failing.delete(call);
+	if (fault === 'before') {
+		requests.push(call);
+		return apiError(500, 'Internal server error');
+	}
+	const response = await answer(url, init);
+	if (!call.startsWith('GET')) {
+		const first = [...linodes.values()].find((l) => l.tags.includes(TAG));
+		if (first) history.push(openTo(first));
+	}
+	return fault === 'after' ? apiError(500, 'Internal server error') : response;
+}
+
+async function answer(url: URL, init: RequestInit): Promise<Response> {
 	const method = init.method ?? 'GET';
 	expect(url.href.startsWith(API)).toBe(true);
 	const path = url.pathname.replace(/^\/v4\//, '');
@@ -265,6 +337,12 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 		if ([...firewalls.values()].some((f) => f.label === body.label)) {
 			return apiError(400, 'Label must be unique among your Cloud Firewalls', 'label');
 		}
+		expect(body.label).toMatch(/^[a-zA-Z]((?!--|__|\.\.)[a-zA-Z0-9-_.]){2,31}$/);
+		if (firewalls.size >= maxFirewalls) {
+			return apiError(400, 'You have reached the maximum number of firewalls');
+		}
+		const problem = ruleProblem({ outbound: [], ...body.rules });
+		if (problem) return apiError(400, problem, 'rules');
 		expect(body.rules.inbound_policy).toBe('DROP');
 		const firewall: FakeFirewall = {
 			id: ++seq,
@@ -278,8 +356,16 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	}
 	if ((m = path.match(/^networking\/firewalls\/(\d+)\/rules$/))) {
 		const firewall = firewalls.get(Number(m[1]))!;
+		const problem = ruleProblem(body);
+		if (problem) return apiError(400, problem, 'rules');
 		firewall.rules = body;
 		return json(firewall.rules);
+	}
+	if ((m = path.match(/^networking\/firewalls\/(\d+)$/)) && method === 'DELETE') {
+		const id = Number(m[1]);
+		if (!firewalls.delete(id)) return apiError(404, 'Not found');
+		for (const l of linodes.values()) l.firewalls = l.firewalls.filter((f) => f !== id);
+		return json({});
 	}
 
 	if (path === 'linode/instances' && method === 'GET') {
@@ -361,9 +447,16 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 	if ((m = path.match(/^linode\/instances\/(\d+)$/))) {
 		const linode = linodes.get(Number(m[1]));
 		if (!linode) return apiError(404, 'Not found');
-		if (method === 'GET') return json(linodeView(linode));
+		if (method === 'GET') {
+			if (linode.status === 'deleting' && lingers-- <= 0) {
+				linodes.delete(linode.id);
+				return apiError(404, 'Not found');
+			}
+			return json(linodeView(linode));
+		}
 		if (method === 'DELETE') {
-			linodes.delete(linode.id);
+			if (lingers > 0) linode.status = 'deleting';
+			else linodes.delete(linode.id);
 			return json({});
 		}
 	}
@@ -373,7 +466,7 @@ async function handle(url: URL, init: RequestInit): Promise<Response> {
 const fetcher = (async (input: string | URL | Request, init: RequestInit = {}) =>
 	handle(new URL(String(input)), init)) as typeof fetch;
 
-const adapter = linodeAdapter({ fetch: fetcher });
+const adapter = linodeAdapter({ fetch: fetcher, pollMs: 1, goneTimeoutMs: 50 });
 
 const spec = (overrides: Partial<NodeSpec> = {}): NodeSpec => ({
 	name: 'linode-node',
@@ -405,6 +498,7 @@ describe('Linode adapter', () => {
 			pollMs: 1
 		});
 		expect(steps).toContain('setEdge');
+		expect(steps).toContain('setPorts');
 		expect(steps).toContain('no orphans');
 		// only someone else's Linode and the two firewalls are left
 		expect([...linodes.keys()]).toEqual([1]);
@@ -722,6 +816,273 @@ describe('Linode adapter', () => {
 		await adapter.destroyNode(creds(), node.id);
 		await adapter.setEdge!(creds(), node.id, false);
 		await expect(adapter.setEdge!(creds(), node.id, true)).rejects.toThrow(/no Linode/);
+	});
+
+	describe('public ports', () => {
+		const MAIL: MachinePort = { port: 25, allow: ['0.0.0.0/0'] };
+		const IMAPS: MachinePort = { port: 993, allow: ['0.0.0.0/0'] };
+		const ADMIN: MachinePort = { port: 9443, allow: ['203.0.113.7', '198.51.100.0/24'] };
+		const ADMIN_OPEN = '9443 from 198.51.100.0/24 203.0.113.7/32';
+
+		/** A new node, with `history` starting from now. */
+		const make = async (name = 'mail') => {
+			const { id } = await adapter.createNode(creds(), spec({ name }));
+			history = [];
+			return { id, linode: linodes.get(Number(id))! };
+		};
+		const labels = () => [...firewalls.values()].map((f) => f.label).sort();
+
+		it('opens ports in a firewall of the Linode’s own, and goes back when they close', async () => {
+			const { id, linode } = await make();
+			const other = await adapter.createNode(creds(), spec({ name: 'other' }));
+			const before = requests.length;
+			await adapter.setPorts!(creds(), id, [ADMIN, MAIL]);
+			const own = firewall(portsFirewall(id))!;
+			expect(own).toMatchObject({
+				tags: [TAG],
+				rules: { inbound_policy: 'DROP', outbound_policy: 'ACCEPT', outbound: [] }
+			});
+			expect(own.rules.inbound[1]).toEqual({
+				action: 'ACCEPT',
+				protocol: 'TCP',
+				ports: '25',
+				addresses: { ipv4: ['0.0.0.0/0'] },
+				label: 'tramline-port-25',
+				description: 'Tramline: a service’s public port 25'
+			});
+			expect(openTo(linode)).toEqual(['51820', '25', ADMIN_OPEN]);
+			// complete before the Linode moves into it
+			expect(writes(before)).toEqual([
+				'POST networking/firewalls',
+				`PUT linode/instances/${id}/firewalls`
+			]);
+			expect(openTo(linodes.get(Number(other.id)))).toEqual(['51820']);
+
+			// the same again, in another order and spelling: nothing changes
+			const again = requests.length;
+			await adapter.setPorts!(creds(), id, [
+				MAIL,
+				{ port: 9443, allow: ['198.51.100.9/24', '203.0.113.7/32', '203.0.113.7'] }
+			]);
+			expect(writes(again)).toEqual([]);
+
+			// back to the shared one first, then its own goes
+			const closing = requests.length;
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(closing)).toEqual([
+				`PUT linode/instances/${id}/firewalls`,
+				`DELETE networking/firewalls/${own.id}`
+			]);
+			expect(linode.firewalls).toEqual([firewall(MESH_FIREWALL)!.id]);
+			expect(labels()).toEqual([MESH_FIREWALL]);
+			const closed = requests.length;
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(closed)).toEqual([]);
+			expect(history.every((open) => open.includes('51820'))).toBe(true);
+		});
+
+		it('changes who can connect, and drops one port of several, in one call', async () => {
+			const { id, linode } = await make();
+			await adapter.setPorts!(creds(), id, [MAIL, IMAPS, ADMIN]);
+			history = [];
+			const before = requests.length;
+			await adapter.setPorts!(creds(), id, [MAIL, IMAPS, { ...ADMIN, allow: ['203.0.113.8'] }]);
+			expect(openTo(linode)).toEqual(['51820', '25', '993', '9443 from 203.0.113.8/32']);
+			await adapter.setPorts!(creds(), id, [MAIL, ADMIN]);
+			expect(openTo(linode)).toEqual(['51820', '25', ADMIN_OPEN]);
+			const rules = `PUT networking/firewalls/${firewall(portsFirewall(id))!.id}/rules`;
+			expect(writes(before)).toEqual([rules, rules]);
+			expect(history.every((open) => open.includes('51820') && open.includes('25'))).toBe(true);
+		});
+
+		it('keeps edge ports and public ports apart, whichever comes first', async () => {
+			const { id, linode } = await make();
+			await adapter.setEdge!(creds(), id, true);
+			history = [];
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			expect(openTo(linode)).toEqual(['51820', '80, 443', '25']);
+			await adapter.setPorts!(creds(), id, [IMAPS]);
+			expect(openTo(linode)).toEqual(['51820', '80, 443', '993']);
+			await adapter.setPorts!(creds(), id, []);
+			expect(linode.firewalls).toEqual([firewall(EDGE_FIREWALL)!.id]);
+			expect(history.every((open) => open.includes('80, 443'))).toBe(true);
+
+			await adapter.setEdge!(creds(), id, false);
+			await adapter.setPorts!(creds(), id, [MAIL, ADMIN]);
+			history = [];
+			await adapter.setEdge!(creds(), id, true);
+			expect(openTo(linode)).toEqual(['51820', '80, 443', '25', ADMIN_OPEN]);
+			const again = requests.length;
+			await adapter.setEdge!(creds(), id, true);
+			expect(writes(again)).toEqual([]);
+			await adapter.setEdge!(creds(), id, false);
+			await adapter.setEdge!(creds(), id, false);
+			expect(openTo(linode)).toEqual(['51820', '25', ADMIN_OPEN]);
+			expect(history.every((open) => open.includes('25'))).toBe(true);
+			await adapter.setPorts!(creds(), id, []);
+			expect(linode.firewalls).toEqual([firewall(MESH_FIREWALL)!.id]);
+			expect(labels()).toEqual([EDGE_FIREWALL, MESH_FIREWALL]);
+		});
+
+		it('finishes on the next try, whichever call failed', async () => {
+			for (const when of ['before', 'after'] as const) {
+				const { id, linode } = await make(`mail-${when}`);
+				const fails = async (call: string, ports: MachinePort[]) => {
+					failing.set(call, when);
+					await expect(adapter.setPorts!(creds(), id, ports)).rejects.toThrow(
+						/Internal server error/
+					);
+					expect(openTo(linode)).toContain('51820');
+					await adapter.setPorts!(creds(), id, ports);
+				};
+				const move = `PUT linode/instances/${id}/firewalls`;
+				await fails('POST networking/firewalls', [MAIL]);
+				expect(openTo(linode)).toEqual(['51820', '25']);
+				await adapter.setPorts!(creds(), id, []);
+				await fails(move, [MAIL]);
+				expect(openTo(linode)).toEqual(['51820', '25']);
+				await fails(`PUT networking/firewalls/${firewall(portsFirewall(id))!.id}/rules`, [IMAPS]);
+				expect(openTo(linode)).toEqual(['51820', '993']);
+				await fails(move, []);
+				expect(openTo(linode)).toEqual(['51820']);
+				await adapter.setPorts!(creds(), id, [MAIL]);
+				await fails(`DELETE networking/firewalls/${firewall(portsFirewall(id))!.id}`, []);
+				expect(openTo(linode)).toEqual(['51820']);
+				expect(labels()).toEqual([MESH_FIREWALL]);
+			}
+		});
+
+		it('replaces what an unfinished try, or anyone else, left in the Linode’s own firewall', async () => {
+			const { id, linode } = await make();
+			await expect(async () => {
+				failing.set(`PUT linode/instances/${id}/firewalls`, 'before');
+				await adapter.setPorts!(creds(), id, [MAIL, ADMIN]);
+			}).rejects.toThrow(/Internal server error/);
+			await adapter.setPorts!(creds(), id, [IMAPS]);
+			expect(openTo(linode)).toEqual(['51820', '993']);
+
+			const own = firewall(portsFirewall(id))!;
+			own.rules.inbound_policy = 'ACCEPT';
+			await adapter.setPorts!(creds(), id, [IMAPS]);
+			expect(own.rules.inbound_policy).toBe('DROP');
+			own.status = 'disabled';
+			await expect(adapter.setPorts!(creds(), id, [IMAPS])).rejects.toThrow(/is disabled/);
+		});
+
+		it('puts a Linode that has no firewall back behind one', async () => {
+			const { id, linode } = await make();
+			linode.firewalls = [];
+			await adapter.setPorts!(creds(), id, []);
+			expect(openTo(linode)).toEqual(['51820']);
+		});
+
+		it('leaves Linodes and firewalls alone that aren’t Tramline’s', async () => {
+			const { id, linode } = await make();
+			const foreign = {
+				id: 7,
+				label: 'office',
+				status: 'enabled',
+				tags: [],
+				rules: { inbound_policy: 'DROP', outbound_policy: 'ACCEPT', inbound: [], outbound: [] }
+			};
+			const mesh = linode.firewalls;
+			firewalls.set(7, foreign);
+			const before = requests.length;
+			await expect(adapter.setPorts!(creds(), '1', [MAIL])).rejects.toThrow(
+				/theirs wasn't created by Tramline/
+			);
+			await expect(adapter.setPorts!(creds(), '1', [])).rejects.toThrow(/left alone/);
+			linode.firewalls = [7];
+			for (const ports of [[MAIL], []]) {
+				await expect(adapter.setPorts!(creds(), id, ports)).rejects.toThrow(
+					/behind the firewall office, which Tramline didn't add/
+				);
+			}
+			// one with the name Tramline would use
+			linode.firewalls = mesh;
+			foreign.label = portsFirewall(id);
+			await expect(adapter.setPorts!(creds(), id, [MAIL])).rejects.toThrow(
+				/wasn't created by Tramline, so it was left alone/
+			);
+			await adapter.setPorts!(creds(), id, []);
+			expect(writes(before)).toEqual([]);
+			await adapter.destroyNode(creds(), id);
+			expect(firewalls.get(7)).toBe(foreign);
+		});
+
+		it('says when ports need more than Linode allows, before changing anything', async () => {
+			const { id, linode } = await make();
+			const ports = (count: number) =>
+				Array.from({ length: count }, (_, i) => ({ port: 5000 + i, allow: ['0.0.0.0/0'] }));
+			const before = requests.length;
+			await expect(adapter.setPorts!(creds(), id, ports(24))).rejects.toThrow(
+				/need 26 rules, and a Cloud Firewall holds 25\. Open fewer ports on mail/
+			);
+			expect(writes(before)).toEqual([]);
+			// the most there's room for, and it can still become an edge node
+			await adapter.setPorts!(creds(), id, ports(23));
+			await adapter.setEdge!(creds(), id, true);
+			expect(firewall(portsFirewall(id))!.rules.inbound).toHaveLength(25);
+
+			// 255 addresses a rule
+			const allow = Array.from({ length: 256 }, (_, i) => `203.0.113.${i}`);
+			await adapter.setPorts!(creds(), id, [{ port: 25, allow }]);
+			expect(openTo(linode)).toHaveLength(4);
+
+			const second = await make('second');
+			maxFirewalls = firewalls.size;
+			await expect(adapter.setPorts!(creds(), second.id, [MAIL])).rejects.toThrow(
+				/reached a Linode limit: .*Cloud Firewall of its own/
+			);
+			expect(openTo(second.linode)).toEqual(['51820']);
+		});
+
+		it('has nothing to close on a Linode that’s gone, and can’t open anything', async () => {
+			await adapter.setPorts!(creds(), '424242', []);
+			await expect(adapter.setPorts!(creds(), '424242', [MAIL])).rejects.toThrow(
+				/There is no Linode 424242/
+			);
+			await expect(adapter.setPorts!(creds(), 'x/y', [])).rejects.toThrow(/isn't a Linode ID/);
+		});
+
+		it('deletes the Linode’s own firewall with it, once the Linode is gone', async () => {
+			const { id } = await make();
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			const own = `DELETE networking/firewalls/${firewall(portsFirewall(id))!.id}`;
+			lingers = 2;
+			const before = requests.length;
+			await adapter.destroyNode(creds(), id);
+			expect(writes(before)).toEqual([`DELETE linode/instances/${id}`, own]);
+			// never open to everything while it was going
+			expect(history.flat()).not.toContain('everything');
+			expect(labels()).toEqual([MESH_FIREWALL]);
+			await adapter.destroyNode(creds(), id);
+
+			// a Linode that takes too long, then one whose firewall wouldn't go
+			const slow = await make('slow');
+			await adapter.setPorts!(creds(), slow.id, [MAIL]);
+			lingers = Infinity;
+			await expect(adapter.destroyNode(creds(), slow.id)).rejects.toThrow(
+				/still deleting slow, so its firewall tramline-ports-\d+ is still there/
+			);
+			lingers = 0;
+			failing.set(`DELETE networking/firewalls/${firewall(portsFirewall(slow.id))!.id}`, 'before');
+			await expect(adapter.destroyNode(creds(), slow.id)).rejects.toThrow(/Internal server error/);
+			expect(linodes.has(Number(slow.id))).toBe(false);
+			await adapter.destroyNode(creds(), slow.id);
+			expect(labels()).toEqual([MESH_FIREWALL]);
+		});
+
+		it('keeps a Linode’s own firewall while someone else’s machine is in it', async () => {
+			const { id } = await make();
+			await adapter.setPorts!(creds(), id, [MAIL]);
+			const own = firewall(portsFirewall(id))!;
+			linodes.get(1)!.firewalls = [own.id];
+			await adapter.setPorts!(creds(), id, []);
+			await adapter.destroyNode(creds(), id);
+			expect(firewalls.has(own.id)).toBe(true);
+			expect(linodes.get(1)!.firewalls).toEqual([own.id]);
+		});
 	});
 
 	it('leaves a Linode alone that someone put behind their own firewall', async () => {

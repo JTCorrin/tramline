@@ -52,6 +52,9 @@ Servers enroll over the internet, so Tramline needs an address they can reach. T
   - The address is set to be deleted with the server, so removing the node leaves nothing billed.
 - **Mesh:** the firewall `tramline-mesh` (made once per project) is applied to every node. It lets in UDP 51820 from anywhere and nothing else, so SSH is closed too. A node's address is known before it boots, and it offers that as its mesh endpoint, so nodes elsewhere reach it directly. Rules you add to the firewall stay.
 - **Edge nodes:** turning on a node's Edge switch applies a second firewall, `tramline-edge` (made the first time), to that server only. It lets in TCP 80 and 443 from anywhere; Hetzner combines the rules of every firewall on a server. Turning it off removes the firewall from the server; the firewall stays. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private.
+- **Public ports:** when a service on the node opens public TCP ports (a mail server's, say), Tramline makes a firewall for that server alone, `tramline-ports-<server ID>`, with the label `tramline=ports`. It lets in those ports, each from the addresses the service allows. Tramline changes it when the ports change, and deletes it when the last one closes or the node is removed.
+  - Don't edit this firewall: Tramline replaces its rules. If you apply it to other servers, Tramline stops changing it and says so. To open more ports, add a firewall of your own.
+  - Hetzner allows 5 firewalls on a server and 50 across all your projects. A firewall holds 50 rules and 500 different addresses. Tramline says so when a limit is reached.
 - **Safety:** Tramline only lists, deletes and changes servers with its label, so a token for a shared project still can't delete your other servers. It won't use a firewall or SSH key with its names unless it made them. A create that fails removes what it made.
 
 ## Buckets (optional)
@@ -78,6 +81,6 @@ TRAMLINE_HETZNER_TOKEN=… TRAMLINE_HETZNER_REGION=fsn1 TRAMLINE_HETZNER_OFFER=c
   pnpm --filter @tramline/adapter-hetzner test
 ```
 
-It creates a server of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls and the SSH key stay, for the next run.
+It creates a server of that size, checks that it's listed, opens and closes its edge ports and public ports, deletes it, and checks nothing is left behind. The firewalls `tramline-mesh` and `tramline-edge` and the SSH key stay, for the next run.
 
 With `TRAMLINE_HETZNER_S3_KEY` and `TRAMLINE_HETZNER_S3_SECRET` (and `TRAMLINE_HETZNER_S3_LOCATION`, default `fsn1`) set, it also runs the storage suite: it makes a `tl-conformance-…` bucket, issues the account's key twice, and deletes the bucket again.

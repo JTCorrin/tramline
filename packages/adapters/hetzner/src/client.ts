@@ -14,6 +14,8 @@ export interface ClientOptions {
 	/** How often to check a running action; tests make it fast. */
 	pollMs?: number;
 	actionTimeoutMs?: number;
+	/** How long Hetzner may take to notice that a firewall is off its server. */
+	detachTimeoutMs?: number;
 }
 
 /** A Hetzner error, with the code Hetzner gives (`not_found`, `uniqueness_error`, …). */

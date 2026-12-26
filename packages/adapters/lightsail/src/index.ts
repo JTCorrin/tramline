@@ -7,7 +7,9 @@ import {
 	sanitizeMachineName,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	cidr,
+	portSources
 } from '@tramline/adapter-sdk';
 import { throwawaySshKey } from '@tramline/adapter-sdk/ssh';
 import { z } from 'zod';
@@ -27,7 +29,8 @@ import { lightsailStorage } from './storage';
  * sometimes HTTP, by default), and its metadata service to IMDSv2 tokens
  * with a hop limit of 1, so a container on Docker's bridge network can't
  * read the user data with the join token. An edge node also gets TCP 80 and
- * 443. A create that fails part-way deletes the instance.
+ * 443, and a node whose services have public ports gets those. A create that
+ * fails part-way deletes the instance.
  *
  * Lightsail installs an SSH key on every instance; Tramline gives it
  * `tramline-no-login`, a key it imports once per region and whose private
@@ -53,6 +56,12 @@ export const KEY_PAIR = 'tramline-no-login';
 const HOME_REGION = 'us-east-1';
 const MAX_VCPUS = 16;
 const ANYWHERE = ['0.0.0.0/0'];
+/**
+ * The IPv4 rules an instance's firewall holds. AWS counts source addresses,
+ * so a port open to three takes three.
+ * https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-firewall-and-port-mappings-in-amazon-lightsail.html
+ */
+export const MAX_RULES = 60;
 /** The instance's public IPv4 address, from its metadata service (IMDSv2). */
 export const METADATA_ADDRESS =
 	'curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $(curl -fsS --max-time 5 -X PUT -H \'X-aws-ec2-metadata-token-ttl-seconds: 60\' http://169.254.169.254/latest/api/token)" http://169.254.169.254/latest/meta-data/public-ipv4';
@@ -279,6 +288,36 @@ const sameRule = (a: PortInfo, b: PortInfo) =>
 	a.toPort === b.toPort &&
 	(a.cidrs ?? []).includes('0.0.0.0/0');
 
+const isEdgeRule = (rule: PortInfo) =>
+	rule.protocol === 'tcp' && rule.fromPort === rule.toPort && EDGE_PORTS.includes(rule.fromPort);
+
+/** A rule as Lightsail takes it, without what it adds when it lists one (`accessFrom`, …). */
+const toPortInfo = (rule: PortInfo): PortInfo => ({
+	fromPort: rule.fromPort,
+	toPort: rule.toPort,
+	protocol: rule.protocol,
+	...(rule.cidrs?.length ? { cidrs: rule.cidrs } : {}),
+	...(rule.ipv6Cidrs?.length ? { ipv6Cidrs: rule.ipv6Cidrs } : {}),
+	...(rule.cidrListAliases?.length ? { cidrListAliases: rule.cidrListAliases } : {})
+});
+
+/** Rules as a string, whatever order Lightsail lists them in, one source each. */
+const rulesKey = (rules: PortInfo[]) =>
+	JSON.stringify(
+		rules
+			.flatMap((r) => {
+				const sources = [
+					...(r.cidrs ?? []).map((c) => (/^[\d./]+$/.test(c) ? cidr(c) : c)),
+					...(r.ipv6Cidrs ?? []),
+					...(r.cidrListAliases ?? [])
+				];
+				return (sources.length ? sources : ['?']).map((source) =>
+					[r.protocol, r.fromPort, r.toPort, source].join()
+				);
+			})
+			.sort()
+	);
+
 export function lightsailAdapter(options: ClientOptions = {}) {
 	const client = (creds: LightsailCredentials) => new LightsailClient(creds, options);
 
@@ -452,6 +491,7 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			// a bundle's disk can't grow in place; a bigger one means a new instance from a snapshot
 			diskResize: false,
 			restart: true
@@ -639,6 +679,56 @@ export function lightsailAdapter(options: ClientOptions = {}) {
 					instanceName: instance.name,
 					portInfo: rule
 				});
+			}
+		},
+
+		// An instance has one firewall, and this call replaces its whole list at once: what isn't in
+		// it closes, and a port that stays never does. So the rest is read first and sent along.
+		// Rules have no owner, but the port tells: TCP 80 and 443 are never public ports, so they're
+		// setEdge's, and every other TCP rule is taken for a public port an earlier call opened. A
+		// port left open because it might be someone's own would be worse than one closed.
+		// https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_PutInstancePublicPorts.html
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const wanted: PortInfo[] = portSources(ports).map(({ port, sources }) => ({
+				fromPort: port,
+				toPort: port,
+				protocol: 'tcp',
+				cidrs: sources
+			}));
+			const edge = wanted.find(isEdgeRule);
+			if (edge) {
+				throw new AdapterError(
+					`TCP ${edge.fromPort} is for edge nodes, so it can't be a public port`
+				);
+			}
+			const found = await oursById(api, id);
+			if (!found) {
+				// a machine that's gone has nothing open
+				if (wanted.length) throw new AdapterError(`There is no Lightsail instance ${id}`);
+				return;
+			}
+			const { region, instance } = found;
+			const now = (instance.networking?.ports ?? []).map(toPortInfo);
+			// UDP and ICMP are the mesh's or a person's; "all" protocols would leave every port open
+			const kept = now.filter((r) => isEdgeRule(r) || !['tcp', 'all'].includes(r.protocol));
+			const mesh = kept.some((r) => r.protocol === 'udp' && r.fromPort === MESH_PORT);
+			const portInfos = [...(mesh ? [] : [MESH_RULE]), ...kept, ...wanted];
+			if (rulesKey(portInfos) === rulesKey(now)) return;
+			const count = portInfos.reduce((sum, r) => sum + (r.cidrs?.length ?? 0), 0);
+			if (count > MAX_RULES) {
+				throw new AdapterError(
+					`Lightsail allows ${MAX_RULES} addresses in an instance's firewall, counted for each port, and ${instance.name} needs ${count}. Combine some into ranges, or open fewer ports on it.`
+				);
+			}
+			const { operation } = await api.call<{ operation?: Operation }>(
+				region,
+				'PutInstancePublicPorts',
+				{ instanceName: instance.name, portInfos }
+			);
+			if (operation?.status === 'Failed') {
+				const why = operation.errorDetails ?? operation.errorCode ?? 'the operation failed';
+				throw new AdapterError(`Lightsail couldn’t change ${instance.name}’s ports: ${why}`);
 			}
 		}
 	});

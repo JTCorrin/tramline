@@ -3,10 +3,13 @@ import {
 	cappedHourly,
 	cloudInit,
 	defineAdapter,
+	pollUntil,
 	sanitizeMachineName,
+	type MachinePort,
 	type Offer,
 	type ProviderNode,
-	type Region
+	type Region,
+	portSources
 } from '@tramline/adapter-sdk';
 import { z } from 'zod';
 import { VultrClient, VultrError, type ClientOptions } from './client';
@@ -16,12 +19,14 @@ import { VultrClient, VultrError, type ClientOptions } from './client';
  * `user_data`. Instances carry the `tramline` tag; the adapter only ever
  * lists and deletes tagged ones.
  *
- * A Vultr instance belongs to one firewall group at most, so there are two:
- * `tramline-mesh` lets in UDP 51820 and nothing else, and `tramline-edge`
- * lets in the same plus TCP 80 and 443. Every instance starts in the mesh
- * group, and `setEdge` moves it between the two. Firewall groups have no
- * labels, so a group counts as Tramline's when it has its name and a rule
- * whose notes say `tramline`.
+ * A Vultr instance belongs to one firewall group at most, so there are two
+ * shared ones: `tramline-mesh` lets in UDP 51820 and nothing else, and
+ * `tramline-edge` lets in the same plus TCP 80 and 443. Every instance starts
+ * in the mesh group, and `setEdge` moves it between the two. An instance with
+ * public ports is in a third, its own (`tramline-ports-<instance ID>`), with
+ * the rules of the shared one it left and those for its ports; it goes when
+ * they close. Firewall groups have no labels, so a group counts as Tramline's
+ * when it has its name and a rule whose notes say `tramline`.
  *
  * The address isn't known before the instance exists (reserving one first
  * costs extra and lingers in the account's quota), so cloud-init reads it
@@ -32,6 +37,10 @@ export const TAG = 'tramline';
 export const MESH_PORT = 51820;
 export const MESH_GROUP = 'tramline-mesh';
 export const EDGE_GROUP = 'tramline-edge';
+/** The firewall group of an instance with public ports. */
+export const portsGroup = (id: string) => `tramline-ports-${id}`;
+/** Rules a firewall group holds: https://docs.vultr.com/product-overviews/firewall-groups */
+export const MAX_RULES = 50;
 /** The ports an edge node serves public domains on. */
 export const EDGE_PORTS = ['80', '443'];
 /** How a rule in Tramline's firewall groups starts its notes. */
@@ -109,6 +118,7 @@ interface Group {
 }
 
 interface Rule {
+	id?: number | string;
 	ip_type: string;
 	protocol: string;
 	subnet: string;
@@ -140,6 +150,31 @@ const sameRule = (a: Rule, b: Rule) =>
 	(a.port ?? '') === (b.port ?? '') &&
 	a.subnet === b.subnet &&
 	Number(a.subnet_size) === Number(b.subnet_size);
+
+/** 80 and 443 are never public ports, so a rule for one is an edge node's. */
+const isEdgeRule = (rule: Rule) => rule.protocol === 'tcp' && EDGE_PORTS.includes(rule.port ?? '');
+
+/** Tramline's groups are told by a rule's notes, as groups have no labels. */
+const marked = (rules: Rule[]) => rules.some((r) => r.notes?.startsWith(RULE_NOTE));
+
+/**
+ * The rules that open public ports: a rule takes one port and one subnet.
+ * https://docs.vultr.com/reference/terraform/resources/firewall_rule
+ */
+const portRules = (ports: MachinePort[]): Rule[] =>
+	portSources(ports).flatMap(({ port, sources }) =>
+		sources.map((network) => {
+			const [subnet, size] = network.split('/');
+			return {
+				ip_type: 'v4',
+				protocol: 'tcp',
+				subnet: subnet!,
+				subnet_size: Number(size),
+				port: String(port),
+				notes: `${RULE_NOTE}: a service’s public port ${port}`
+			};
+		})
+	);
 
 const tagged = (instance: Instance) => instance.tags?.includes(TAG) ?? false;
 
@@ -244,7 +279,7 @@ export function vultrAdapter(options: ClientOptions = {}) {
 		);
 		for (const group of named) {
 			const rules = await rulesOf(api, group.id);
-			if (rules.some((r) => r.notes?.startsWith(RULE_NOTE))) return { group, rules, taken: false };
+			if (marked(rules)) return { group, rules, taken: false };
 		}
 		return { group: null, rules: [], taken: named.length > 0 };
 	}
@@ -265,10 +300,21 @@ export function vultrAdapter(options: ClientOptions = {}) {
 			}
 			return found.group.id;
 		}
+		return newGroup(api, name, rules);
+	}
+
+	/** A new group with these rules, or none at all; returns its ID. */
+	async function newGroup(api: VultrClient, name: string, rules: Rule[]) {
 		const { firewall_group } = await api.call<{ firewall_group: Group }>('POST', 'firewalls', {
 			description: name
 		});
 		try {
+			// Tramline finds its groups by name, so one Vultr changed would be lost to it
+			if (firewall_group.description !== undefined && firewall_group.description !== name) {
+				throw new AdapterError(
+					`Vultr shortened the name of the firewall group ${name}, so Tramline couldn't find it again. Nothing was changed; open these ports in Vultr's firewall yourself.`
+				);
+			}
 			for (const rule of rules) {
 				await api.call('POST', `firewalls/${query(firewall_group.id)}/rules`, rule);
 			}
@@ -287,6 +333,93 @@ export function vultrAdapter(options: ClientOptions = {}) {
 		const made = makeGroup(api, name, rules).finally(() => making.delete(key));
 		making.set(key, made);
 		return made;
+	}
+
+	/** The group an instance is in, and those Tramline made for its public ports. */
+	async function groupsOf(api: VultrClient, instance: Pick<Instance, 'id' | 'firewall_group_id'>) {
+		const name = portsGroup(instance.id);
+		const found: (Group & { rules: Rule[] })[] = [];
+		for (const group of await api.list<Group>('firewalls', 'firewall_groups')) {
+			if (group.description === name || group.id === instance.firewall_group_id) {
+				found.push({ ...group, rules: await rulesOf(api, group.id) });
+			}
+		}
+		const named = found.filter((g) => g.description === name);
+		// one with this name and no rules is a create that got no further
+		const own = named.filter((g) => !g.rules.length || marked(g.rules));
+		const current = found.find((g) => g.id === instance.firewall_group_id) ?? null;
+		return {
+			current,
+			/** `current`, when it's the instance's own. */
+			mine: own.find((g) => g === current) ?? null,
+			/** Its own, but not in use: left by a try that failed. */
+			left: own.filter((g) => g !== current),
+			taken: own.length < named.length
+		};
+	}
+
+	/**
+	 * Makes these a group's only rules, adding before removing, so what stays
+	 * open never closes. A rule that can't be added takes the new ones with it.
+	 */
+	async function setRules(api: VultrClient, group: Group & { rules: Rule[] }, rules: Rule[]) {
+		const path = `firewalls/${query(group.id)}/rules`;
+		const remove = async (rule: Rule) => {
+			try {
+				await api.call('DELETE', `${path}/${query(String(rule.id))}`);
+			} catch (error) {
+				if (!(error instanceof VultrError && error.status === 404)) throw error;
+			}
+		};
+		const added: Rule[] = [];
+		try {
+			for (const rule of rules.filter((r) => !group.rules.some((g) => sameRule(g, r)))) {
+				const made = await api.call<{ firewall_rule: Rule }>('POST', path, rule);
+				added.unshift(made.firewall_rule);
+			}
+		} catch (error) {
+			for (const rule of added) await remove(rule).catch(() => {});
+			throw error;
+		}
+		// the last first, in case Vultr numbers the rest again
+		const extra = group.rules.filter((g) => !rules.some((r) => sameRule(g, r)));
+		for (const rule of extra.sort((a, b) => Number(b.id) - Number(a.id))) await remove(rule);
+	}
+
+	/**
+	 * Moves an instance to another group in one call, so it's never without
+	 * one, and waits until it's there: Vultr only says it accepted the change.
+	 * https://docs.vultr.com/products/compute/instances/cloud-compute/networking/enable-firewall
+	 */
+	async function moveTo(api: VultrClient, instance: Instance, group: string) {
+		await api.call('PATCH', `instances/${query(instance.id)}`, { firewall_group_id: group });
+		await pollUntil(
+			async () => {
+				const now = await find(api, instance.id);
+				return !now || now.firewall_group_id === group ? true : null;
+			},
+			{
+				pollMs: options.pollMs ?? 3_000,
+				timeoutMs: options.changeTimeoutMs ?? 2 * 60_000,
+				timeoutMessage: `Vultr hasn't moved ${instance.label || instance.id} to its new firewall group yet. Try again in a few minutes.`
+			}
+		);
+	}
+
+	/**
+	 * Deletes an instance's own group, once the instance has left it or is
+	 * gone: Vultr deletes one that's in use too, which leaves what's in it
+	 * open. So one that someone put another instance in stays.
+	 * https://docs.vultr.com/products/network/firewall-groups/management/delete
+	 */
+	async function deleteOwn(api: VultrClient, id: string, group: Group) {
+		const all = await api.list<Instance>('instances', 'instances');
+		if (all.some((i) => i.firewall_group_id === group.id && i.id !== id)) return;
+		try {
+			await api.call('DELETE', `firewalls/${query(group.id)}`);
+		} catch (error) {
+			if (!(error instanceof VultrError && error.status === 404)) throw error;
+		}
 	}
 
 	async function ubuntu(api: VultrClient) {
@@ -328,6 +461,7 @@ export function vultrAdapter(options: ClientOptions = {}) {
 			gpus: false,
 			inventory: true,
 			edgePorts: true,
+			publicPorts: true,
 			// a Vultr disk comes with the plan; only a bigger plan grows it
 			diskResize: false,
 			restart: true,
@@ -464,14 +598,25 @@ export function vultrAdapter(options: ClientOptions = {}) {
 		async destroyNode(creds, id) {
 			const api = client(creds);
 			const instance = await find(api, id);
-			if (!instance) return;
-			if (!tagged(instance)) throw notOurs(instance.label || instance.id);
-			try {
-				await api.call('DELETE', `instances/${query(instance.id)}`);
-			} catch (error) {
-				if (error instanceof VultrError && error.status === 404) return;
-				throw error;
+			if (instance) {
+				if (!tagged(instance)) throw notOurs(instance.label || instance.id);
+				try {
+					await api.call('DELETE', `instances/${query(instance.id)}`);
+				} catch (error) {
+					if (!(error instanceof VultrError && error.status === 404)) throw error;
+				}
 			}
+			// looked for even when the instance is gone, in case an earlier try got no further
+			const { left } = await groupsOf(api, { id });
+			if (!left.length) return;
+			if (instance) {
+				await pollUntil(async () => ((await find(api, id)) ? null : true), {
+					pollMs: options.pollMs ?? 3_000,
+					timeoutMs: options.changeTimeoutMs ?? 2 * 60_000,
+					timeoutMessage: `Vultr is still deleting ${instance.label || instance.id}, so its firewall group ${portsGroup(id)} is still there. Try again in a few minutes.`
+				});
+			}
+			for (const group of left) await deleteOwn(api, id, group);
 		},
 
 		// a stopped instance is started rather than rebooted
@@ -517,6 +662,13 @@ export function vultrAdapter(options: ClientOptions = {}) {
 				return;
 			}
 			if (!tagged(instance)) throw notOurs(instance.label || instance.id);
+			const { mine } = await groupsOf(api, instance);
+			if (mine) {
+				// in place: its public ports stay as they are
+				const ports = mine.rules.filter((rule) => !isEdgeRule(rule));
+				await setRules(api, mine, [...(open ? EDGE_RULES : MESH_RULES), ...ports]);
+				return;
+			}
 			let target: string;
 			if (open) {
 				target = await ensureGroup(api, creds, EDGE_GROUP, EDGE_RULES);
@@ -527,6 +679,63 @@ export function vultrAdapter(options: ClientOptions = {}) {
 				target = await ensureGroup(api, creds, MESH_GROUP, MESH_RULES);
 			}
 			await api.call('PATCH', `instances/${query(instance.id)}`, { firewall_group_id: target });
+		},
+
+		async setPorts(creds, id, ports) {
+			const api = client(creds);
+			const instance = await find(api, id);
+			if (!instance) {
+				if (ports.length) throw new AdapterError(`There is no instance ${id}`);
+				return;
+			}
+			const label = instance.label || instance.id;
+			if (!tagged(instance)) throw notOurs(label);
+			const open = portRules(ports);
+			// room for the edge rules is kept, so the node can become an edge node later
+			const needed = EDGE_RULES.length + open.length;
+			if (needed > MAX_RULES) {
+				throw new AdapterError(
+					`These public ports need ${needed} rules, one for each port and address, and a Vultr firewall group holds ${MAX_RULES}. Open fewer ports on ${label}, or to fewer addresses, or move a service to another machine.`
+				);
+			}
+			const { current, mine, left, taken: nameTaken } = await groupsOf(api, instance);
+			const shared = [MESH_GROUP, EDGE_GROUP].includes(current?.description ?? '');
+			if (current && !mine && !(shared && marked(current.rules))) {
+				throw new AdapterError(
+					`${label} is in the firewall group ${current.description || current.id}, which Tramline didn't add, so it was left alone`
+				);
+			}
+			// with only one of the two, a change of the edge ports didn't finish
+			const edge = mine
+				? EDGE_PORTS.every((port) => mine.rules.some((r) => isEdgeRule(r) && r.port === port))
+				: current?.description === EDGE_GROUP;
+			const base = edge ? EDGE_RULES : MESH_RULES;
+			for (const group of left) await deleteOwn(api, id, group);
+
+			if (!open.length) {
+				if (current && !mine) return;
+				const target = await ensureGroup(api, creds, edge ? EDGE_GROUP : MESH_GROUP, base);
+				await moveTo(api, instance, target);
+				if (mine) await deleteOwn(api, id, mine);
+				return;
+			}
+
+			const rules = [...base, ...open];
+			if (mine) {
+				const added = rules.filter((r) => !mine.rules.some((m) => sameRule(m, r)));
+				if (mine.rules.length + added.length <= MAX_RULES) {
+					await setRules(api, mine, rules);
+					return;
+				}
+				// no room for the old and new rules together: it moves to a new group instead
+			} else if (nameTaken) {
+				throw taken(portsGroup(id));
+			}
+			// complete before the instance moves into it: Vultr lets everything
+			// through a group without rules
+			// https://docs.vultr.com/products/network/firewall-groups/faq
+			await moveTo(api, instance, await newGroup(api, portsGroup(id), rules));
+			if (mine) await deleteOwn(api, id, mine);
 		}
 	});
 	return adapter;

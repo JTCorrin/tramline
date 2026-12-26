@@ -12,6 +12,10 @@ export const PAGE_SIZE = 500;
 
 export interface ClientOptions {
 	fetch?: typeof fetch;
+	/** How often to check whether a deleted Linode is gone; tests make it fast. */
+	pollMs?: number;
+	/** How long `destroyNode` waits for that before it deletes the Linode's own firewall. */
+	goneTimeoutMs?: number;
 }
 
 /** A Linode error, with the field it's about when Linode names one. */
@@ -71,7 +75,7 @@ export class LinodeClient {
 				.filter(Boolean)
 				.join('; ');
 			throw new LinodeError(
-				explain(response.status, reason || `HTTP ${response.status}`),
+				explain(response.status, reason || `HTTP ${response.status}`, path),
 				response.status,
 				first?.field ?? null
 			);
@@ -101,7 +105,7 @@ export class LinodeClient {
 }
 
 /** Linode's messages, with what to do about the usual ones. */
-function explain(status: number, reason: string) {
+function explain(status: number, reason: string, path: string) {
 	if (status === 401) {
 		return 'Linode rejected the personal access token. Check you copied all of it, and that it hasn’t expired or been revoked.';
 	}
@@ -110,6 +114,10 @@ function explain(status: number, reason: string) {
 	}
 	if (status === 429) {
 		return 'Linode’s rate limit was reached. Wait a minute, then try again.';
+	}
+	// Linode doesn't document how many firewalls an account can have, or its message
+	if (path === 'networking/firewalls' && /limit|maximum|quota|too many/i.test(reason)) {
+		return `The account has reached a Linode limit: ${reason}. Each Linode with public ports needs a Cloud Firewall of its own: delete firewalls you don’t use, or ask Linode’s support to raise the limit.`;
 	}
 	return `Linode: ${reason}`;
 }

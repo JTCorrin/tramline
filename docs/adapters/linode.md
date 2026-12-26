@@ -20,13 +20,14 @@ Click **Connect**, then **Test connection**.
 
 The node shows _Waiting to enroll_ for a few minutes while the Linode boots, and moves to the node list once it joins. If it's still waiting after 5 minutes, check that the tunnel says **Connected**. In Cloud Manager it appears under **Linodes** with the tag `tramline`, behind the Cloud Firewall `tramline-mesh`, which lets in only UDP 51820 for Tramline's encrypted WireGuard network. Its root password is random, never kept, and locked, and password sign-in over SSH is off.
 
-**5. Clean up.** Click **Remove** on the node. Tramline deletes the Linode, and billing stops. The firewalls `tramline-mesh` and `tramline-edge` stay; they cost nothing.
+**5. Clean up.** Click **Remove** on the node. Tramline deletes the Linode, and billing stops. The firewalls `tramline-mesh` and `tramline-edge` stay; they cost nothing. A firewall of the Linode's own, made for [public ports](#public-ports), is deleted with it.
 
 **If it goes wrong**
 
 - _"rejected the personal access token":_ copy the whole token again, or create a new one; check it hasn't expired.
 - _"needs Read/Write for Linodes and Firewalls":_ create a token with both scopes, and edit the account.
 - _"needs configuration-profile interfaces":_ under **Account → Settings**, let new Linodes use configuration-profile interfaces, not only Linode interfaces.
+- _"reached a Linode limit" about firewalls:_ delete Cloud Firewalls you don't use, or ask Linode's support to raise the limit.
 - _A region is missing:_ only regions with the Metadata service (which cloud-init needs) and Cloud Firewalls are listed.
 
 ## A personal access token
@@ -59,6 +60,17 @@ A Linode account can also hold buckets in Object Storage: pick it under **Where 
 
 Object Storage has no switch like S3's Block Public Access: a service's key can upload an object with a `public-read` ACL. The bucket is private and Tramline never makes anything public, but code with the key can.
 
+## Public ports
+
+When a service on the node opens [public ports](../public-ports.md), Tramline opens them in Linode's firewall too. The token needs nothing more than Read/Write for Linodes and Firewalls.
+
+- **Its own firewall:** a Linode can be in only one Cloud Firewall at a time, so one with public ports gets its own, `tramline-ports-<Linode ID>`, tagged `tramline`. It lets in UDP 51820, TCP 80 and 443 if it's an edge node, and each public port from the addresses you allow. Other Linodes aren't affected.
+- **Changes:** Tramline finishes the firewall before it moves the Linode into it, and later changes replace its rules in one call. The Linode is never without a firewall.
+- **Closing them:** when the last port closes, the Linode goes back to `tramline-mesh` or `tramline-edge`, and its own firewall is deleted. Removing the node deletes it too.
+- **Your own rules:** don't add rules to `tramline-ports-…`; Tramline removes them when it next changes the public ports. Rules you added to `tramline-mesh` or `tramline-edge` don't apply to a Linode while it's in its own firewall. If you put another machine in it, Tramline leaves the firewall in place instead of deleting it.
+- **Limits:** a Cloud Firewall holds 25 rules, and a rule 255 addresses. That leaves room for 23 public ports on a Linode, fewer if a port allows more than 255 addresses. Linode doesn't publish how many firewalls an account can have.
+- **Sending mail:** Linode blocks outgoing connections to ports 25, 465 and 587 on some accounts created after 5 November 2019. A mail server there can receive mail but not send it. [Ask Linode's support](https://techdocs.akamai.com/cloud-computing/docs/send-email) to lift it: say what you send, and from which domains.
+
 ## Reaching Tramline
 
 Linodes enroll over the internet, so Tramline needs an address they can reach. That can be its own public HTTPS address, or a [Cloudflare tunnel](../public-access.md) when Tramline runs at home.
@@ -83,7 +95,7 @@ Linodes enroll over the internet, so Tramline needs an address they can reach. T
   - Its mesh address is its public IPv4, which the create response already has; cloud-init reads the same address from the machine's own interface, so no metadata lookup is needed.
 - **Mesh:** the Cloud Firewall `tramline-mesh` (made once per account, tagged `tramline`) is attached to every Linode at create. Its inbound policy drops everything but UDP 51820 from anywhere, so SSH is closed too; traffic out is allowed. If a Linode somehow ends up without it, or without a public IPv4, Tramline deletes it rather than leave it running. Rules you add to the firewall stay.
 - **Edge nodes:** a Linode can be in only one Cloud Firewall at a time, so the edge firewall can't be added beside the mesh one. Instead, there's a second firewall, `tramline-edge` (made the first time, tagged `tramline`), which lets in UDP 51820 like the mesh one, plus TCP 80 and 443. Turning on a node's Edge switch moves that Linode from `tramline-mesh` to `tramline-edge`, and turning it off moves it back. Each move is one call that replaces the Linode's firewall, so it's never without one. Caddy on the node only answers for hostnames with a public domain, and services never get host ports, so the rest of the node stays private.
-- **Safety:** Tramline only lists, deletes and changes Linodes with its tag, so a token for a shared account still can't delete your other Linodes. It won't use or change a firewall with its names unless it made it (it carries the tag), and it won't move a Linode that someone put behind a firewall of their own. A create that fails deletes the Linode if one was made, including when Linode answers with an error after making it. The two firewalls stay; they cost nothing.
+- **Safety:** Tramline only lists, deletes and changes Linodes with its tag, so a token for a shared account still can't delete your other Linodes. It won't use or change a firewall with its names unless it made it (it carries the tag), and it won't move a Linode that someone put behind a firewall of their own. A create that fails deletes the Linode if one was made, including when Linode answers with an error after making it. The two shared firewalls stay; they cost nothing.
 
 ## Conformance against a real account
 
@@ -92,6 +104,6 @@ TRAMLINE_LINODE_TOKEN=… TRAMLINE_LINODE_REGION=us-east TRAMLINE_LINODE_OFFER=g
   pnpm --filter @tramline/adapter-linode test
 ```
 
-It creates a Linode of that size, checks that it's listed, opens and closes its edge ports, deletes it, and checks nothing is left behind. The firewalls stay, for the next run. A Nanode costs a cent or two for the few minutes it runs.
+It creates a Linode of that size, checks that it's listed, opens and closes its edge ports and some public ports, deletes it, and checks nothing is left behind. The shared firewalls stay, for the next run. A Nanode costs a cent or two for the few minutes it runs.
 
 With `TRAMLINE_LINODE_BUCKETS=1` (and optionally `TRAMLINE_LINODE_BUCKET_REGION`, default `us-east-1`), and Object Storage Read/Write on the token, it also makes a `tl-conformance-…` bucket, issues and revokes two keys, and deletes it again. This starts the Object Storage subscription if the account has none.

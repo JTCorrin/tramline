@@ -9,10 +9,12 @@ export const API = 'https://api.vultr.com/v2/';
 
 export interface ClientOptions {
 	fetch?: typeof fetch;
-	/** How often to check a new instance for its address; tests make it fast. */
+	/** How often to check on an instance that's changing; tests make it fast. */
 	pollMs?: number;
 	/** How long `createNode` waits for the address before returning without it. */
 	addressTimeoutMs?: number;
+	/** How long to wait for an instance to be gone, or in its new firewall group. */
+	changeTimeoutMs?: number;
 }
 
 /** A Vultr error. Vultr gives a message and the HTTP status, no error code. */
@@ -61,7 +63,7 @@ export class VultrClient {
 				typeof parsed?.error === 'string' && parsed.error
 					? parsed.error
 					: `HTTP ${response.status}`;
-			throw new VultrError(explain(response.status, message), response.status, null);
+			throw new VultrError(explain(response.status, message, path), response.status, null);
 		}
 		return parsed as T;
 	}
@@ -91,7 +93,7 @@ export class VultrClient {
 }
 
 /** Vultr's messages, with what to do about the usual ones. */
-function explain(status: number, message: string) {
+function explain(status: number, message: string, path: string) {
 	if (status === 401) {
 		return `Vultr rejected the API key (${message}). Check you copied all of it, and that Access Control on the API page lets in the address Tramline connects from.`;
 	}
@@ -100,6 +102,10 @@ function explain(status: number, message: string) {
 	}
 	if (status === 429) {
 		return 'Vultr’s rate limit was reached. Wait a moment, then try again.';
+	}
+	// Vultr doesn't document how many firewall groups an account can have, or its message
+	if (path.startsWith('firewalls') && /limit|maximum|quota|too many/i.test(message)) {
+		return `The account has reached a Vultr limit: ${message}. Each instance with public ports needs a firewall group of its own: delete groups you don’t use, or ask Vultr to raise the limit.`;
 	}
 	if (/limit/i.test(message)) {
 		return `The account has reached a Vultr limit: ${message}. Pick a smaller size, or ask Vultr to raise the limit.`;
